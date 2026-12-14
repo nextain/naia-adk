@@ -270,7 +270,7 @@ export async function fetchTargetMessage(targetId, transport, { fallbackChannel 
       let hasUnlimitedScope = false;
       if (typeof transport.getMe === 'function') {
         try {
-          const me = await transport.getMe();
+          const me = await transport.getMe({ min_created_at: 0 });
           const floor = extractMeMinCreatedAt(me);
           hasUnlimitedScope = floor === null;
         } catch (meErr) {
@@ -353,7 +353,7 @@ function parseArgs(argv) {
  *  - thread endpoint: `GET /channels/:id/threads/:rootId/messages` (`limit <= 100`)
  *  - channel backfill: `GET /channels/:id/messages` (`limit <= 100`, ULID `before`/`since`)
  *  - message lookup: `GET /messages/:id`
- *  - scope probe: `GET /me`
+ *  - scope probe: `GET /me?min_created_at=0`
  */
 export function createHttpTransport({ baseUrl, token, fetchImpl = globalThis.fetch } = {}) {
   if (!baseUrl || !token || typeof fetchImpl !== 'function') {
@@ -369,7 +369,7 @@ export function createHttpTransport({ baseUrl, token, fetchImpl = globalThis.fet
     return response.json();
   };
   return {
-    getMe: (query = {}) => request('me', query),
+    getMe: (query = {}) => request('me', { min_created_at: 0, ...query }),
     getMessage: (id) => request(`messages/${encodeURIComponent(id)}`),
     listThreadMessages: ({ channelId, rootId, limit = THREAD_PAGE_LIMIT, before = null, since = null }) => {
       if (!channelId) {

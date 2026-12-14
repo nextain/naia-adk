@@ -79,9 +79,67 @@ if [[ -z "$REVIEWER_CMD" ]]; then
 fi
 
 GEN="${NAIA_GEN:-1}"
-STAGE=""
+STAGE=""; ROLE="${NAIA_ROLE:-}"; CARD_ID="${NAIA_CARD_ID:-}"; CARD_ATTEMPT_ID="${NAIA_CARD_ATTEMPT_ID:-}"
+LEDGER_DIR=""; REPO_DIR="${NAIA_REPO_DIR:-}"; BASE_REF="${NAIA_BASE_REF:-}"
+UI_CHANGED="${NAIA_UI_CHANGED:-}"; BROWSER_UT="${NAIA_BROWSER_UT:-}"; BROWSER_UT_EVIDENCE="${NAIA_BROWSER_UT_EVIDENCE:-}"
 if [[ -f "$W/.launch/meta.json" ]]; then
-  STAGE="$(M_PATH="$W/.launch/meta.json" node -e 'const fs=require("fs");try{process.stdout.write(String(JSON.parse(fs.readFileSync(process.env.M_PATH,"utf8")).stage||""));}catch{}')"
+  META_JSON="$(M_PATH="$W/.launch/meta.json" node -e '
+    const fs = require("fs");
+    try {
+      const m = JSON.parse(fs.readFileSync(process.env.M_PATH, "utf8"));
+      process.stdout.write(JSON.stringify({
+        stage: m.stage || "",
+        role: m.role || "",
+        card_id: m.card_id || "",
+        attempt_id: m.attempt_id || "",
+        ledger_dir: m.ledger_dir || "",
+        repo_dir: m.repo_dir || "",
+        base_ref: m.base_ref || "",
+        ui_changed: m.ui_changed === true || String(m.ui_changed || "").toLowerCase() === "true" ? "true" : "",
+        browser_ut: m.browser_ut === true || String(m.browser_ut || "").toLowerCase() === "true" ? "true" : "",
+        browser_ut_evidence: m.browser_ut_evidence || "",
+      }));
+    } catch { process.stdout.write("{}"); }
+  ')"
+  read_m() { printf '%s' "$META_JSON" | K="$1" node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const o=JSON.parse(s);process.stdout.write(String(o[process.env.K]??""));})'; }
+  STAGE="$(read_m stage)"
+  [[ -n "$ROLE" ]] || ROLE="$(read_m role)"
+  [[ -n "$CARD_ID" ]] || CARD_ID="$(read_m card_id)"
+  [[ -n "$CARD_ATTEMPT_ID" ]] || CARD_ATTEMPT_ID="$(read_m attempt_id)"
+  LEDGER_DIR="$(read_m ledger_dir)"
+  [[ -n "$REPO_DIR" ]] || REPO_DIR="$(read_m repo_dir)"
+  [[ -n "$BASE_REF" ]] || BASE_REF="$(read_m base_ref)"
+  [[ -n "$UI_CHANGED" ]] || UI_CHANGED="$(read_m ui_changed)"
+  [[ -n "$BROWSER_UT" ]] || BROWSER_UT="$(read_m browser_ut)"
+  [[ -n "$BROWSER_UT_EVIDENCE" ]] || BROWSER_UT_EVIDENCE="$(read_m browser_ut_evidence)"
+fi
+LEDGER_DIR="${LEDGER_DIR:-${NAIA_WORK_LEDGER_DIR:-/var/lib/nextain-ax-portal/work-ledger}}"
+CARD_ATTEMPT_ID="${CARD_ATTEMPT_ID:-w1}"
+if [[ -z "$REPO_DIR" && -d "$W/repo/.git" ]]; then
+  REPO_DIR="$W/repo"
+fi
+
+# Enforce deterministic diff/workspace policy (dirty workspace, --no-renames,
+# protected paths, fix <=3 files, impl >=8 upgrade) when a git repo or file list is present.
+if [[ -n "$REPO_DIR" || -n "${NAIA_DIFF_FILES:-}" ]]; then
+  DIFF_ARGS=(check-diff-policy --stage "${STAGE:-impl}")
+  if [[ -n "$REPO_DIR" ]]; then DIFF_ARGS+=(--repo-dir "$REPO_DIR"); fi
+  if [[ -n "$BASE_REF" ]]; then DIFF_ARGS+=(--base-ref "$BASE_REF"); fi
+  if [[ -n "${NAIA_DIFF_FILES:-}" ]]; then DIFF_ARGS+=(--files "$NAIA_DIFF_FILES"); fi
+  if [[ -n "${NAIA_EXPECTED_WORKSPACE_SHA:-}" ]]; then DIFF_ARGS+=(--expected-workspace-sha "$NAIA_EXPECTED_WORKSPACE_SHA"); fi
+  DIFF_JSON=""
+  if ! DIFF_JSON="$(node "$SCRIPT_DIR/pipeline-core.mjs" "${DIFF_ARGS[@]}" 2>/dev/null)"; then
+    DIFF_CODE="$(printf '%s' "$DIFF_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).code||"DIFF_POLICY_FAILED"));}catch{process.stdout.write("DIFF_POLICY_FAILED");}})')"
+    echo "result: failed stage=diff-policy code=$DIFF_CODE"
+    exit 1
+  fi
+  DIFF_HEAD="$(printf '%s' "$DIFF_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).head_sha||""));}catch{}})')"
+  DIFF_WSHA="$(printf '%s' "$DIFF_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).workspace_sha256||""));}catch{}})')"
+  DIFF_UPG="$(printf '%s' "$DIFF_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).upgraded===true?"1":"0"));}catch{process.stdout.write("0");}})')"
+  if [[ -n "$DIFF_HEAD" && -z "${NAIA_REVIEWED_SHA:-}" ]]; then export NAIA_REVIEWED_SHA="$DIFF_HEAD"; fi
+  if [[ -n "$DIFF_WSHA" ]]; then export NAIA_WORKSPACE_SHA="$DIFF_WSHA"; fi
+  if [[ "$DIFF_UPG" == "1" ]]; then export NAIA_REVIEW_UPGRADED="1"; fi
+  export NAIA_DIFF_POLICY_CHECKED="1"
 fi
 
 if [[ "$STAGE" == "design" ]]; then
@@ -100,8 +158,21 @@ set -f
 read -r -a RC_ARGS <<< "$REVIEWER_CMD"
 set +f
 
-COMMON_ARGS=(--slug "$SLUG" --gen "$GEN" --attempt 1 --work-root "$(dirname "$W")" --work-dir "$W")
+COMMON_ARGS=(
+  --slug "$SLUG"
+  --gen "$GEN"
+  --attempt 1
+  --work-root "$(dirname "$W")"
+  --work-dir "$W"
+  --ledger-dir "$LEDGER_DIR"
+)
+if [[ -n "$ROLE" ]]; then COMMON_ARGS+=(--role "$ROLE"); fi
+if [[ -n "$CARD_ID" ]]; then COMMON_ARGS+=(--card-id "$CARD_ID"); fi
+if [[ -n "$CARD_ATTEMPT_ID" ]]; then COMMON_ARGS+=(--card-attempt-id "$CARD_ATTEMPT_ID"); fi
 if [[ -n "$STAGE" ]]; then COMMON_ARGS+=(--stage "$STAGE"); fi
+if [[ "$UI_CHANGED" == "true" || "$UI_CHANGED" == "1" ]]; then COMMON_ARGS+=(--ui-changed); fi
+if [[ "$BROWSER_UT" == "true" || "$BROWSER_UT" == "1" ]]; then COMMON_ARGS+=(--browser-ut); fi
+if [[ -n "$BROWSER_UT_EVIDENCE" ]]; then COMMON_ARGS+=(--browser-ut-evidence "$BROWSER_UT_EVIDENCE"); fi
 
 if ! "$SCRIPT_DIR/review-spawn.sh" "${COMMON_ARGS[@]}" --round 1 --reviewer-cmd "${RC_ARGS[@]}"; then
   echo "result: failed stage=r1"
@@ -114,7 +185,14 @@ if [[ "$R1_VERDICT" != "PASS" ]]; then
   exit 1
 fi
 
-if ! "$SCRIPT_DIR/review-spawn.sh" "${COMMON_ARGS[@]}" --round 2 --write-shared-receipt --reviewer-cmd "${RC_ARGS[@]}"; then
+R2_EXTRA=()
+if [[ -f "$W/.r2-findings.json" ]]; then
+  R2_EXTRA+=(--r2-findings "$W/.r2-findings.json")
+elif [[ -f "$R1_DIR/.r1-findings.json" ]]; then
+  R2_EXTRA+=(--r2-findings "$R1_DIR/.r1-findings.json")
+fi
+
+if ! "$SCRIPT_DIR/review-spawn.sh" "${COMMON_ARGS[@]}" --round 2 "${R2_EXTRA[@]}" --write-shared-receipt --reviewer-cmd "${RC_ARGS[@]}"; then
   echo "result: failed stage=r2"
   exit 1
 fi

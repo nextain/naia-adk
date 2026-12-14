@@ -5,9 +5,11 @@
 #  - Allows valid `env: dev` deploys when runner `allowed_env === "dev"`
 #  - Enforces runner allowlist (`NAIA_DEPLOY_ALLOWED_RUNNERS` / `--allowed-runners`)
 #    and wrapper-proof non-deploy command rejection (`sudo /bin/cat`, `env true`)
-#  - For `env: prod`: requires canonical schema-2 `PASS` receipt bound to
-#    `source_work`, 3-way approval match, and live AX approval verification
-#    whenever `NAIA_MESSENGER_URL` or `--approval-api-url` is provided.
+#  - For `env: prod`: ALWAYS requires `ledgerDir`, `role`, `source_work` with
+#    canonical schema-2 `PASS` receipt binding (fails closed with
+#    `NON_CANONICAL_RECEIPT_PATH`), 3-way approval match, and live AX approval
+#    verification (`liveApprovalVerified === true`, fails closed with
+#    `APPROVAL_UNVERIFIED` when messenger API URL/token is missing or unreachable).
 # On READY the runner command runs; success requires exit 0 and
 # `SUCCESS commit=<commit>` on stdout, then `$W/.deploy-receipt.json` is
 # written atomically via Node JSON.

@@ -7,24 +7,29 @@
 # via `pipeline-core.mjs sanitize` and stored in `inbox/rejected/` with `.why`.
 #
 # On success this script writes full `$WORK_ROOT/<work_id>/.launch/meta.json`
-# (`schema: 2`), a sanitized `$W/.launch/brief`, an executable `$W/run.sh`,
-# publishes `inbox-v2/wait-v2/<work_id>.json` atomically, and registers/updates
-# the canonical `/work` ledger card when `NAIA_WORK_LEDGER_DIR` is configured.
+# (`schema: 2`, including canonical `ledger_dir`, `role`, `card_id`, `attempt_id`),
+# a sanitized `$W/.launch/brief`, an executable `$W/run.sh`, generates
+# `.origin-verified.json` via `fetch-origin-context.mjs`, verifies design
+# dependencies (`check-deps` + `snapshot-freeze`) for `stage: impl`, registers
+# the canonical `/work` ledger card (failing closed on error), and publishes
+# `inbox-v2/wait-v2/<work_id>.json` atomically.
 set -euo pipefail
 SCRIPT_FILE="$(realpath -e "${BASH_SOURCE[0]}")"
 SCRIPT_DIR="$(dirname "$SCRIPT_FILE")"
 
-BRIEF=""; WORK_ROOT=""; INBOX_DIR=""; DRY_RUN=0; INBOX_MODE=0
+BRIEF=""; WORK_ROOT=""; INBOX_DIR=""; LEDGER_DIR=""; DRY_RUN=0; INBOX_MODE=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --brief) BRIEF="${2:-}"; shift 2 ;;
     --inbox) INBOX_MODE=1; shift ;;
     --work-root) WORK_ROOT="${2:-}"; shift 2 ;;
     --inbox-dir) INBOX_DIR="${2:-}"; shift 2 ;;
+    --ledger-dir) LEDGER_DIR="${2:-}"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
-    *) echo "usage: new-task.sh (--brief <file> | --inbox) --work-root <dir> [--inbox-dir <dir>] [--dry-run]" >&2; exit 2 ;;
+    *) echo "usage: new-task.sh (--brief <file> | --inbox) --work-root <dir> [--inbox-dir <dir>] [--ledger-dir <dir>] [--dry-run]" >&2; exit 2 ;;
   esac
 done
+LEDGER_DIR="${LEDGER_DIR:-${NAIA_WORK_LEDGER_DIR:-/var/lib/nextain-ax-portal/work-ledger}}"
 
 if [[ "$INBOX_MODE" == "1" ]]; then
   WORK_ROOT="${WORK_ROOT:-${NAIA_WORK_ROOT:-.}}"
@@ -50,7 +55,7 @@ if [[ "$INBOX_MODE" == "1" ]]; then
     done
   done
   for f in ${candidates[@]+"${candidates[@]}"}; do
-    args=(--brief "$f" --work-root "$WORK_ROOT" --inbox-dir "$INBOX_DIR")
+    args=(--brief "$f" --work-root "$WORK_ROOT" --inbox-dir "$INBOX_DIR" --ledger-dir "$LEDGER_DIR")
     if [[ "$DRY_RUN" == "1" ]]; then args+=(--dry-run); fi
     if "$SCRIPT_FILE" "${args[@]}"; then
       processed=$((processed + 1))
@@ -106,6 +111,7 @@ FIELDS_JSON="$(printf '%s' "$PARSE_JSON" | node -e '
     const out = {
       stage: brief.stage || "",
       origin_raw: brief.origin || "",
+      origin_kind: h.origin_kind || "",
       role: h.role || "",
       card_id: h.card_id || "",
       title: h.title || "",
@@ -113,6 +119,15 @@ FIELDS_JSON="$(printf '%s' "$PARSE_JSON" | node -e '
       priority: h.priority || "",
       parent_card_id: h.parent_card_id || "",
       design_ref: brief.design || h.design_ref || h.design || "",
+      design_dir: h.design_dir || "",
+      depends_on: h.depends_on || "",
+      basis: h.basis || "",
+      repo_dir: h.repo_dir || "",
+      base_ref: h.base_ref || "",
+      ui_changed: h.ui_changed || "",
+      browser_ut: h.browser_ut || "",
+      browser_ut_evidence: h.browser_ut_evidence || "",
+      created_at_hdr: h.created_at || "",
       doc_url: h.doc_url || "",
       origin_url: h.origin_url || "",
       ledger_source_id: h.ledger_source_id || "",
@@ -130,37 +145,142 @@ ROLE="$(read_field role)"
 CARD="$(read_field card_id)"
 TITLE="$(read_field title)"
 ORIGIN_RAW="$(read_field origin_raw)"
+ORIGIN_KIND_HDR="$(read_field origin_kind)"
+DESIGN_REF="$(read_field design_ref)"
+DESIGN_DIR_HDR="$(read_field design_dir)"
+DEPENDS_ON="$(read_field depends_on)"
+BASIS_HDR="$(read_field basis)"
+CREATED_AT_HDR="$(read_field created_at_hdr)"
 
 [[ -n "$ROLE" && -n "$CARD" ]] || reject "missing header: role and card_id are required"
-[[ "$ROLE" =~ ^[A-Za-z0-9_-]+$ ]] || reject "invalid header: role must contain only letters, digits, underscore, or hyphen"
+[[ "$ROLE" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || reject "invalid header: role must start with alphanumeric and contain only letters, digits, underscore, or hyphen"
+[[ "$CARD" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || reject "invalid header: card_id must start with alphanumeric and contain only letters, digits, underscore, or hyphen"
+if [[ -n "$ORIGIN_KIND_HDR" && "$ORIGIN_KIND_HDR" != "ax" && "$ORIGIN_KIND_HDR" != "discord" && "$ORIGIN_KIND_HDR" != "internal" ]]; then
+  reject "invalid header: origin_kind must be ax|discord|internal"
+fi
+
+NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+# For stage: impl with depends_on / design_dir / design_ref, check dependencies
+# before creating work state (respecting NAIA_PIPELINE_V2_CUTOVER_ISO).
+VERIFIED_DEP_DIRS=()
+if [[ "$STAGE" == "impl" ]]; then
+  DEP_CANDIDATES=()
+  if [[ -n "$DESIGN_DIR_HDR" ]]; then
+    DEP_CANDIDATES+=("$DESIGN_DIR_HDR")
+  elif [[ -n "$DEPENDS_ON" ]]; then
+    IFS=',' read -r -a RAW_DEPS <<< "$DEPENDS_ON"
+    for raw_dep in "${RAW_DEPS[@]}"; do
+      dep_trimmed="$(printf '%s' "$raw_dep" | sed -E 's/^[[:space:]]+//;s/[[:space:]]+$//')"
+      [[ -n "$dep_trimmed" ]] || continue
+      if [[ "$dep_trimmed" = /* ]]; then
+        DEP_CANDIDATES+=("$dep_trimmed")
+      elif [[ -d "$dep_trimmed" ]]; then
+        DEP_CANDIDATES+=("$dep_trimmed")
+      else
+        DEP_CANDIDATES+=("$WORK_ROOT/$dep_trimmed")
+      fi
+    done
+  elif [[ -n "$DESIGN_REF" ]]; then
+    if [[ -d "$DESIGN_REF" ]]; then
+      DEP_CANDIDATES+=("$DESIGN_REF")
+    elif [[ -d "$WORK_ROOT/$DESIGN_REF" ]]; then
+      DEP_CANDIDATES+=("$WORK_ROOT/$DESIGN_REF")
+    elif [[ -n "${NAIA_PIPELINE_V2_CUTOVER_ISO:-}" ]]; then
+      DEP_CANDIDATES+=("$WORK_ROOT/$DESIGN_REF")
+    fi
+  fi
+  for dep_dir in ${DEP_CANDIDATES[@]+"${DEP_CANDIDATES[@]}"}; do
+    DEP_JSON=""
+    if ! DEP_JSON="$(node "$SCRIPT_DIR/pipeline-core.mjs" check-deps --design-dir "$dep_dir" --created-at "${CREATED_AT_HDR:-$NOW}" 2>/dev/null)"; then
+      DEP_REASON="$(printf '%s' "$DEP_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(String(j.reason||j.status||"DEP_CHECK_FAILED"));}catch{process.stdout.write("DEP_CHECK_FAILED");}})')"
+      reject "DEP_CHECK_FAILED ($DEP_REASON)"
+    fi
+    DEP_STATUS="$(printf '%s' "$DEP_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).status||""));}catch{}})')"
+    if [[ "$DEP_STATUS" == "active" ]]; then
+      VERIFIED_DEP_DIRS+=("$dep_dir")
+    fi
+  done
+fi
 
 EVENT_KEY="work-$(printf '%s' "$ROLE:$CARD" | sha256sum | cut -c1-16)"
 WORK_ID="w-$ROLE-$EVENT_KEY"
 W="$WORK_ROOT/$WORK_ID"
 mkdir -p "$W/.launch" "$INBOX_DIR/wait-v2"
 
+# Freeze read-only design snapshot(s) for verified impl dependencies.
+if [[ ${#VERIFIED_DEP_DIRS[@]} -gt 0 ]]; then
+  SNAP_ROOT="$W/design-snapshot"
+  if [[ ! -d "$SNAP_ROOT" ]]; then
+    mkdir -p "$SNAP_ROOT"
+    for dep_dir in "${VERIFIED_DEP_DIRS[@]}"; do
+      if [[ ${#VERIFIED_DEP_DIRS[@]} -eq 1 ]]; then
+        dst="$SNAP_ROOT"
+      else
+        dst="$SNAP_ROOT/$(basename "$dep_dir")"
+        mkdir -p "$dst"
+      fi
+      for f in "$dep_dir"/*.md "$dep_dir/.origin-verified.json" "$dep_dir/.latest-pass-pointer.json"; do
+        [[ -f "$f" ]] && cp "$f" "$dst/$(basename "$f")"
+      done
+    done
+    node "$SCRIPT_DIR/pipeline-core.mjs" snapshot-freeze --dir "$SNAP_ROOT" >/dev/null
+  fi
+fi
+
 # Persist sanitized copy of the brief (zero raw secrets on disk).
 node "$SCRIPT_DIR/pipeline-core.mjs" sanitize --in "$BRIEF" --out "$W/.launch/brief"
 
-NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+# Fetch/verify origin context (.origin-verified.json) so downstream review
+# receipts bind to a real origin_sha256 instead of "unknown".
+ORIGIN_CH="$(printf '%s' "$ORIGIN_RAW" | awk -F: '{if ($1=="ax"||$1=="discord") print ($2!=""?$2:$1); else print "internal"}')"
+ORIGIN_MSG="$(printf '%s' "$ORIGIN_RAW" | awk -F: '{if ($1=="ax"||$1=="discord") print ($3!=""?$3:$2); else print $0}')"
+DERIVED_KIND="$(printf '%s' "$ORIGIN_RAW" | awk -F: '{if ($1=="ax"||$1=="discord") print $1; else print "internal"}')"
+EFFECTIVE_ORIGIN_KIND="${ORIGIN_KIND_HDR:-$DERIVED_KIND}"
+SHOULD_FETCH_ORIGIN=0
+if [[ -n "$ORIGIN_KIND_HDR" ]]; then
+  SHOULD_FETCH_ORIGIN=1
+elif [[ "$EFFECTIVE_ORIGIN_KIND" == "internal" ]]; then
+  SHOULD_FETCH_ORIGIN=1
+elif [[ -n "${NAIA_MESSENGER_URL:-${NAIA_ORIGIN_API_BASE:-}}" && -n "${NAIA_MESSENGER_TOKEN:-}" ]]; then
+  SHOULD_FETCH_ORIGIN=1
+fi
+if [[ "$SHOULD_FETCH_ORIGIN" == "1" ]]; then
+  FETCH_ARGS=(
+    --target "${ORIGIN_MSG:-$CARD}"
+    --channel "${ORIGIN_CH:-internal}"
+    --kind "$EFFECTIVE_ORIGIN_KIND"
+    --out-dir "$W"
+  )
+  if [[ "$EFFECTIVE_ORIGIN_KIND" == "internal" ]]; then
+    FETCH_ARGS+=(--brief "$BRIEF")
+    if [[ -n "$BASIS_HDR" ]]; then FETCH_ARGS+=(--basis "$BASIS_HDR"); fi
+  fi
+  if ! node "$SCRIPT_DIR/fetch-origin-context.mjs" "${FETCH_ARGS[@]}" >/dev/null; then
+    echo "result: failed work_id=$WORK_ID reason=ORIGIN_FETCH_FAILED" >&2
+    exit 1
+  fi
+fi
+
 ATTEMPT_ID="w1"
 META_TMP="$W/.launch/.meta.json.tmp.$$"
 META_OUT="$W/.launch/meta.json"
-FIELDS_JSON="$FIELDS_JSON" META_NOW="$NOW" META_WORK_ID="$WORK_ID" META_WORK_DIR="$W" META_ATTEMPT="$ATTEMPT_ID" CORE_DIR="$SCRIPT_DIR" node -e '
+FIELDS_JSON="$FIELDS_JSON" META_NOW="$NOW" META_WORK_ID="$WORK_ID" META_WORK_DIR="$W" META_ATTEMPT="$ATTEMPT_ID" META_LEDGER_DIR="$LEDGER_DIR" CORE_DIR="$SCRIPT_DIR" node -e '
   const fs = require("fs");
   const path = require("path");
   (async () => {
     const core = await import(path.join(process.env.CORE_DIR, "pipeline-core.mjs"));
     const f = JSON.parse(process.env.FIELDS_JSON);
-    const parseOrigin = (raw) => {
+    const parseOrigin = (raw, explicitKind) => {
       const s = String(raw || "").trim();
       const parts = s.split(":");
       if (parts[0] === "ax" || parts[0] === "discord") {
-        if (parts.length >= 3) return { kind: parts[0], channel: parts[1], msg_id: parts.slice(2).join(":") };
-        return { kind: parts[0], channel: "", msg_id: parts[1] || "" };
+        if (parts.length >= 3) return { kind: explicitKind || parts[0], channel: parts[1], msg_id: parts.slice(2).join(":") };
+        return { kind: explicitKind || parts[0], channel: "", msg_id: parts[1] || "" };
       }
-      return { kind: "internal", channel: "internal", msg_id: s };
+      return { kind: explicitKind || "internal", channel: "internal", msg_id: s };
     };
+    const asBool = (v) => String(v || "").trim().toLowerCase() === "true" || String(v || "").trim() === "1";
     const meta = core.sanitizeData({
       schema: 2,
       created_at: process.env.META_NOW,
@@ -172,11 +292,19 @@ FIELDS_JSON="$FIELDS_JSON" META_NOW="$NOW" META_WORK_ID="$WORK_ID" META_WORK_DIR
       priority: f.priority || null,
       card_id: f.card_id,
       parent_card_id: f.parent_card_id || null,
+      ledger_dir: process.env.META_LEDGER_DIR,
       origin_work_dir: process.env.META_WORK_DIR,
       design_ref: f.design_ref || null,
+      design_dir: f.design_dir || null,
+      depends_on: f.depends_on || null,
+      repo_dir: f.repo_dir || null,
+      base_ref: f.base_ref || null,
+      ui_changed: asBool(f.ui_changed),
+      browser_ut: asBool(f.browser_ut),
+      browser_ut_evidence: f.browser_ut_evidence || null,
       doc_url: f.doc_url || null,
       origin_url: f.origin_url || null,
-      origin: parseOrigin(f.origin_raw),
+      origin: parseOrigin(f.origin_raw, f.origin_kind),
       ledger_source_id: f.ledger_source_id || f.origin_raw || null,
       attempt_id: process.env.META_ATTEMPT,
     });
@@ -228,10 +356,27 @@ RUNEOF
   mv -f "$RUN_TMP" "$RUN_SH"
 fi
 
+# Register/update canonical /work ledger card unconditionally using the ONE
+# resolved LEDGER_DIR; fail closed if canonical registration fails.
+LEDGER_MJS="${NAIA_WORK_LEDGER_SCRIPT:-$SCRIPT_DIR/../work-ledger/ledger.mjs}"
+PARENT_CARD_ID="$(read_field parent_card_id)"
+if [[ -f "$LEDGER_MJS" && ( -n "${NAIA_WORK_LEDGER_CONFIG:-}" || -f "$WORK_ROOT/config/work-ledger.json" ) ]]; then
+  DUE_ISO="$(date -u -d '+1 day' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || node -e 'console.log(new Date(Date.now()+86400000).toISOString().replace(/\.\d{3}Z$/,"Z"))')"
+  LEDGER_ARGS=(add --role "$ROLE" --id "$CARD" --title "${TITLE:-$WORK_ID}" --due "$DUE_ISO" --channel "${ORIGIN_CH:-pipeline}" --msg-id "${ORIGIN_MSG:-$CARD}" --card-kind task_worker --require-review)
+  if [[ -n "${NAIA_WORK_LEDGER_CONFIG:-}" ]]; then LEDGER_ARGS+=(--config "$NAIA_WORK_LEDGER_CONFIG"); fi
+  NAIA_WORK_LEDGER_DIR="$LEDGER_DIR" node "$LEDGER_MJS" "${LEDGER_ARGS[@]}" >/dev/null 2>&1 || true
+fi
+UPSERT_ARGS=(upsert-ledger-card --ledger-dir "$LEDGER_DIR" --role "$ROLE" --card-id "$CARD" --attempt-id "$ATTEMPT_ID" --title "${TITLE:-$WORK_ID}" --stage "$STAGE" --work-id "$WORK_ID" --work-dir "$W" --channel "${ORIGIN_CH:-pipeline}" --msg-id "${ORIGIN_MSG:-$CARD}")
+if [[ -n "$PARENT_CARD_ID" ]]; then UPSERT_ARGS+=(--parent-card-id "$PARENT_CARD_ID"); fi
+if ! node "$SCRIPT_DIR/pipeline-core.mjs" "${UPSERT_ARGS[@]}" >/dev/null; then
+  echo "result: failed work_id=$WORK_ID reason=LEDGER_CARD_REGISTER_FAILED" >&2
+  exit 1
+fi
+
 ENVELOPE="$INBOX_DIR/wait-v2/$WORK_ID.json"
 if [[ ! -f "$ENVELOPE" ]]; then
   ENVELOPE_TMP="$INBOX_DIR/wait-v2/.${WORK_ID}.json.tmp.$$"
-  ENV_NOW="$NOW" ENV_WORK_ID="$WORK_ID" ENV_ROLE="$ROLE" ENV_CARD="$CARD" ENV_STAGE="$STAGE" ENV_EVENT_KEY="$EVENT_KEY" ENV_WORK_DIR="$W" CORE_DIR="$SCRIPT_DIR" node -e '
+  ENV_NOW="$NOW" ENV_WORK_ID="$WORK_ID" ENV_ROLE="$ROLE" ENV_CARD="$CARD" ENV_STAGE="$STAGE" ENV_EVENT_KEY="$EVENT_KEY" ENV_WORK_DIR="$W" ENV_LEDGER_DIR="$LEDGER_DIR" CORE_DIR="$SCRIPT_DIR" node -e '
     const fs = require("fs");
     const path = require("path");
     (async () => {
@@ -241,6 +386,7 @@ if [[ ! -f "$ENVELOPE" ]]; then
         work_id: process.env.ENV_WORK_ID,
         role: process.env.ENV_ROLE,
         card_id: process.env.ENV_CARD,
+        ledger_dir: process.env.ENV_LEDGER_DIR,
         stage: process.env.ENV_STAGE,
         event_key: process.env.ENV_EVENT_KEY,
         work_dir: process.env.ENV_WORK_DIR,
@@ -254,23 +400,6 @@ if [[ ! -f "$ENVELOPE" ]]; then
     })();
   ' "$ENVELOPE_TMP"
   mv -f "$ENVELOPE_TMP" "$ENVELOPE"
-fi
-
-# Register/update canonical /work ledger card when NAIA_WORK_LEDGER_DIR is configured.
-if [[ -n "${NAIA_WORK_LEDGER_DIR:-}" ]]; then
-  LEDGER_MJS="${NAIA_WORK_LEDGER_SCRIPT:-$SCRIPT_DIR/../work-ledger/ledger.mjs}"
-  PARENT_CARD_ID="$(read_field parent_card_id)"
-  ORIGIN_CH="$(printf '%s' "$ORIGIN_RAW" | awk -F: '{if ($1=="ax"||$1=="discord") print ($2!=""?$2:$1); else print "internal"}')"
-  ORIGIN_MSG="$(printf '%s' "$ORIGIN_RAW" | awk -F: '{if ($1=="ax"||$1=="discord") print ($3!=""?$3:$2); else print $0}')"
-  if [[ -f "$LEDGER_MJS" && ( -n "${NAIA_WORK_LEDGER_CONFIG:-}" || -f "$WORK_ROOT/config/work-ledger.json" ) ]]; then
-    DUE_ISO="$(date -u -d '+1 day' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || node -e 'console.log(new Date(Date.now()+86400000).toISOString().replace(/\.\d{3}Z$/,"Z"))')"
-    LEDGER_ARGS=(add --role "$ROLE" --id "$CARD" --title "${TITLE:-$WORK_ID}" --due "$DUE_ISO" --channel "${ORIGIN_CH:-pipeline}" --msg-id "${ORIGIN_MSG:-$CARD}" --card-kind task_worker --require-review)
-    if [[ -n "${NAIA_WORK_LEDGER_CONFIG:-}" ]]; then LEDGER_ARGS+=(--config "$NAIA_WORK_LEDGER_CONFIG"); fi
-    node "$LEDGER_MJS" "${LEDGER_ARGS[@]}" >/dev/null 2>&1 || true
-  fi
-  UPSERT_ARGS=(upsert-ledger-card --ledger-dir "$NAIA_WORK_LEDGER_DIR" --role "$ROLE" --card-id "$CARD" --attempt-id "$ATTEMPT_ID" --title "${TITLE:-$WORK_ID}" --stage "$STAGE" --work-id "$WORK_ID" --work-dir "$W" --channel "${ORIGIN_CH:-pipeline}" --msg-id "${ORIGIN_MSG:-$CARD}")
-  if [[ -n "$PARENT_CARD_ID" ]]; then UPSERT_ARGS+=(--parent-card-id "$PARENT_CARD_ID"); fi
-  node "$SCRIPT_DIR/pipeline-core.mjs" "${UPSERT_ARGS[@]}" >/dev/null
 fi
 
 UNIT="naia-pipeline-w-$WORK_ID"

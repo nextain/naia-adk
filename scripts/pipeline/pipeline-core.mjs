@@ -20,10 +20,12 @@
  *
  * Verdict vocabulary: `result: done|failed|blocked`, `verdict: PASS|FAIL`.
  */
+import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { withLock as withLedgerLock, atomicJson as atomicLedgerJson } from '../../packages/core/ledger-lock.mjs';
 
 export const RESULT_DONE = 'done';
 export const RESULT_FAILED = 'failed';
@@ -180,9 +182,11 @@ export function loadProtectedPaths(env = process.env) {
 function globToRegex(glob) {
   const escaped = String(glob)
     .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-    .replace(/\*\*\//g, '(?:.*/)?')
-    .replace(/\*\*/g, '.*')
-    .replace(/\*/g, '[^/]*');
+    .replace(/\*\*\//g, '\0GSS\0')
+    .replace(/\*\*/g, '\0GS\0')
+    .replace(/\*/g, '[^/]*')
+    .replace(/\0GSS\0/g, '(?:.*/)?')
+    .replace(/\0GS\0/g, '.*');
   return new RegExp(`^${escaped}$`);
 }
 
@@ -193,11 +197,73 @@ export function matchesProtectedPath(relPath, patterns = loadProtectedPaths()) {
 }
 
 /**
+ * Check whether an ISO timestamp is on or after `NAIA_PIPELINE_V2_CUTOVER_ISO`.
+ * Returns `true` when cutover is unset/invalid or timestamp is missing/on-or-after cutover.
+ * Returns `false` only when cutover is a valid ISO date and timestamp strictly predates it.
+ */
+export function isAfterV2Cutover(timestampIso, env = process.env) {
+  const rawCutover = String(env?.NAIA_PIPELINE_V2_CUTOVER_ISO ?? '').trim();
+  if (!rawCutover) return true;
+  const cutoverMs = Date.parse(rawCutover);
+  if (!Number.isFinite(cutoverMs)) return true;
+  if (!timestampIso) return true;
+  const tsMs = Date.parse(String(timestampIso));
+  if (!Number.isFinite(tsMs)) return true;
+  return tsMs >= cutoverMs;
+}
+
+/**
+ * Compute live origin/design sha256 digests directly from a design work dir
+ * when callers do not supply explicit precomputed hashes.
+ */
+export function computeLiveDesignDigests(designWorkDir) {
+  let liveOriginSha256 = '';
+  const originVerifiedPath = path.join(designWorkDir, '.origin-verified.json');
+  if (fs.existsSync(originVerifiedPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(originVerifiedPath, 'utf8'));
+      if (parsed?.origin_sha256) liveOriginSha256 = String(parsed.origin_sha256);
+    } catch {
+      // Leave empty so checkDependencies fails closed on mismatch.
+    }
+  }
+  const resultPath = path.join(designWorkDir, 'RESULT.md');
+  const resultMd = fs.existsSync(resultPath) ? fs.readFileSync(resultPath, 'utf8') : '';
+  const designDocs = [];
+  if (fs.existsSync(designWorkDir)) {
+    const ignored = new Set(['ORIGIN.md', 'ORIGIN-FULL.md', 'RESULT.md']);
+    for (const entry of fs.readdirSync(designWorkDir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      if (!entry.name.endsWith('.md') || ignored.has(entry.name)) continue;
+      designDocs.push({
+        relpath: entry.name,
+        bytes: fs.readFileSync(path.join(designWorkDir, entry.name)),
+      });
+    }
+  }
+  const liveDesignSha256 = liveOriginSha256
+    ? computeDesignSha256({ originSha256: liveOriginSha256, designDocs, resultMd })
+    : '';
+  return { liveOriginSha256, liveDesignSha256 };
+}
+
+/**
  * Verify `.latest-pass-pointer.json` under `.design-review-state.lock`.
  * Revokes the pointer atomically if live design/origin hashes diverged.
  */
-export function checkDependencies({ designWorkDir, liveDesignSha256, liveOriginSha256 } = {}) {
-  if (!designWorkDir) return { ok: false, status: 'missing', reason: 'design_dir_missing' };
+export function checkDependencies({
+  designWorkDir,
+  liveDesignSha256,
+  liveOriginSha256,
+  createdAt = null,
+  env = process.env,
+} = {}) {
+  if (!isAfterV2Cutover(createdAt, env)) {
+    return { ok: true, status: 'pre_cutover_exempt', reason: 'before_v2_cutover' };
+  }
+  if (!designWorkDir || !fs.existsSync(designWorkDir)) {
+    return { ok: false, status: 'missing', reason: 'design_dir_missing' };
+  }
   const lockPath = path.join(designWorkDir, '.design-review-state.lock');
   const pointerPath = path.join(designWorkDir, '.latest-pass-pointer.json');
   return withLock(lockPath, () => {
@@ -211,11 +277,18 @@ export function checkDependencies({ designWorkDir, liveDesignSha256, liveOriginS
     if (pointer.pass_file && !fs.existsSync(pointer.pass_file)) {
       return { ok: false, status: 'revoked', reason: 'pass_file_missing' };
     }
+    let effDesignSha = liveDesignSha256;
+    let effOriginSha = liveOriginSha256;
+    if (!effDesignSha || !effOriginSha) {
+      const computed = computeLiveDesignDigests(designWorkDir);
+      if (!effOriginSha) effOriginSha = computed.liveOriginSha256;
+      if (!effDesignSha) effDesignSha = computed.liveDesignSha256;
+    }
     const binding = checkDesignBinding({
       storedDesignSha256: pointer.design_sha256,
       storedOriginSha256: pointer.origin_sha256,
-      liveDesignSha256,
-      liveOriginSha256,
+      liveDesignSha256: effDesignSha,
+      liveOriginSha256: effOriginSha,
     });
     if (binding.status !== 'active') {
       atomicWriteJson(pointerPath, { ...pointer, status: 'revoked', reason: binding.reason, revoked_at: new Date().toISOString() });
@@ -223,6 +296,156 @@ export function checkDependencies({ designWorkDir, liveDesignSha256, liveOriginS
     }
     return { ok: true, status: 'active', pointer };
   });
+}
+
+const UI_PATH_RE = /\.(tsx|jsx|css|scss|sass|less|html|svelte|vue)$|(^|\/)(components|pages|app|ui|styles|frontend)\//i;
+
+/**
+ * Evaluate git/diff workspace policy:
+ *  - Dirty working tree check (`DIRTY_WORKSPACE`) + `workspace_sha256` binding
+ *  - Rename-aware `git diff --no-renames --name-only`
+ *  - Protected path detection (`matchesProtectedPath`)
+ *  - `stage: fix` <= 3 files and zero protected paths
+ *  - `stage: impl` >= 8 files (or protected path) review upgrade flag
+ */
+export function evaluateDiffPolicy({
+  repoDir = null,
+  baseRef = null,
+  stage = 'impl',
+  changedFiles = null,
+  dirty = null,
+  workspaceSha256 = null,
+  expectedWorkspaceSha256 = null,
+  protectedPaths = null,
+  env = process.env,
+} = {}) {
+  const patterns = Array.isArray(protectedPaths) ? protectedPaths : loadProtectedPaths(env);
+  let headSha = '';
+  let computedDirty = Boolean(dirty);
+  let computedWorkspaceSha = workspaceSha256 || '';
+  let files = Array.isArray(changedFiles) ? [...changedFiles] : null;
+
+  if (repoDir) {
+    const git = (args) => execFileSync('git', ['-C', repoDir, ...args], { encoding: 'utf8' });
+    const statusOut = git(['status', '--porcelain']);
+    computedDirty = statusOut.trim().length > 0;
+    try {
+      headSha = git(['rev-parse', 'HEAD']).trim();
+    } catch {
+      headSha = '';
+    }
+    computedWorkspaceSha = sha256Hex(`${headSha}\n${statusOut}`);
+    if (files === null) {
+      let diffOut = '';
+      if (baseRef) {
+        diffOut = git(['diff', '--no-renames', '--name-only', `${baseRef}..HEAD`]);
+      } else {
+        try {
+          git(['rev-parse', '--verify', 'HEAD~1']);
+          diffOut = git(['diff', '--no-renames', '--name-only', 'HEAD~1..HEAD']);
+        } catch {
+          diffOut = headSha ? git(['diff-tree', '--no-commit-id', '--name-only', '-r', '--no-renames', headSha]) : '';
+        }
+      }
+      files = diffOut.split('\n').map((l) => l.trim()).filter(Boolean);
+    }
+  } else {
+    files = files ?? [];
+    if (!computedWorkspaceSha) {
+      computedWorkspaceSha = sha256Hex(`${stage}\0${files.join('\n')}`);
+    }
+  }
+
+  const protectedHits = files.filter((f) => matchesProtectedPath(f, patterns));
+  const uiChanged = files.some((f) => UI_PATH_RE.test(f));
+
+  if (computedDirty) {
+    return {
+      ok: false,
+      code: 'DIRTY_WORKSPACE',
+      reason: 'working tree has uncommitted changes',
+      dirty: true,
+      head_sha: headSha,
+      workspace_sha256: computedWorkspaceSha,
+      fileCount: files.length,
+      changedFiles: files,
+      protectedHits,
+      upgraded: false,
+      upgradeReasons: [],
+      uiChanged,
+    };
+  }
+
+  if (expectedWorkspaceSha256 && computedWorkspaceSha && expectedWorkspaceSha256 !== computedWorkspaceSha) {
+    return {
+      ok: false,
+      code: 'DIRTY_WORKSPACE',
+      reason: 'workspace_sha256 mismatch',
+      dirty: false,
+      head_sha: headSha,
+      workspace_sha256: computedWorkspaceSha,
+      fileCount: files.length,
+      changedFiles: files,
+      protectedHits,
+      upgraded: false,
+      upgradeReasons: [],
+      uiChanged,
+    };
+  }
+
+  if (stage === 'fix') {
+    if (files.length > 3) {
+      return {
+        ok: false,
+        code: 'FIX_SCOPE_EXCEEDED',
+        reason: `stage: fix allows at most 3 files, got ${files.length}`,
+        dirty: false,
+        head_sha: headSha,
+        workspace_sha256: computedWorkspaceSha,
+        fileCount: files.length,
+        changedFiles: files,
+        protectedHits,
+        upgraded: false,
+        upgradeReasons: [],
+        uiChanged,
+      };
+    }
+    if (protectedHits.length > 0) {
+      return {
+        ok: false,
+        code: 'FIX_PROTECTED_PATH',
+        reason: `stage: fix cannot modify protected paths: ${protectedHits.join(', ')}`,
+        dirty: false,
+        head_sha: headSha,
+        workspace_sha256: computedWorkspaceSha,
+        fileCount: files.length,
+        changedFiles: files,
+        protectedHits,
+        upgraded: false,
+        upgradeReasons: [],
+        uiChanged,
+      };
+    }
+  }
+
+  const upgradeReasons = [];
+  if (stage === 'impl' && files.length >= 8) upgradeReasons.push('impl_files_gte_8');
+  if (stage === 'impl' && protectedHits.length > 0) upgradeReasons.push('protected_path_touched');
+
+  return {
+    ok: true,
+    code: 'DIFF_POLICY_OK',
+    reason: upgradeReasons.length > 0 ? upgradeReasons.join(',') : 'clean',
+    dirty: false,
+    head_sha: headSha,
+    workspace_sha256: computedWorkspaceSha,
+    fileCount: files.length,
+    changedFiles: files,
+    protectedHits,
+    upgraded: upgradeReasons.length > 0,
+    upgradeReasons,
+    uiChanged,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -640,10 +863,12 @@ export function writeVerifiedReceipt({
 
 /**
  * Atomically register or update a pipeline `task_worker` card in
- * `<ledgerDir>/<role>.json` (mode 0660) with `card_kind: "task_worker"`,
- * `require_review: true`, and `current_attempt_id`.
+ * `<ledgerDir>/<role>.json` using the shared flock lock (`${ledgerPath}.lock`)
+ * and `atomicJson` from `packages/core/ledger-lock.mjs`.
+ * Produces a canonical `version: 1` ledger accepted by both `@naia-adk/core`
+ * `loadWorkLedgers` and `scripts/work-ledger/ledger.mjs` `validateLedger`.
  */
-export function upsertWorkLedgerCard({
+export async function upsertWorkLedgerCard({
   ledgerDir = process.env.NAIA_WORK_LEDGER_DIR ?? DEFAULT_WORK_LEDGER_DIR,
   role,
   cardId,
@@ -656,47 +881,71 @@ export function upsertWorkLedgerCard({
   msgId = '',
   parentCardId = null,
 } = {}) {
-  if (!/^[A-Za-z0-9_-]+$/.test(String(role ?? ''))) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(String(role ?? ''))) {
     throw Object.assign(new Error('invalid role'), { code: 'LEDGER_INVALID_ROLE' });
   }
-  if (!cardId) {
-    throw Object.assign(new Error('missing cardId'), { code: 'LEDGER_MISSING_CARD_ID' });
+  if (!cardId || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(String(cardId))) {
+    throw Object.assign(new Error('missing or invalid cardId'), { code: 'LEDGER_MISSING_CARD_ID' });
   }
   fs.mkdirSync(ledgerDir, { recursive: true });
   const ledgerPath = path.join(ledgerDir, `${role}.json`);
-  const lockPath = `${ledgerPath}.pipeline.lock`;
-  return withLock(lockPath, () => {
-    let ledger = { schema: 2, role, items: [] };
+  return withLedgerLock(ledgerPath, async () => {
+    let ledger = {
+      version: 1,
+      role,
+      report: { every_min: 0, channel: '', last_msg_id: null, last_at: null },
+      items: [],
+    };
     if (fs.existsSync(ledgerPath)) {
-      try {
-        const parsed = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
-        if (parsed && typeof parsed === 'object') {
-          ledger = { ...parsed, items: Array.isArray(parsed.items) ? parsed.items : [] };
-        }
-      } catch {
-        // Keep clean base if corrupted; caller should inspect.
+      const parsed = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
+      if (!parsed || parsed.version !== 1 || parsed.role !== role || !Array.isArray(parsed.items)) {
+        throw Object.assign(new Error(`invalid existing ledger schema for ${role}`), { code: 'LEDGER_INVALID_SCHEMA' });
       }
+      const rep = parsed.report && typeof parsed.report === 'object' ? parsed.report : {};
+      ledger = {
+        ...parsed,
+        version: 1,
+        role,
+        report: {
+          every_min: Number.isFinite(rep.every_min) && rep.every_min >= 0 ? rep.every_min : 0,
+          channel: typeof rep.channel === 'string' ? rep.channel : '',
+          last_msg_id: typeof rep.last_msg_id === 'string' ? rep.last_msg_id : null,
+          last_at: typeof rep.last_at === 'string' ? rep.last_at : null,
+          ...(rep.day_every_min !== undefined ? { day_every_min: rep.day_every_min } : {}),
+          ...(rep.night_every_min !== undefined ? { night_every_min: rep.night_every_min } : {}),
+          ...(rep.night_hours !== undefined ? { night_hours: rep.night_hours } : {}),
+          ...(rep.timezone !== undefined ? { timezone: rep.timezone } : {}),
+        },
+        items: parsed.items,
+      };
     }
     const now = new Date().toISOString();
     let card = ledger.items.find((i) => i && i.id === cardId);
     if (!card) {
+      const safeParent = parentCardId && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(String(parentCardId))
+        ? String(parentCardId)
+        : null;
       card = {
-        id: cardId,
-        title: title || workId || cardId,
-        status: 'open',
+        id: String(cardId),
+        title: title || workId || String(cardId),
+        status: 'in_progress',
+        schedule_type: 'undecided',
+        due: null,
         card_kind: 'task_worker',
         require_review: true,
         completion_scope: 'full',
         current_attempt_id: String(attemptId),
         stage,
-        work_id: workId || undefined,
-        work_dir: workDir || undefined,
-        ...(parentCardId ? { parent_id: parentCardId } : {}),
-        from: { channel: channel || 'pipeline', msg_id: msgId || cardId, quote: '' },
-        worker: workId ? { name: workId, result: workDir ? path.join(workDir, 'RESULT.md') : '', done_file: workDir ? path.join(workDir, '.done') : '' } : null,
+        ...(workId ? { work_id: workId } : {}),
+        ...(workDir ? { work_dir: workDir } : {}),
+        ...(safeParent ? { parent_id: safeParent } : {}),
+        from: { channel: channel || 'pipeline', msg_id: msgId || String(cardId), quote: '' },
+        worker: workId
+          ? { name: workId, result: workDir ? path.join(workDir, 'RESULT.md') : '', done_file: workDir ? path.join(workDir, '.done') : '' }
+          : null,
         created_at: now,
+        updated_at: now,
         checked_at: now,
-        due: null,
         note: '',
       };
       ledger.items.push(card);
@@ -704,12 +953,18 @@ export function upsertWorkLedgerCard({
       card.card_kind = 'task_worker';
       card.require_review = true;
       card.current_attempt_id = String(attemptId);
+      if (card.due === null && card.schedule_type !== 'ongoing' && card.schedule_type !== 'undecided') {
+        card.schedule_type = 'undecided';
+      }
+      if (card.status === 'open') card.status = 'in_progress';
       if (stage) card.stage = stage;
       if (workId) card.work_id = workId;
       if (workDir) card.work_dir = workDir;
+      if (!card.created_at) card.created_at = now;
+      card.updated_at = now;
       card.checked_at = now;
     }
-    atomicWriteJson(ledgerPath, ledger, { mode: 0o660 });
+    await atomicLedgerJson(ledgerPath, ledger, { mode: 0o660 });
     return { ledgerPath, card };
   });
 }
@@ -945,6 +1200,9 @@ export function validateDeployRequest({
   if (liveApprovalVerified === false) {
     return { ok: false, code: 'PERMANENT_FAIL (APPROVAL_STALE_OR_INVALIDATED)' };
   }
+  if (liveApprovalVerified !== true) {
+    return { ok: false, code: 'PERMANENT_FAIL (APPROVAL_UNVERIFIED)' };
+  }
   return { ok: true, code: 'READY' };
 }
 
@@ -1081,7 +1339,7 @@ async function runCli(argv) {
       break;
     }
     case 'upsert-ledger-card': {
-      const res = upsertWorkLedgerCard({
+      const res = await upsertWorkLedgerCard({
         ledgerDir: opts['ledger-dir'] ?? process.env.NAIA_WORK_LEDGER_DIR ?? DEFAULT_WORK_LEDGER_DIR,
         role: opts.role,
         cardId: opts['card-id'],
@@ -1113,15 +1371,20 @@ async function runCli(argv) {
 
       let receiptPath = opts.receipt ?? '';
       let sourceReceipt = null;
-      if (ledgerDir && role && brief.source_work) {
+      if (brief.env === 'prod') {
+        if (!ledgerDir || !role || !brief.source_work) {
+          console.log(JSON.stringify({ status: 'REJECT', code: 'PERMANENT_FAIL (NON_CANONICAL_RECEIPT_PATH)' }));
+          process.exit(1);
+        }
         const canonicalPath = canonicalReceiptPath(ledgerDir, role, brief.source_work, attempt);
-        if (brief.env === 'prod') {
-          if (receiptPath && path.resolve(receiptPath) !== path.resolve(canonicalPath)) {
-            console.log(JSON.stringify({ status: 'REJECT', code: 'PERMANENT_FAIL (NON_CANONICAL_RECEIPT_PATH)' }));
-            process.exit(1);
-          }
-          receiptPath = canonicalPath;
-        } else if (!receiptPath && fs.existsSync(canonicalPath)) {
+        if (receiptPath && path.resolve(receiptPath) !== path.resolve(canonicalPath)) {
+          console.log(JSON.stringify({ status: 'REJECT', code: 'PERMANENT_FAIL (NON_CANONICAL_RECEIPT_PATH)' }));
+          process.exit(1);
+        }
+        receiptPath = canonicalPath;
+      } else if (ledgerDir && role && brief.source_work) {
+        const canonicalPath = canonicalReceiptPath(ledgerDir, role, brief.source_work, attempt);
+        if (!receiptPath && fs.existsSync(canonicalPath)) {
           receiptPath = canonicalPath;
         }
       }
@@ -1133,9 +1396,13 @@ async function runCli(argv) {
         : null;
 
       let liveApprovalVerified;
-      const apiBase = opts['approval-api-url'] ?? process.env.NAIA_MESSENGER_URL ?? '';
-      const apiToken = opts['approval-token'] ?? process.env.NAIA_MESSENGER_TOKEN ?? '';
-      if (brief.env === 'prod' && apiBase) {
+      if (brief.env === 'prod') {
+        const apiBase = opts['approval-api-url'] ?? process.env.NAIA_MESSENGER_URL ?? '';
+        const apiToken = opts['approval-token'] ?? process.env.NAIA_MESSENGER_TOKEN ?? '';
+        if (!apiBase || !apiToken) {
+          console.log(JSON.stringify({ status: 'REJECT', code: 'PERMANENT_FAIL (APPROVAL_UNVERIFIED)' }));
+          process.exit(1);
+        }
         const live = await verifyLiveDeployApproval({ apiBase, token: apiToken, approval, brief });
         if (!live.ok) {
           console.log(JSON.stringify({ status: 'REJECT', code: live.code }));
@@ -1190,6 +1457,23 @@ async function runCli(argv) {
         designWorkDir: opts['design-dir'],
         liveDesignSha256: opts['live-design-sha'],
         liveOriginSha256: opts['live-origin-sha'],
+        createdAt: opts['created-at'] ?? null,
+      });
+      console.log(JSON.stringify(res));
+      process.exit(res.ok ? 0 : 1);
+      break;
+    }
+    case 'check-diff-policy': {
+      const changedFiles = opts.files
+        ? String(opts.files).split(',').map((s) => s.trim()).filter(Boolean)
+        : null;
+      const res = evaluateDiffPolicy({
+        repoDir: opts['repo-dir'] ?? null,
+        baseRef: opts['base-ref'] ?? null,
+        stage: opts.stage ?? 'impl',
+        changedFiles,
+        dirty: opts.dirty === 'true',
+        expectedWorkspaceSha256: opts['expected-workspace-sha'] ?? null,
       });
       console.log(JSON.stringify(res));
       process.exit(res.ok ? 0 : 1);
@@ -1206,7 +1490,7 @@ async function runCli(argv) {
       break;
     }
     default: {
-      console.error('usage: pipeline-core.mjs {parse-brief|verdict|adjudicate-design|check-r2-scope|evaluate-design-loop|write-receipt|upsert-ledger-card|validate-deploy|sanitize|check-deps|snapshot-freeze} [...]');
+      console.error('usage: pipeline-core.mjs {parse-brief|verdict|adjudicate-design|check-r2-scope|evaluate-design-loop|write-receipt|upsert-ledger-card|validate-deploy|sanitize|check-deps|check-diff-policy|snapshot-freeze} [...]');
       process.exit(2);
     }
   }

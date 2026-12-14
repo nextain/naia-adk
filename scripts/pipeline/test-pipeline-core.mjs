@@ -22,6 +22,9 @@ import {
   computeDesignSha256,
   checkDesignBinding,
   checkDependencies,
+  isAfterV2Cutover,
+  evaluateDiffPolicy,
+  upsertWorkLedgerCard,
   receiptKey,
   writeVerifiedReceipt,
   atomicTempName,
@@ -370,7 +373,9 @@ const goodReceipt = { schema: 2, card_id: 'w-card-1', reviewed_sha: COMMIT, verd
 const goodApproval = { env: 'prod', runner: 'main', commit: COMMIT, plan_id: 'p', step_id: 's', approval_code: 'c' };
 
 test('deploy gate allows valid dev and prod deploys and rejects every mismatch/wrapper trick', () => {
-  assert.equal(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: goodReceipt, approval: goodApproval }).ok, true);
+  assert.equal(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: goodReceipt, approval: goodApproval, liveApprovalVerified: true }).ok, true);
+  // R2-2: env: prod MUST fail closed with APPROVAL_UNVERIFIED when liveApprovalVerified !== true.
+  assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: goodReceipt, approval: goodApproval }).code, /APPROVAL_UNVERIFIED/);
   // Spec P1-1.4: valid env: dev deploy passes without prod approval when runner allowed_env === 'dev'.
   assert.equal(validateDeployRequest({
     brief: { env: 'dev', commit: COMMIT, source_work: 'w-card-1', runner: 'devapp' },
@@ -380,15 +385,15 @@ test('deploy gate allows valid dev and prod deploys and rejects every mismatch/w
   }).ok, true);
   // Env mismatch (dev brief against prod runner, or unknown env).
   assert.match(validateDeployRequest({ brief: { ...goodBrief, env: 'dev' }, runners: RUNNERS, sourceReceipt: goodReceipt, approval: null }).code, /RUNNER_ENV_MISMATCH/);
-  assert.match(validateDeployRequest({ brief: { ...goodBrief, env: 'staging' }, runners: { main: { allowed_env: 'staging', cmd: ['/opt/deploy/bin/release'] } }, sourceReceipt: goodReceipt, approval: goodApproval }).code, /RUNNER_ENV_MISMATCH/);
-  assert.match(validateDeployRequest({ brief: { ...goodBrief, runner: 'ghost' }, runners: RUNNERS, sourceReceipt: goodReceipt, approval: goodApproval }).code, /RUNNER_NOT_REGISTERED/);
-  assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: { ...goodReceipt, reviewed_sha: 'c'.repeat(40) }, approval: goodApproval }).code, /SOURCE_COMMIT_MISMATCH/);
-  assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: { ...goodReceipt, card_id: 'other-card' }, approval: goodApproval }).code, /SOURCE_WORK_MISMATCH/);
-  assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: { reviewed_sha: COMMIT, verdict_first_line: 'verdict: PASS' }, approval: goodApproval }).code, /SOURCE_WORK_MISMATCH/);
-  assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: { ...goodReceipt, verdict: 'FAIL' }, approval: goodApproval }).code, /SOURCE_NOT_PASS/);
-  assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: goodReceipt, approval: null }).code, /approval_required/);
-  assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: goodReceipt, approval: { ...goodApproval, commit: 'c'.repeat(40) } }).code, /APPROVAL_COMMIT_MISMATCH/);
-  assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: goodReceipt, approval: { ...goodApproval, plan_id: 'wrong' } }).code, /APPROVAL_COMMIT_MISMATCH/);
+  assert.match(validateDeployRequest({ brief: { ...goodBrief, env: 'staging' }, runners: { main: { allowed_env: 'staging', cmd: ['/opt/deploy/bin/release'] } }, sourceReceipt: goodReceipt, approval: goodApproval, liveApprovalVerified: true }).code, /RUNNER_ENV_MISMATCH/);
+  assert.match(validateDeployRequest({ brief: { ...goodBrief, runner: 'ghost' }, runners: RUNNERS, sourceReceipt: goodReceipt, approval: goodApproval, liveApprovalVerified: true }).code, /RUNNER_NOT_REGISTERED/);
+  assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: { ...goodReceipt, reviewed_sha: 'c'.repeat(40) }, approval: goodApproval, liveApprovalVerified: true }).code, /SOURCE_COMMIT_MISMATCH/);
+  assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: { ...goodReceipt, card_id: 'other-card' }, approval: goodApproval, liveApprovalVerified: true }).code, /SOURCE_WORK_MISMATCH/);
+  assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: { reviewed_sha: COMMIT, verdict_first_line: 'verdict: PASS' }, approval: goodApproval, liveApprovalVerified: true }).code, /SOURCE_WORK_MISMATCH/);
+  assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: { ...goodReceipt, verdict: 'FAIL' }, approval: goodApproval, liveApprovalVerified: true }).code, /SOURCE_NOT_PASS/);
+  assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: goodReceipt, approval: null, liveApprovalVerified: true }).code, /approval_required/);
+  assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: goodReceipt, approval: { ...goodApproval, commit: 'c'.repeat(40) }, liveApprovalVerified: true }).code, /APPROVAL_COMMIT_MISMATCH/);
+  assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: goodReceipt, approval: { ...goodApproval, plan_id: 'wrong' }, liveApprovalVerified: true }).code, /APPROVAL_COMMIT_MISMATCH/);
   assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: goodReceipt, approval: goodApproval, liveApprovalVerified: false }).code, /APPROVAL_STALE_OR_INVALIDATED/);
 
   // Wrapper tricks & allowlist enforcement.
@@ -402,16 +407,16 @@ test('deploy gate allows valid dev and prod deploys and rejects every mismatch/w
   ]) {
     assert.equal(inspectRunnerCommand(badCmd).ok, false, `must reject ${badCmd.join(' ')}`);
     assert.match(
-      validateDeployRequest({ brief: goodBrief, runners: { main: { ...RUNNERS.main, cmd: badCmd } }, sourceReceipt: goodReceipt, approval: goodApproval }).code,
+      validateDeployRequest({ brief: goodBrief, runners: { main: { ...RUNNERS.main, cmd: badCmd } }, sourceReceipt: goodReceipt, approval: goodApproval, liveApprovalVerified: true }).code,
       /INVALID_DEPLOY_RUNNER/,
     );
   }
   assert.match(
-    validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: goodReceipt, approval: goodApproval, allowedRunners: ['other-runner'] }).code,
+    validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: goodReceipt, approval: goodApproval, allowedRunners: ['other-runner'], liveApprovalVerified: true }).code,
     /RUNNER_NOT_ALLOWED/,
   );
   assert.equal(
-    validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: goodReceipt, approval: goodApproval, allowedRunners: ['main'] }).ok,
+    validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: goodReceipt, approval: goodApproval, allowedRunners: ['main'], liveApprovalVerified: true }).ok,
     true,
   );
 });
@@ -558,4 +563,146 @@ test('pipeline-core.mjs CLI exposes all core subcommands cleanly', () => {
   assert.equal(frz.dirMode, 0o555);
   fs.chmodSync(snap, 0o755);
   fs.chmodSync(path.join(snap, 'doc.md'), 0o644);
+});
+
+// ---------------------------------------------------------------------------
+// R2-1: upsertWorkLedgerCard schema + shared lock + core & ledger.mjs compat
+// ---------------------------------------------------------------------------
+
+test('upsertWorkLedgerCard uses shared .lock and writes schema accepted by both ledger.mjs and @naia-adk/core loadWorkLedgers (R2-1)', async () => {
+  const { validateLedger } = await import('../work-ledger/ledger.mjs');
+  const root = tmp();
+  const ledgerDir = path.join(root, '.agents', 'work', 'ledger');
+  fs.mkdirSync(path.join(root, 'config'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'config', 'work-ledger.json'), JSON.stringify({
+    version: 1,
+    roles: [{ role: 'alpha', report: { every_min: 30, channel: '' } }],
+  }));
+
+  // 1. Initialize missing alpha.json via upsertWorkLedgerCard.
+  const first = await upsertWorkLedgerCard({
+    ledgerDir,
+    role: 'alpha',
+    cardId: 'card-r2-1',
+    attemptId: 'w1',
+    title: 'Pipeline task card',
+    stage: 'impl',
+    workId: 'w-alpha-work-0001',
+    workDir: path.join(root, 'w-alpha-work-0001'),
+  });
+  const ledgerFile = path.join(ledgerDir, 'alpha.json');
+  assert.equal(first.ledgerPath, ledgerFile);
+  assert.ok(fs.existsSync(`${ledgerFile}.lock`), 'must use shared ${ledgerPath}.lock');
+  assert.equal(fs.existsSync(`${ledgerFile}.pipeline.lock`), false, 'must NOT create .pipeline.lock');
+
+  const raw1 = JSON.parse(fs.readFileSync(ledgerFile, 'utf8'));
+  assert.equal(raw1.version, 1);
+  assert.equal(raw1.role, 'alpha');
+  assert.equal(typeof raw1.report, 'object');
+  assert.equal(raw1.items.length, 1);
+  assert.equal(raw1.items[0].schedule_type, 'undecided');
+  assert.equal(raw1.items[0].due, null);
+  assert.equal(raw1.items[0].card_kind, 'task_worker');
+  assert.equal(raw1.items[0].require_review, true);
+  assert.equal(raw1.items[0].current_attempt_id, 'w1');
+  assert.equal(raw1.items[0].status, 'in_progress');
+  assert.ok(Date.parse(raw1.items[0].created_at) > 0);
+  assert.ok(Date.parse(raw1.items[0].updated_at) > 0);
+
+  // Verify ledger.mjs validateLedger accepts it with 0 errors.
+  assert.doesNotThrow(() => validateLedger(raw1, 'alpha'));
+
+  // Verify @naia-adk/core loadWorkLedgers accepts it with 0 warnings.
+  const repoRoot = path.resolve(HERE, '..', '..');
+  const tsxBin = path.join(repoRoot, 'node_modules', '.bin', 'tsx');
+  const coreOut = execFileSync(tsxBin, [
+    '-e',
+    `import { loadWorkLedgers } from './packages/core/src/work-ledger.ts';
+     (async () => {
+       const res = await loadWorkLedgers(process.argv[1], { env: { NAIA_WORK_LEDGER_DIR: process.argv[2] } });
+       console.log(JSON.stringify({ warnings: res.warnings, items: res.items.map(i => ({ id: i.id, status: i.status, scheduleType: i.scheduleType })) }));
+     })();`,
+    root,
+    ledgerDir,
+  ], { cwd: repoRoot, encoding: 'utf8' });
+  const loaded1 = JSON.parse(coreOut);
+  assert.deepEqual(loaded1.warnings, [], 'loadWorkLedgers must report 0 warnings');
+  assert.equal(loaded1.items.length, 1);
+  assert.equal(loaded1.items[0].id, 'card-r2-1');
+  assert.equal(loaded1.items[0].status, 'in_progress');
+  assert.equal(loaded1.items[0].scheduleType, 'undecided');
+
+  // 2. Update existing valid ledger (bump attempt to w2) and re-validate both consumers.
+  await upsertWorkLedgerCard({
+    ledgerDir,
+    role: 'alpha',
+    cardId: 'card-r2-1',
+    attemptId: 'w2',
+    stage: 'impl',
+  });
+  const raw2 = JSON.parse(fs.readFileSync(ledgerFile, 'utf8'));
+  assert.equal(raw2.items[0].current_attempt_id, 'w2');
+  assert.doesNotThrow(() => validateLedger(raw2, 'alpha'));
+
+  const coreOut2 = execFileSync(tsxBin, [
+    '-e',
+    `import { loadWorkLedgers } from './packages/core/src/work-ledger.ts';
+     (async () => {
+       const res = await loadWorkLedgers(process.argv[1], { env: { NAIA_WORK_LEDGER_DIR: process.argv[2] } });
+       console.log(JSON.stringify({ warnings: res.warnings, count: res.items.length }));
+     })();`,
+    root,
+    ledgerDir,
+  ], { cwd: repoRoot, encoding: 'utf8' });
+  const loaded2 = JSON.parse(coreOut2);
+  assert.deepEqual(loaded2.warnings, []);
+  assert.equal(loaded2.count, 1);
+});
+
+// ---------------------------------------------------------------------------
+// R2-8: evaluateDiffPolicy (dirty, --no-renames, fix <=3 & protected, impl >=8)
+// ---------------------------------------------------------------------------
+
+test('evaluateDiffPolicy enforces dirty workspace, --no-renames, fix limits/protected paths, and impl >=8 upgrade (R2-8)', () => {
+  // Pure mode checks.
+  assert.equal(evaluateDiffPolicy({ stage: 'impl', dirty: true, changedFiles: ['a.js'] }).code, 'DIRTY_WORKSPACE');
+  assert.equal(evaluateDiffPolicy({ stage: 'fix', changedFiles: ['a.js', 'b.js', 'c.js', 'd.js'] }).code, 'FIX_SCOPE_EXCEEDED');
+  assert.equal(evaluateDiffPolicy({ stage: 'fix', changedFiles: ['packages/server/src/x.ts'] }).code, 'FIX_PROTECTED_PATH');
+  assert.equal(evaluateDiffPolicy({ stage: 'fix', changedFiles: ['docs/a.md', 'docs/b.md'] }).ok, true);
+
+  const eight = Array.from({ length: 8 }, (_, i) => `src/f${i}.js`);
+  const upg = evaluateDiffPolicy({ stage: 'impl', changedFiles: eight });
+  assert.equal(upg.ok, true);
+  assert.equal(upg.upgraded, true);
+  assert.ok(upg.upgradeReasons.includes('impl_files_gte_8'));
+
+  // Cutover helper.
+  assert.equal(isAfterV2Cutover('2026-01-01T00:00:00Z', { NAIA_PIPELINE_V2_CUTOVER_ISO: '2026-06-01T00:00:00Z' }), false);
+  assert.equal(isAfterV2Cutover('2026-07-01T00:00:00Z', { NAIA_PIPELINE_V2_CUTOVER_ISO: '2026-06-01T00:00:00Z' }), true);
+
+  // Live git repo: verify --no-renames catches renaming a protected file in stage: fix,
+  // and dirty working tree triggers DIRTY_WORKSPACE.
+  const repo = tmp();
+  const git = (args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
+  git(['init', '-b', 'main']);
+  git(['config', 'user.email', 'test@example.test']);
+  git(['config', 'user.name', 'Test']);
+  fs.mkdirSync(path.join(repo, 'packages', 'server'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'packages', 'server', 'secret.ts'), 'export const x = 1;\n');
+  git(['add', '.']);
+  git(['commit', '-m', 'init']);
+
+  // Rename protected file to an innocent path: --no-renames MUST still report packages/server/secret.ts!
+  git(['mv', 'packages/server/secret.ts', 'notes.txt']);
+  git(['commit', '-m', 'rename']);
+  const renameCheck = evaluateDiffPolicy({ repoDir: repo, baseRef: 'HEAD~1', stage: 'fix' });
+  assert.equal(renameCheck.ok, false);
+  assert.equal(renameCheck.code, 'FIX_PROTECTED_PATH');
+  assert.ok(renameCheck.protectedHits.includes('packages/server/secret.ts'));
+
+  // Dirty workspace MUST fail DIRTY_WORKSPACE.
+  fs.writeFileSync(path.join(repo, 'untracked.txt'), 'dirty\n');
+  const dirtyCheck = evaluateDiffPolicy({ repoDir: repo, stage: 'impl' });
+  assert.equal(dirtyCheck.ok, false);
+  assert.equal(dirtyCheck.code, 'DIRTY_WORKSPACE');
 });

@@ -204,7 +204,81 @@ test('HTTP origin transport sends x-ax-agent-token, real thread/channel endpoint
   assert.equal(requests[0].url, 'https://example.test/api/messenger/messages/m1');
   assert.equal(requests[1].url, 'https://example.test/api/messenger/channels/ch-1/threads/r-9/messages?limit=100&before=01M9AAA');
   assert.equal(requests[2].url, 'https://example.test/api/messenger/channels/ch-1/messages?limit=100&since=01M9BBB');
-  assert.equal(requests[3].url, 'https://example.test/api/messenger/me');
+  assert.equal(requests[3].url, 'https://example.test/api/messenger/me?min_created_at=0');
+});
+
+test('/me?min_created_at=0 seam classifies scoped 404 and floor responses as ORIGIN_AUTH_SCOPE_ERROR (R2-3)', async () => {
+  const seenUrls = [];
+  let mode = 'scoped_404';
+  const server = http.createServer((req, res) => {
+    seenUrls.push(req.url);
+    if (req.url === '/messages/m-old') {
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Not found' }));
+      return;
+    }
+    if (req.url.startsWith('/me')) {
+      const parsed = new URL(req.url, 'http://127.0.0.1');
+      const hasMinParam = parsed.searchParams.has('min_created_at');
+      if (mode === 'scoped_404') {
+        if (hasMinParam) {
+          res.writeHead(404, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'ORIGIN_AUTH_SCOPE_ERROR' }));
+        } else {
+          // Legacy unqueried /me omits minCreatedAt for scoped tokens.
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ id: 'scoped-agent', kind: 'agent', external: true }));
+        }
+        return;
+      }
+      if (mode === 'scoped_floor_200') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          id: 'scoped-agent',
+          kind: 'agent',
+          ...(hasMinParam ? { min_created_at: 1700000000, minCreatedAt: 1700000000 } : {}),
+        }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        id: 'unrestricted-agent',
+        kind: 'agent',
+        ...(hasMinParam ? { min_created_at: null, minCreatedAt: null } : {}),
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end('{}');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  try {
+    const transport = createHttpTransport({
+      baseUrl: `http://127.0.0.1:${port}`,
+      token: 'tok-r2-3',
+    });
+    mode = 'scoped_404';
+    await assert.rejects(
+      fetchTargetMessage('m-old', transport),
+      (e) => e?.code === 'ORIGIN_AUTH_SCOPE_ERROR',
+    );
+    assert.ok(seenUrls.includes('/me?min_created_at=0'), 'must query /me?min_created_at=0');
+
+    mode = 'scoped_floor_200';
+    await assert.rejects(
+      fetchTargetMessage('m-old', transport),
+      (e) => e?.code === 'ORIGIN_AUTH_SCOPE_ERROR',
+    );
+
+    mode = 'unrestricted_200';
+    await assert.rejects(
+      fetchTargetMessage('m-old', transport),
+      (e) => e?.code === 'ORIGIN_NOT_FOUND',
+    );
+  } finally {
+    server.close();
+  }
 });
 
 test('/me 404 invokes classifyMeError and supports both min_created_at and minCreatedAt', async () => {

@@ -101,6 +101,7 @@ else
       priority: parentMeta.priority ?? null,
       card_id: process.env.CHILD_ID,
       parent_card_id: parentMeta.card_id ?? null,
+      ledger_dir: parentMeta.ledger_dir || process.env.NAIA_WORK_LEDGER_DIR || "/var/lib/nextain-ax-portal/work-ledger",
       origin_work_dir: parentMeta.origin_work_dir ?? process.env.PARENT_DIR,
       design_ref: parentMeta.design_ref ?? null,
       doc_url: parentMeta.doc_url ?? null,
@@ -147,13 +148,16 @@ RUNEOF
     mv -f "$RUN_TMP" "$CHILD_DIR/run.sh"
   fi
 
+  CHILD_LEDGER_DIR="$(M_PATH="$CHILD_DIR/.launch/meta.json" node -e 'const fs=require("fs");try{process.stdout.write(String(JSON.parse(fs.readFileSync(process.env.M_PATH,"utf8")).ledger_dir||""));}catch{}')"
   WAIT_TMP="$WORK_ROOT/inbox-v2/wait-v2/.${CHILD_ID}.json.tmp.$$"
-  CHILD_ID="$CHILD_ID" ROLE="$ROLE" PARENT_DIR="$PARENT" CHILD_DIR="$CHILD_DIR" NOW="$NOW" node -e '
+  CHILD_ID="$CHILD_ID" ROLE="$ROLE" PARENT_DIR="$PARENT" CHILD_DIR="$CHILD_DIR" LEDGER_DIR="$CHILD_LEDGER_DIR" NOW="$NOW" node -e '
     const fs = require("fs");
     const envObj = {
       schema: 2,
       work_id: process.env.CHILD_ID,
       role: process.env.ROLE,
+      card_id: process.env.CHILD_ID,
+      ledger_dir: process.env.LEDGER_DIR || "",
       stage: "fix",
       parent_work_dir: process.env.PARENT_DIR,
       work_dir: process.env.CHILD_DIR,

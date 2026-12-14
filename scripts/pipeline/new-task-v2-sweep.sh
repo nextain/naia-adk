@@ -196,7 +196,11 @@ cmd_finalize() {
   fi
   local wake_dir
   wake_dir="$(resolve_wake_dir "$workdir" "$role")"
-  local ledger_dir="${NAIA_WORK_LEDGER_DIR:-/var/lib/nextain-ax-portal/work-ledger}"
+  local meta_ledger=""
+  if [[ -f "$workdir/.launch/meta.json" ]]; then
+    meta_ledger="$(json_prop "$workdir/.launch/meta.json" ledger_dir)"
+  fi
+  local ledger_dir="${meta_ledger:-${NAIA_WORK_LEDGER_DIR:-/var/lib/nextain-ax-portal/work-ledger}}"
   local key_hex
   key_hex="$(printf '%s' "$work_id" | sha256sum | cut -c1-16)"
   local fail_key="pf-$key_hex"
@@ -336,6 +340,9 @@ sweep_bump_retry() {
         try {
           const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
           meta.attempt_id = nextAttempt;
+          if (!meta.ledger_dir) {
+            meta.ledger_dir = env.ledger_dir || process.env.NAIA_WORK_LEDGER_DIR || "/var/lib/nextain-ax-portal/work-ledger";
+          }
           const mtmp = metaPath + ".tmp-" + process.pid;
           fs.writeFileSync(mtmp, JSON.stringify(meta, null, 2) + "\n");
           fs.renameSync(mtmp, metaPath);
@@ -346,14 +353,22 @@ sweep_bump_retry() {
   ')"
   if [[ "$side" == "w" ]]; then
     rm -f "$workdir/.done" "$workdir/.w-entered.json"
-    if [[ -n "${NAIA_WORK_LEDGER_DIR:-}" && -f "$workdir/.launch/meta.json" ]]; then
-      local r c
+    local r="" c="" ld=""
+    if [[ -f "$workdir/.launch/meta.json" ]]; then
       r="$(json_prop "$workdir/.launch/meta.json" role)"
       c="$(json_prop "$workdir/.launch/meta.json" card_id)"
-      if [[ -n "$r" && -n "$c" ]]; then
-        node "$SCRIPT_DIR/pipeline-core.mjs" upsert-ledger-card \
-          --ledger-dir "$NAIA_WORK_LEDGER_DIR" --role "$r" --card-id "$c" --attempt-id "$next_attempt" \
-          --work-dir "$workdir" >/dev/null 2>&1 || true
+      ld="$(json_prop "$workdir/.launch/meta.json" ledger_dir)"
+    fi
+    [[ -n "$r" ]] || r="$(json_prop "$env_file" role)"
+    [[ -n "$c" ]] || c="$(json_prop "$env_file" card_id)"
+    [[ -n "$ld" ]] || ld="$(json_prop "$env_file" ledger_dir)"
+    ld="${ld:-${NAIA_WORK_LEDGER_DIR:-/var/lib/nextain-ax-portal/work-ledger}}"
+    if [[ -n "$r" && -n "$c" ]]; then
+      if ! node "$SCRIPT_DIR/pipeline-core.mjs" upsert-ledger-card \
+        --ledger-dir "$ld" --role "$r" --card-id "$c" --attempt-id "$next_attempt" \
+        --work-dir "$workdir" >/dev/null; then
+        echo "result: failed workdir=$workdir reason=LEDGER_CARD_UPDATE_FAILED attempt=$next_attempt" >&2
+        return 1
       fi
     fi
   else

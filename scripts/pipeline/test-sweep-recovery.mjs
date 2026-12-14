@@ -161,7 +161,8 @@ test('new-task.sh --inbox scans inbox and processes valid/rejected briefs withou
   fs.mkdirSync(path.join(dir, 'inbox'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'inbox', 'good.md'), 'format: v2\nstage: design\norigin: internal\nrole: editor\ncard_id: c-inbox\nimportance: normal\n');
   fs.writeFileSync(path.join(dir, 'inbox', 'bad.md'), 'format: v2\norigin: internal\ntoken=rawLeak777\n');
-  const out = sh('new-task.sh', ['--inbox', '--work-root', dir, '--dry-run']);
+  const ledgerDir = path.join(dir, 'ledger');
+  const out = sh('new-task.sh', ['--inbox', '--work-root', dir, '--ledger-dir', ledgerDir, '--dry-run']);
   assert.match(out, /result: done mode=inbox processed=1 rejected=1/);
   assert.equal(fs.readdirSync(path.join(dir, 'inbox-v2', 'wait-v2')).length, 1);
   assert.ok(!fs.readFileSync(path.join(dir, 'inbox', 'rejected', 'bad.md'), 'utf8').includes('rawLeak777'));
@@ -169,18 +170,21 @@ test('new-task.sh --inbox scans inbox and processes valid/rejected briefs withou
 
 test('new-task JSON serialization preserves escaped titles and rejects traversal roles', () => {
   const dir = tmp();
+  const ledgerDir = path.join(dir, 'ledger');
   const brief = path.join(dir, 'escaped.md');
   const title = 'quote " and slash \\ ok';
   fs.writeFileSync(brief, `format: v2\nstage: design\norigin: ax:1\nrole: editor\ncard_id: card-escape\nimportance: normal\ntitle: ${title}\n`);
-  const out = sh('new-task.sh', ['--brief', brief, '--work-root', dir, '--dry-run']);
+  const out = sh('new-task.sh', ['--brief', brief, '--work-root', dir, '--ledger-dir', ledgerDir, '--dry-run']);
   const workId = /work_id=(\S+)/.exec(out)[1];
   const meta = JSON.parse(fs.readFileSync(path.join(dir, workId, '.launch', 'meta.json'), 'utf8'));
   const envelope = JSON.parse(fs.readFileSync(path.join(dir, 'inbox-v2', 'wait-v2', `${workId}.json`), 'utf8'));
   assert.equal(meta.title, title);
+  assert.equal(meta.ledger_dir, ledgerDir);
+  assert.equal(envelope.ledger_dir, ledgerDir);
   assert.equal(envelope.w_attempt, 'w1');
   const malicious = path.join(dir, 'traversal.md');
   fs.writeFileSync(malicious, 'format: v2\nstage: design\norigin: x\nrole: ../../escape\ncard_id: x\nimportance: normal\n');
-  assert.equal(shFails('new-task.sh', ['--brief', malicious, '--work-root', dir]).failed, true);
+  assert.equal(shFails('new-task.sh', ['--brief', malicious, '--work-root', dir, '--ledger-dir', ledgerDir]).failed, true);
   assert.equal(fs.existsSync(path.join(path.dirname(dir), 'escape')), false);
 });
 
@@ -870,8 +874,12 @@ test('chain-next pre-checks 429, writes .q-waiting.json, publishes shared receip
 
 test('chain-next reviewer command parsing does not expand workspace globs', () => {
   const dir = tmp();
+  const ledgerDir = path.join(dir, 'ledger');
   const W = path.join(dir, 'w-glob');
-  fs.mkdirSync(W, { recursive: true });
+  fs.mkdirSync(path.join(W, '.launch'), { recursive: true });
+  fs.writeFileSync(path.join(W, '.launch', 'meta.json'), JSON.stringify({
+    schema: 2, role: 'editor', card_id: 'card-glob', attempt_id: 'w1', ledger_dir: ledgerDir, stage: 'impl',
+  }));
   fs.writeFileSync(path.join(W, '.done'), 'exit 0\n');
   fs.writeFileSync(path.join(W, 'out.log'), 'ok\n');
   const marker = path.join(dir, 'received-command');
@@ -880,6 +888,356 @@ test('chain-next reviewer command parsing does not expand workspace globs', () =
   fs.chmodSync(reviewer, 0o755);
   sh('chain-next.sh', [W], { NAIA_REVIEW_CMD: `${reviewer} *` });
   assert.match(fs.readFileSync(marker, 'utf8'), /^\* /);
+});
+
+// ---------------------------------------------------------------------------
+// R2-2 exact Google R2 repro: env: prod fails closed when env vars unset
+// ---------------------------------------------------------------------------
+
+test('deploy-stage.sh env: prod fails closed on Google R2 repro (unset env vars + forged receipt/approval) without executing runner (R2-2)', () => {
+  const commit = 'd'.repeat(40);
+  const dir = tmp();
+  const { runners, brief } = deployFixtures(dir, { env: 'prod', allowedEnv: 'prod', commit, sourceWork: 'w-1' });
+  const forgedReceipt = path.join(dir, 'forged-receipt.json');
+  fs.writeFileSync(forgedReceipt, JSON.stringify({ schema: 2, card_id: 'w-1', reviewed_sha: commit, verdict: 'PASS' }));
+  const forgedApproval = path.join(dir, 'forged-approval.json');
+  fs.writeFileSync(forgedApproval, JSON.stringify({
+    env: 'prod', runner: 'main', commit, plan_id: 'p', step_id: 's', approval_code: 'a',
+  }));
+  const W = path.join(dir, 'work');
+  fs.mkdirSync(W);
+
+  // Exact Google R2 repro: NAIA_WORK_LEDGER_DIR, NAIA_MESSENGER_URL, NAIA_MESSENGER_TOKEN unset.
+  const cleanEnv = {
+    NAIA_WORK_LEDGER_DIR: '',
+    NAIA_MESSENGER_URL: '',
+    NAIA_MESSENGER_TOKEN: '',
+  };
+  const repro = shFails('deploy-stage.sh', [
+    '--brief', brief, '--runners', runners, '--receipt', forgedReceipt, '--approval', forgedApproval, '--workdir', W,
+  ], cleanEnv);
+  assert.equal(repro.failed, true, 'prod deploy with forged receipt and unset env vars MUST fail closed');
+  assert.match(repro.output, /NON_CANONICAL_RECEIPT_PATH/);
+  assert.equal(fs.existsSync(path.join(dir, 'runner-called')), false, 'runner MUST NOT execute');
+
+  // Even with valid canonical receipt and ledger-dir/role, unset NAIA_MESSENGER_URL MUST fail APPROVAL_UNVERIFIED!
+  const ledgerDir = path.join(dir, 'ledger');
+  writeVerifiedReceipt({
+    ledgerDir,
+    role: 'editor',
+    cardId: 'w-1',
+    attemptId: 'w1',
+    reviewedSha: commit,
+    originSha256: 'e'.repeat(64),
+    verdict: 'PASS',
+  });
+  const unverified = shFails('deploy-stage.sh', [
+    '--brief', brief, '--runners', runners, '--ledger-dir', ledgerDir, '--role', 'editor', '--attempt', 'w1',
+    '--approval', forgedApproval, '--workdir', W,
+  ], cleanEnv);
+  assert.equal(unverified.failed, true, 'prod deploy without live approval URL MUST fail closed');
+  assert.match(unverified.output, /APPROVAL_UNVERIFIED/);
+  assert.equal(fs.existsSync(path.join(dir, 'runner-called')), false, 'runner MUST NOT execute');
+});
+
+// ---------------------------------------------------------------------------
+// OpenAI R2 CRITICAL #1 + R2-1: canonical ledger propagation & fail-closed
+// ---------------------------------------------------------------------------
+
+test('canonical ledger_dir propagates from new-task.sh -> sweep retry -> chain-next -> review-spawn and fails closed on registration/receipt failure', () => {
+  const dir = tmp();
+  const ledgerDir = path.join(dir, 'canonical-ledger');
+  const brief = path.join(dir, 'brief.md');
+  fs.writeFileSync(brief, [
+    'format: v2',
+    'stage: design',
+    'origin: internal',
+    'origin_kind: internal',
+    'role: editor',
+    'card_id: card-prop-1',
+    'importance: normal',
+    'title: Propagated task',
+    '',
+    'Implement feature cleanly.',
+  ].join('\n'));
+
+  // 1. Submit via --ledger-dir (with NAIA_WORK_LEDGER_DIR unset!).
+  const out = sh('new-task.sh', ['--brief', brief, '--work-root', dir, '--ledger-dir', ledgerDir, '--dry-run'], {
+    NAIA_WORK_LEDGER_DIR: '',
+  });
+  const workId = /work_id=(\S+)/.exec(out)[1];
+  const W = path.join(dir, workId);
+
+  // Verify meta.json has ledger_dir, role, card_id, attempt_id AND .origin-verified.json was generated!
+  const meta = JSON.parse(fs.readFileSync(path.join(W, '.launch', 'meta.json'), 'utf8'));
+  assert.equal(meta.ledger_dir, ledgerDir);
+  assert.equal(meta.role, 'editor');
+  assert.equal(meta.card_id, 'card-prop-1');
+  assert.equal(meta.attempt_id, 'w1');
+  const originVerified = JSON.parse(fs.readFileSync(path.join(W, '.origin-verified.json'), 'utf8'));
+  assert.match(originVerified.origin_sha256, /^[0-9a-f]{64}$/);
+
+  // 2. Simulate w failure & sweep retry WITHOUT NAIA_WORK_LEDGER_DIR in env:
+  // sweep must read ledger_dir from meta.json and bump card current_attempt_id to w2!
+  fs.writeFileSync(path.join(W, '.w-entered.json'), JSON.stringify({ attempt_id: 'w1' }));
+  fs.writeFileSync(path.join(W, '.done'), 'exit 2 attempt=w1\n');
+  const stub = stubEnv(dir, {
+    [`naia-pipeline-w-${workId}`]: 'not-found:inactive:gone',
+    [`naia-pipeline-q-${workId}`]: 'not-found:inactive:gone',
+  });
+  sh('new-task-v2-sweep.sh', ['sweep', '--work-root', dir], {
+    SYSTEMCTL_STUB_FILE: stub,
+    NAIA_WORK_LEDGER_DIR: '',
+  });
+  const ledgerAfterRetry = JSON.parse(fs.readFileSync(path.join(ledgerDir, 'editor.json'), 'utf8'));
+  assert.equal(ledgerAfterRetry.version, 1);
+  assert.equal(ledgerAfterRetry.items[0].current_attempt_id, 'w2');
+  const metaAfterRetry = JSON.parse(fs.readFileSync(path.join(W, '.launch', 'meta.json'), 'utf8'));
+  assert.equal(metaAfterRetry.attempt_id, 'w2');
+
+  // 3. Simulate w2 success & run chain-next.sh WITHOUT NAIA_WORK_LEDGER_DIR in env:
+  // chain-next must pass --ledger-dir, --role, --card-id, --card-attempt-id AND --r2-findings to review-spawn!
+  fs.writeFileSync(path.join(W, '.w-entered.json'), JSON.stringify({ attempt_id: 'w2' }));
+  fs.writeFileSync(path.join(W, '.done'), 'exit 0 attempt=w2\n');
+  fs.writeFileSync(path.join(W, 'out.log'), 'ok\n');
+  const reviewer = path.join(dir, 'rev-pass.sh');
+  fs.writeFileSync(reviewer, '#!/usr/bin/env bash\necho "verdict: PASS"\necho "- [IMPL_NOTE] clean"\n');
+  fs.chmodSync(reviewer, 0o755);
+  const chainOut = sh('chain-next.sh', [W], {
+    NAIA_REVIEW_CMD: reviewer,
+    NAIA_WORK_LEDGER_DIR: '',
+    NAIA_REVIEWED_SHA: 'c'.repeat(40),
+  });
+  assert.match(chainOut, /result: done verdict=PASS/);
+
+  // Canonical receipt MUST be published for (editor, card-prop-1, w2) with REAL origin_sha256 (NOT "unknown")!
+  const rcptPath = path.join(ledgerDir, 'receipts', 'editor', receiptKey('editor', 'card-prop-1', 'w2'));
+  assert.ok(fs.existsSync(rcptPath), 'canonical receipt must exist for updated attempt w2');
+  const rcpt = JSON.parse(fs.readFileSync(rcptPath, 'utf8'));
+  assert.equal(rcpt.schema, 2);
+  assert.equal(rcpt.verdict, 'PASS');
+  assert.equal(rcpt.attempt_id, 'w2');
+  assert.equal(rcpt.origin_sha256, originVerified.origin_sha256);
+  assert.notEqual(rcpt.origin_sha256, 'unknown');
+
+  // Round 2 receipt must record r2_scope_checked: true (proving --r2-findings propagated live!).
+  const r2Rcpt = JSON.parse(fs.readFileSync(path.join(dir, `rv-${workId}-g1-r2-a1`, '.receipt.json'), 'utf8'));
+  assert.equal(r2Rcpt.r2_scope_checked, true);
+
+  // 4. Fail closed if canonical card registration fails (ledgerDir path blocked by regular file).
+  const blockerFile = path.join(dir, 'not-a-dir');
+  fs.writeFileSync(blockerFile, 'x');
+  const regFail = shFails('new-task.sh', ['--brief', brief, '--work-root', path.join(dir, 'wroot-fail'), '--ledger-dir', blockerFile, '--dry-run'], {
+    NAIA_WORK_LEDGER_DIR: '',
+  });
+  assert.equal(regFail.failed, true);
+  assert.match(regFail.output, /LEDGER_CARD_REGISTER_FAILED/);
+
+  // 5. Fail closed if review-spawn final PASS has missing ledger context (no role/card_id).
+  const WNoCtx = path.join(dir, 'w-no-ctx');
+  fs.mkdirSync(WNoCtx, { recursive: true });
+  const noCtx = shFails('review-spawn.sh', [
+    '--slug', 'w-no-ctx', '--gen', '1', '--round', '2', '--attempt', '1',
+    '--work-root', dir, '--work-dir', WNoCtx, '--ledger-dir', ledgerDir,
+    '--write-shared-receipt', '--reviewer-cmd', reviewer,
+  ]);
+  assert.equal(noCtx.failed, true);
+  assert.match(noCtx.output, /RECEIPT_CONTEXT_MISSING/);
+});
+
+// ---------------------------------------------------------------------------
+// R2-8: wired deterministic gates (check-deps + snapshot-freeze, diff policy,
+// browser-ut-gate, and live r2-findings scope lock)
+// ---------------------------------------------------------------------------
+
+test('new-task.sh wires check-deps + snapshot-freeze for stage: impl and honors NAIA_PIPELINE_V2_CUTOVER_ISO (R2-8)', () => {
+  const dir = tmp();
+  const ledgerDir = path.join(dir, 'ledger');
+  const designDir = path.join(dir, 'w-design-dep');
+  fs.mkdirSync(designDir, { recursive: true });
+  const originSha = 'a'.repeat(64);
+  fs.writeFileSync(path.join(designDir, '.origin-verified.json'), JSON.stringify({ origin_sha256: originSha }));
+  fs.writeFileSync(path.join(designDir, 'SPEC.md'), 'design v1\n');
+  fs.writeFileSync(path.join(designDir, 'RESULT.md'), 'result: done\n');
+  const passFile = path.join(designDir, '.design-clean-pass.json');
+  fs.writeFileSync(passFile, '{}');
+  // Compute exact design_sha256 using pipeline-core helper via node.
+  const designSha = execFileSync(process.execPath, [
+    '-e',
+    `import('./scripts/pipeline/pipeline-core.mjs').then(m => {
+       const d = m.computeLiveDesignDigests(process.argv[1]);
+       process.stdout.write(d.liveDesignSha256);
+     })`,
+    designDir,
+  ], { cwd: path.resolve(HERE, '..', '..'), encoding: 'utf8' });
+  fs.writeFileSync(path.join(designDir, '.latest-pass-pointer.json'), JSON.stringify({
+    status: 'active',
+    design_sha256: designSha,
+    origin_sha256: originSha,
+    pass_file: passFile,
+  }));
+
+  const implBrief = path.join(dir, 'impl.md');
+  fs.writeFileSync(implBrief, [
+    'format: v2',
+    'stage: impl',
+    'origin: internal',
+    'origin_kind: internal',
+    'role: editor',
+    'card_id: card-impl-1',
+    `design: w-design-dep`,
+    `depends_on: w-design-dep`,
+    'title: Impl from design',
+  ].join('\n'));
+
+  const okOut = sh('new-task.sh', ['--brief', implBrief, '--work-root', dir, '--ledger-dir', ledgerDir, '--dry-run']);
+  const implId = /work_id=(\S+)/.exec(okOut)[1];
+  const snapDir = path.join(dir, implId, 'design-snapshot');
+  assert.ok(fs.existsSync(snapDir), 'design-snapshot must be created');
+  assert.equal((fs.statSync(snapDir).mode & 0o777), 0o555, 'design-snapshot dir must be frozen 0555');
+  assert.equal((fs.statSync(path.join(snapDir, 'SPEC.md')).mode & 0o777), 0o444, 'snapshot file must be frozen 0444');
+  // Restore write bits for temp cleanup hygiene.
+  fs.chmodSync(snapDir, 0o755);
+  for (const f of fs.readdirSync(snapDir)) fs.chmodSync(path.join(snapDir, f), 0o644);
+
+  // Mutate design doc after pass -> check-deps MUST fail closed and revoke pointer!
+  fs.writeFileSync(path.join(designDir, 'SPEC.md'), 'design v2 TAMPERED\n');
+  const implBrief2 = path.join(dir, 'impl2.md');
+  fs.writeFileSync(implBrief2, [
+    'format: v2',
+    'stage: impl',
+    'origin: internal',
+    'role: editor',
+    'card_id: card-impl-2',
+    'design: w-design-dep',
+    'depends_on: w-design-dep',
+    'created_at: 2026-12-14T12:00:00Z',
+  ].join('\n'));
+  const failDep = shFails('new-task.sh', ['--brief', implBrief2, '--work-root', dir, '--ledger-dir', ledgerDir, '--dry-run'], {
+    NAIA_PIPELINE_V2_CUTOVER_ISO: '2026-12-01T00:00:00Z',
+  });
+  assert.equal(failDep.failed, true);
+  assert.match(failDep.output, /DEP_CHECK_FAILED/);
+  const revokedPtr = JSON.parse(fs.readFileSync(path.join(designDir, '.latest-pass-pointer.json'), 'utf8'));
+  assert.equal(revokedPtr.status, 'revoked');
+
+  // Pre-cutover timestamp is exempt when NAIA_PIPELINE_V2_CUTOVER_ISO is later.
+  const preBrief = path.join(dir, 'impl-pre.md');
+  fs.writeFileSync(preBrief, [
+    'format: v2',
+    'stage: impl',
+    'origin: internal',
+    'role: editor',
+    'card_id: card-impl-pre',
+    'design: w-design-dep',
+    'depends_on: w-design-dep',
+    'created_at: 2026-01-01T00:00:00Z',
+  ].join('\n'));
+  const preOut = sh('new-task.sh', ['--brief', preBrief, '--work-root', dir, '--ledger-dir', ledgerDir, '--dry-run'], {
+    NAIA_PIPELINE_V2_CUTOVER_ISO: '2026-12-01T00:00:00Z',
+  });
+  assert.match(preOut, /result: done/);
+});
+
+test('chain-next.sh wires diff policy, browser-ut-gate, and live r2-findings scope lock (R2-8)', () => {
+  const dir = tmp();
+  const ledgerDir = path.join(dir, 'ledger');
+  const passReviewer = path.join(dir, 'rev-pass.sh');
+  fs.writeFileSync(passReviewer, '#!/usr/bin/env bash\necho "verdict: PASS"\n');
+  fs.chmodSync(passReviewer, 0o755);
+
+  // 1. UI changed without browser UT evidence -> MUST FAIL CLOSED with NO shared PASS receipt!
+  const WUi = path.join(dir, 'w-ui-1');
+  fs.mkdirSync(path.join(WUi, '.launch'), { recursive: true });
+  fs.writeFileSync(path.join(WUi, '.launch', 'meta.json'), JSON.stringify({
+    schema: 2, role: 'editor', card_id: 'card-ui-1', attempt_id: 'w1', ledger_dir: ledgerDir, stage: 'impl', ui_changed: true,
+  }));
+  fs.writeFileSync(path.join(WUi, '.done'), 'exit 0 attempt=w1\n');
+  fs.writeFileSync(path.join(WUi, 'out.log'), 'ok\n');
+  const uiNoEv = shFails('chain-next.sh', [WUi], { NAIA_REVIEW_CMD: passReviewer });
+  assert.equal(uiNoEv.failed, true);
+  assert.equal(fs.existsSync(path.join(ledgerDir, 'receipts', 'editor', receiptKey('editor', 'card-ui-1', 'w1'))), false);
+
+  // 401 browser evidence -> MUST FAIL CLOSED!
+  fs.writeFileSync(path.join(WUi, 'browser-ut-evidence.json'), JSON.stringify({
+    statusCodes: [401], execLog: 'login failed', screenshots: ['s.png'],
+  }));
+  const ui401 = shFails('chain-next.sh', [WUi], { NAIA_REVIEW_CMD: passReviewer });
+  assert.equal(ui401.failed, true);
+  assert.equal(fs.existsSync(path.join(ledgerDir, 'receipts', 'editor', receiptKey('editor', 'card-ui-1', 'w1'))), false);
+
+  // Valid logged-in browser evidence -> PASSES and publishes canonical receipt!
+  fs.writeFileSync(path.join(WUi, 'browser-ut-evidence.json'), JSON.stringify({
+    statusCodes: [200], execLog: 'logged in and verified UI', screenshots: ['ok.png'],
+  }));
+  const uiOk = sh('chain-next.sh', [WUi], { NAIA_REVIEW_CMD: passReviewer });
+  assert.match(uiOk, /result: done verdict=PASS/);
+  assert.ok(fs.existsSync(path.join(ledgerDir, 'receipts', 'editor', receiptKey('editor', 'card-ui-1', 'w1'))));
+  const uiR2Rcpt = JSON.parse(fs.readFileSync(path.join(dir, 'rv-w-ui-1-g1-r2-a1', '.receipt.json'), 'utf8'));
+  assert.equal(uiR2Rcpt.browser_ut_checked, true);
+
+  // 2. Dirty git repo + stage: fix protected path -> chain-next fails closed before review!
+  const repo = tmp();
+  const git = (args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
+  git(['init', '-b', 'main']);
+  git(['config', 'user.email', 'test@example.test']);
+  git(['config', 'user.name', 'Test']);
+  fs.mkdirSync(path.join(repo, 'packages', 'server'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'packages', 'server', 'app.ts'), 'export const a = 1;\n');
+  git(['add', '.']);
+  git(['commit', '-m', 'init']);
+  fs.writeFileSync(path.join(repo, 'packages', 'server', 'app.ts'), 'export const a = 2;\n');
+  git(['add', '.']);
+  git(['commit', '-m', 'touch server']);
+
+  const WFix = path.join(dir, 'w-fix-prot');
+  fs.mkdirSync(path.join(WFix, '.launch'), { recursive: true });
+  fs.writeFileSync(path.join(WFix, '.launch', 'meta.json'), JSON.stringify({
+    schema: 2, role: 'editor', card_id: 'card-fix-prot', attempt_id: 'w1', ledger_dir: ledgerDir, stage: 'fix', repo_dir: repo,
+  }));
+  fs.writeFileSync(path.join(WFix, '.done'), 'exit 0 attempt=w1\n');
+  fs.writeFileSync(path.join(WFix, 'out.log'), 'ok\n');
+  const fixProt = shFails('chain-next.sh', [WFix], { NAIA_REVIEW_CMD: passReviewer });
+  assert.equal(fixProt.failed, true);
+  assert.match(fixProt.output, /FIX_PROTECTED_PATH/);
+
+  // Dirty workspace fails DIRTY_WORKSPACE!
+  fs.writeFileSync(path.join(repo, 'dirty.tmp'), 'x\n');
+  const WDirty = path.join(dir, 'w-dirty');
+  fs.mkdirSync(path.join(WDirty, '.launch'), { recursive: true });
+  fs.writeFileSync(path.join(WDirty, '.launch', 'meta.json'), JSON.stringify({
+    schema: 2, role: 'editor', card_id: 'card-dirty', attempt_id: 'w1', ledger_dir: ledgerDir, stage: 'impl', repo_dir: repo,
+  }));
+  fs.writeFileSync(path.join(WDirty, '.done'), 'exit 0 attempt=w1\n');
+  fs.writeFileSync(path.join(WDirty, 'out.log'), 'ok\n');
+  const dirtyFail = shFails('chain-next.sh', [WDirty], { NAIA_REVIEW_CMD: passReviewer });
+  assert.equal(dirtyFail.failed, true);
+  assert.match(dirtyFail.output, /DIRTY_WORKSPACE/);
+
+  // 3. Round 2 --r2-findings live scope lock: novel R2 BLOCKER not in R1 scope is demoted to PASS!
+  const WR2 = path.join(dir, 'w-r2-scope');
+  fs.mkdirSync(path.join(WR2, '.launch'), { recursive: true });
+  fs.writeFileSync(path.join(WR2, '.launch', 'meta.json'), JSON.stringify({
+    schema: 2, role: 'editor', card_id: 'card-r2-scope', attempt_id: 'w1', ledger_dir: ledgerDir, stage: 'impl',
+  }));
+  fs.writeFileSync(path.join(WR2, '.done'), 'exit 0 attempt=w1\n');
+  fs.writeFileSync(path.join(WR2, 'out.log'), 'ok\n');
+  const r2NovelReviewer = path.join(dir, 'rev-r2-novel.sh');
+  fs.writeFileSync(r2NovelReviewer, [
+    '#!/usr/bin/env bash',
+    'if [[ "$2" == *-r1-* ]]; then',
+    '  echo "verdict: PASS"',
+    'else',
+    '  echo "verdict: FAIL"',
+    '  echo "- [BLOCKER] novel speculative issue not in r1"',
+    'fi',
+  ].join('\n'));
+  fs.chmodSync(r2NovelReviewer, 0o755);
+  const r2Demoted = sh('chain-next.sh', [WR2], { NAIA_REVIEW_CMD: r2NovelReviewer });
+  assert.match(r2Demoted, /result: done verdict=PASS/);
+  const r2ScopeRcpt = JSON.parse(fs.readFileSync(path.join(dir, 'rv-w-r2-scope-g1-r2-a1', '.receipt.json'), 'utf8'));
+  assert.equal(r2ScopeRcpt.r2_scope_checked, true);
+  assert.equal(r2ScopeRcpt.reason, 'r2_locked');
 });
 
 // ---------------------------------------------------------------------------
