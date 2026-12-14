@@ -4,7 +4,10 @@
  *
  * Builds the full AX origin context for one work item:
  *  - reply chain (target + reply_to_id ancestors, max 20 hops, cycle-guarded)
- *  - saturated thread pagination (`before` / `since` cursors, 200-msg pages)
+ *  - saturated thread pagination (`GET /channels/:id/threads/:rootId/messages`,
+ *    `limit <= 100`, `before=<oldest_id>` until page returns `< limit`)
+ *  - bounded channel backfill (`GET /channels/:id/messages`, ULID cursors
+ *    `limit=50&before=<target.id>` and `limit=30&since=<target.id>`)
  *  - long bodies (>20KB preserved in ORIGIN-FULL.md, capped in ORIGIN.md)
  *  - DM channels (`dm:*`) and `internal` evidence files
  *  - `origin_sha256` fingerprinting
@@ -12,21 +15,29 @@
  * Every persisted artifact passes through `sanitizeData()` first: zero bytes
  * of proxy secrets, tokens, or auth headers may land in ORIGIN.md,
  * ORIGIN-FULL.md, evidence files, crash-recovered `.json` / `.raw.md`
- * payloads, or error logs. A `/me` `min_created_at` 404 is classified as
- * ORIGIN_AUTH_SCOPE_ERROR (restricted token) vs ORIGIN_NOT_FOUND
- * (genuinely absent resource).
+ * payloads, or error logs. A `/me` `min_created_at`/`minCreatedAt` 404 is
+ * classified via `classifyMeError` as ORIGIN_AUTH_SCOPE_ERROR (restricted
+ * token) vs ORIGIN_NOT_FOUND (genuinely absent resource).
  *
  * This module is transport-agnostic: callers inject `getMessage`,
- * `listThreadMessages`, and `listChannelMessages`. The CLI wraps an
- * HTTP transport supplied through environment configuration.
+ * `listThreadMessages`, `listChannelMessages`, and optional `getMe`. The CLI
+ * wraps an HTTP transport supplied through environment configuration.
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { computeOriginSha256, fingerprintInternal, sanitizeData, ORIGIN_DOC_MAX_BYTES } from './pipeline-core.mjs';
 
 export const MAX_ANCESTOR_HOPS = 20;
-export const THREAD_PAGE_LIMIT = 200;
+export const THREAD_PAGE_LIMIT = 100;
+export const MAX_API_LIST_LIMIT = 100;
 export const RESUME_ATTEMPTS_MAX = 5;
+
+function clampLimit(limit, fallback = THREAD_PAGE_LIMIT) {
+  const n = Number(limit);
+  if (!Number.isFinite(n) || n < 1) return Math.min(fallback, MAX_API_LIST_LIMIT);
+  return Math.min(Math.trunc(n), MAX_API_LIST_LIMIT);
+}
 
 function msgIdOf(msg) {
   return String(msg?.id ?? msg?.msg_id ?? '');
@@ -39,7 +50,7 @@ function explicitThreadCountOf(msg) {
 
 /**
  * Collect the reply ancestry of `target` (up to 20 hops, cycle-guarded).
- * Returns `{ chain, visited, truncated }`.
+ * Returns `{ chain, byId, visited, truncated }`.
  */
 export async function collectReplyChain(target, getMessage, { maxHops = MAX_ANCESTOR_HOPS } = {}) {
   const byId = new Map();
@@ -72,17 +83,30 @@ export async function collectReplyChain(target, getMessage, { maxHops = MAX_ANCE
 }
 
 /**
- * Drain one thread to a fixed cutoff using `before` / `since` cursors.
- * `listThreadMessages({ rootId, before, since, limit })` must return
- * `{ messages, hasMore }`. Merges into `byId`; never drops {A,B,C,D,T}.
+ * Drain one thread to a fixed cutoff using `before=<oldest_id>` cursors.
+ * `listThreadMessages({ channelId, rootId, before, since, limit })` returns
+ * `{ root?, messages }` (with `limit <= 100`). Continues paginating until a
+ * page returns fewer than `limit` messages (or `cutoffId` is reached, or no
+ * new cursor progress is possible) - never truncates just because `hasMore`
+ * is absent from the server payload.
  */
-export async function paginateThread(rootId, listThreadMessages, byId, { cutoffId = null, limit = THREAD_PAGE_LIMIT } = {}) {
+export async function paginateThread(
+  rootId,
+  listThreadMessages,
+  byId,
+  { channelId = null, cutoffId = null, limit = THREAD_PAGE_LIMIT } = {},
+) {
+  const effectiveLimit = clampLimit(limit, THREAD_PAGE_LIMIT);
   let before = null;
-  let since = null;
+  const since = null;
   let pages = 0;
   for (;;) {
-    const page = await listThreadMessages({ rootId, before, since, limit });
-    const messages = page?.messages ?? [];
+    const page = await listThreadMessages({ channelId, rootId, before, since, limit: effectiveLimit });
+    if (page?.root) {
+      const rootMsgId = msgIdOf(page.root);
+      if (rootMsgId && !byId.has(rootMsgId)) byId.set(rootMsgId, page.root);
+    }
+    const messages = Array.isArray(page?.messages) ? page.messages : [];
     if (messages.length === 0) break;
     for (const m of messages) {
       const id = msgIdOf(m);
@@ -90,43 +114,61 @@ export async function paginateThread(rootId, listThreadMessages, byId, { cutoffI
     }
     pages += 1;
     if (cutoffId != null && messages.some((m) => msgIdOf(m) === String(cutoffId))) break;
-    if (page?.hasMore !== true) break;
+    if (page?.hasMore === false) break;
+    if (messages.length < effectiveLimit) break;
     const ids = messages.map(msgIdOf).filter(Boolean);
-    before = ids[ids.length - 1] ?? before;
-    if (pages > 200) break;
+    if (ids.length === 0) break;
+    const oldestId = ids.reduce((min, id) => (id < min ? id : min), ids[0]);
+    if (!oldestId || oldestId === before) break;
+    before = oldestId;
+    if (pages >= 200) break;
   }
   return { pages };
 }
 
 /**
  * Unified collection: ancestors first, then every implicated thread drained
- * to its cutoff, else a bounded channel backfill (`before=50` / `since=30`).
+ * to its cutoff; when no thread root exists, run bounded channel backfill
+ * using ULID cursors (`limit=50&before=<target.id>` and `limit=30&since=<target.id>`).
  * Throws `ORIGIN_INCOMPLETE_HISTORY` when resume state is not exhausted
  * within the attempt budget.
  */
 export async function collectOriginContext(
   target,
-  { getMessage, listThreadMessages, listChannelMessages },
+  { getMessage, listThreadMessages, listChannelMessages } = {},
   { resumeState = null, attemptsUsed = 0 } = {},
 ) {
   if (typeof getMessage !== 'function') throw new Error('ORIGIN_TRANSPORT_MISSING (getMessage)');
   const { chain, byId } = await collectReplyChain(target, getMessage);
   const roots = new Set();
+  const rootChannels = new Map();
   for (const m of [target, ...chain]) {
+    const ch = m?.channel_id ?? m?.channelId ?? target?.channel_id ?? target?.channelId ?? null;
     const root = m?.thread_root_id ?? m?.threadRootId ?? null;
-    if (root != null) roots.add(String(root));
-    else if (m?.thread_title != null || explicitThreadCountOf(m) > 0) roots.add(msgIdOf(m));
+    if (root != null) {
+      const key = String(root);
+      roots.add(key);
+      if (ch != null && !rootChannels.has(key)) rootChannels.set(key, String(ch));
+    } else if (m?.thread_title != null || explicitThreadCountOf(m) > 0) {
+      const key = msgIdOf(m);
+      if (key) {
+        roots.add(key);
+        if (ch != null && !rootChannels.has(key)) rootChannels.set(key, String(ch));
+      }
+    }
   }
-  if (typeof listThreadMessages === 'function') {
+  if (roots.size > 0 && typeof listThreadMessages === 'function') {
     for (const rootId of roots) {
       const cutoff = resumeState?.cutoffs?.[rootId] ?? null;
-      await paginateThread(rootId, listThreadMessages, byId, { cutoffId: cutoff });
+      const channelId = rootChannels.get(rootId) ?? target?.channel_id ?? target?.channelId ?? null;
+      await paginateThread(rootId, listThreadMessages, byId, { channelId, cutoffId: cutoff });
     }
-  } else if (typeof listChannelMessages === 'function' && roots.size === 0) {
+  } else if (roots.size === 0 && typeof listChannelMessages === 'function') {
     const channelId = target?.channel_id ?? target?.channelId ?? null;
-    if (channelId != null) {
-      const older = await listChannelMessages({ channelId, before: 50 });
-      const newer = await listChannelMessages({ channelId, since: 30 });
+    const targetId = msgIdOf(target);
+    if (channelId != null && targetId) {
+      const older = await listChannelMessages({ channelId, limit: 50, before: targetId });
+      const newer = await listChannelMessages({ channelId, limit: 30, since: targetId });
       for (const m of [...(older?.messages ?? []), ...(newer?.messages ?? [])]) {
         const id = msgIdOf(m);
         if (id && !byId.has(id)) byId.set(id, m);
@@ -184,12 +226,66 @@ export function renderOriginBrief(fullDoc, { maxBytes = ORIGIN_DOC_MAX_BYTES } =
 }
 
 /**
+ * Extract the visibility floor (`min_created_at` or `minCreatedAt`) from a
+ * `/me` response payload. Returns a number when restricted, or `null` when
+ * the token has unlimited history scope.
+ */
+export function extractMeMinCreatedAt(me) {
+  if (!me || typeof me !== 'object') return null;
+  const raw = me.min_created_at !== undefined ? me.min_created_at : me.minCreatedAt;
+  if (raw === null || raw === undefined) return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
  * Classify a `/me` lookup 404: restricted tokens yield
  * ORIGIN_AUTH_SCOPE_ERROR, genuinely absent resources ORIGIN_NOT_FOUND.
  */
 export function classifyMeError({ status, hasUnlimitedScope }) {
   if (status !== 404) return 'ORIGIN_OK';
   return hasUnlimitedScope ? 'ORIGIN_NOT_FOUND' : 'ORIGIN_AUTH_SCOPE_ERROR';
+}
+
+/**
+ * Fetch the target message via `transport.getMessage(targetId)`. On 404,
+ * probes `transport.getMe()` (accepting both `min_created_at` and
+ * `minCreatedAt`) and classifies via `classifyMeError`.
+ */
+export async function fetchTargetMessage(targetId, transport, { fallbackChannel = null } = {}) {
+  if (!transport || typeof transport.getMessage !== 'function') {
+    throw Object.assign(new Error('ORIGIN_TRANSPORT_MISSING'), { code: 'ORIGIN_TRANSPORT_MISSING' });
+  }
+  try {
+    const msg = await transport.getMessage(targetId);
+    if (!msg) {
+      throw Object.assign(new Error('origin message missing'), { status: 404 });
+    }
+    if (fallbackChannel != null && msg.channel_id == null && msg.channelId == null) {
+      return { ...msg, channel_id: fallbackChannel };
+    }
+    return msg;
+  } catch (err) {
+    if (err?.status === 404) {
+      let hasUnlimitedScope = false;
+      if (typeof transport.getMe === 'function') {
+        try {
+          const me = await transport.getMe();
+          const floor = extractMeMinCreatedAt(me);
+          hasUnlimitedScope = floor === null;
+        } catch (meErr) {
+          hasUnlimitedScope = false;
+          if (meErr?.status !== 404) {
+            // Non-404 /me failure cannot prove unlimited scope; fail closed.
+            hasUnlimitedScope = false;
+          }
+        }
+      }
+      const code = classifyMeError({ status: 404, hasUnlimitedScope });
+      throw Object.assign(new Error(`origin target fetch 404: ${code}`), { code, status: 404 });
+    }
+    throw err;
+  }
 }
 
 /**
@@ -210,9 +306,8 @@ export function writeOriginArtifacts({
   const fullDoc = renderOriginFull(messages);
   const sanitizedFull = sanitizeData(fullDoc, extraSecrets);
   const sanitizedBrief = sanitizeData(renderOriginBrief(fullDoc), extraSecrets);
-  const originSha256 = kind === 'internal' && internalBasis
-    ? fingerprintInternal(internalBasis).origin_sha256
-    : computeOriginSha256(sanitizedFull);
+  const internalFp = kind === 'internal' && internalBasis ? fingerprintInternal(internalBasis) : null;
+  const originSha256 = internalFp ? internalFp.origin_sha256 : computeOriginSha256(sanitizedFull);
   fs.writeFileSync(path.join(outDir, 'ORIGIN-FULL.md'), sanitizedFull);
   fs.writeFileSync(path.join(outDir, 'ORIGIN.md'), sanitizedBrief);
   const verified = {
@@ -221,8 +316,8 @@ export function writeOriginArtifacts({
     origin_sha256: originSha256,
     message_count: messages.length,
     brief_bytes: Buffer.byteLength(sanitizedBrief, 'utf8'),
-    ...(kind === 'internal' && internalBasis
-      ? { brief_raw_sha256: fingerprintInternal(internalBasis).brief_raw_sha256, basis_raw_sha256: fingerprintInternal(internalBasis).basis_raw_sha256 }
+    ...(internalFp
+      ? { brief_raw_sha256: internalFp.brief_raw_sha256, basis_raw_sha256: internalFp.basis_raw_sha256 }
       : {}),
     target: sanitizeData(originTarget, extraSecrets),
   };
@@ -231,7 +326,7 @@ export function writeOriginArtifacts({
 }
 
 function printUsage() {
-  console.log('usage: fetch-origin-context.mjs --target <id> --channel <id> --kind ax|discord|internal --out-dir <dir>');
+  console.log('usage: fetch-origin-context.mjs --target <id> --channel <id> --kind ax|discord|internal --out-dir <dir> [--brief <file>] [--basis <file1,file2>]');
 }
 
 function parseArgs(argv) {
@@ -252,48 +347,109 @@ function parseArgs(argv) {
   return opts;
 }
 
+/**
+ * HTTP transport matching `packages/server/src/routes/portal-messenger.ts`:
+ *  - authenticates with `x-ax-agent-token: <token>`
+ *  - thread endpoint: `GET /channels/:id/threads/:rootId/messages` (`limit <= 100`)
+ *  - channel backfill: `GET /channels/:id/messages` (`limit <= 100`, ULID `before`/`since`)
+ *  - message lookup: `GET /messages/:id`
+ *  - scope probe: `GET /me`
+ */
 export function createHttpTransport({ baseUrl, token, fetchImpl = globalThis.fetch } = {}) {
   if (!baseUrl || !token || typeof fetchImpl !== 'function') {
     throw Object.assign(new Error('ORIGIN_TRANSPORT_MISSING'), { code: 'ORIGIN_TRANSPORT_MISSING' });
   }
   const request = async (route, query = {}) => {
-    const url = new URL(route, baseUrl.endsWith('/') ? baseUrl : baseUrl + '/');
-    for (const [key, value] of Object.entries(query)) if (value != null) url.searchParams.set(key, String(value));
-    const response = await fetchImpl(url, { headers: { authorization: 'Bearer ' + token } });
-    if (!response.ok) throw Object.assign(new Error('origin HTTP ' + response.status), { status: response.status });
+    const url = new URL(route, baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`);
+    for (const [key, value] of Object.entries(query)) {
+      if (value != null && value !== '') url.searchParams.set(key, String(value));
+    }
+    const response = await fetchImpl(url, { headers: { 'x-ax-agent-token': token } });
+    if (!response.ok) throw Object.assign(new Error(`origin HTTP ${response.status}`), { status: response.status });
     return response.json();
   };
   return {
-    getMessage: (id) => request('messages/' + encodeURIComponent(id)),
-    listThreadMessages: ({ rootId, limit = THREAD_PAGE_LIMIT, before = null, since = null }) => request('messages', { thread_root_id: rootId, limit, before, since }),
-    listChannelMessages: ({ channelId, limit = THREAD_PAGE_LIMIT, before = null, since = null }) => request('messages', { channel_id: channelId, limit, before, since }),
+    getMe: (query = {}) => request('me', query),
+    getMessage: (id) => request(`messages/${encodeURIComponent(id)}`),
+    listThreadMessages: ({ channelId, rootId, limit = THREAD_PAGE_LIMIT, before = null, since = null }) => {
+      if (!channelId) {
+        throw Object.assign(new Error('ORIGIN_CHANNEL_REQUIRED (listThreadMessages)'), { code: 'ORIGIN_CHANNEL_REQUIRED' });
+      }
+      return request(
+        `channels/${encodeURIComponent(channelId)}/threads/${encodeURIComponent(rootId)}/messages`,
+        { limit: clampLimit(limit, THREAD_PAGE_LIMIT), before, since },
+      );
+    },
+    listChannelMessages: ({ channelId, limit = THREAD_PAGE_LIMIT, before = null, since = null }) => {
+      if (!channelId) {
+        throw Object.assign(new Error('ORIGIN_CHANNEL_REQUIRED (listChannelMessages)'), { code: 'ORIGIN_CHANNEL_REQUIRED' });
+      }
+      return request(
+        `channels/${encodeURIComponent(channelId)}/messages`,
+        { limit: clampLimit(limit, THREAD_PAGE_LIMIT), before, since },
+      );
+    },
   };
 }
 
-const isMain = process.argv[1] != null && path.resolve(process.argv[1]) === new URL(import.meta.url).pathname;
+const isMain = process.argv[1] != null && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const opts = parseArgs(process.argv.slice(2));
   if (!opts.target || !opts.channel || !opts.kind || !opts['out-dir']) {
     printUsage();
     process.exit(2);
   }
-  const apiBase = process.env.NAIA_MESSENGER_URL ?? process.env.NAIA_ORIGIN_API_BASE ?? '';
-  const apiToken = process.env.NAIA_MESSENGER_TOKEN ?? '';
-  if (!apiBase && (opts.kind === 'ax' || opts.kind === 'discord')) {
-    console.error('ORIGIN_TRANSPORT_MISSING (set NAIA_MESSENGER_URL and NAIA_MESSENGER_TOKEN)');
-    process.exit(1);
+  if (!['ax', 'discord', 'internal'].includes(opts.kind)) {
+    console.error(`result: failed code=ORIGIN_INVALID_KIND kind=${opts.kind}`);
+    process.exit(2);
   }
-  let transport;
   try {
-    transport = opts.kind === 'internal' ? null : createHttpTransport({ baseUrl: apiBase, token: apiToken });
-    const target = { id: opts.target, channel_id: opts.channel };
+    if (opts.kind === 'internal') {
+      const rawBriefBytes = opts.brief && fs.existsSync(opts.brief)
+        ? fs.readFileSync(opts.brief)
+        : Buffer.from(String(opts.target), 'utf8');
+      const basisFiles = [];
+      if (opts.basis) {
+        for (const p of String(opts.basis).split(',').map((s) => s.trim()).filter(Boolean)) {
+          basisFiles.push({ relpath: p, bytes: fs.readFileSync(p) });
+        }
+      }
+      const target = {
+        id: opts.target,
+        channel_id: opts.channel,
+        body: rawBriefBytes.toString('utf8'),
+      };
+      writeOriginArtifacts({
+        outDir: opts['out-dir'],
+        kind: 'internal',
+        messages: [target],
+        originTarget: { id: opts.target, channel_id: opts.channel },
+        internalBasis: { rawBriefBytes, basisFiles },
+      });
+      console.log(`result: done kind=internal messages=1`);
+      process.exit(0);
+    }
+
+    const apiBase = process.env.NAIA_MESSENGER_URL ?? process.env.NAIA_ORIGIN_API_BASE ?? '';
+    const apiToken = process.env.NAIA_MESSENGER_TOKEN ?? '';
+    if (!apiBase || !apiToken) {
+      console.error('ORIGIN_TRANSPORT_MISSING (set NAIA_MESSENGER_URL and NAIA_MESSENGER_TOKEN)');
+      process.exit(1);
+    }
+    const transport = createHttpTransport({ baseUrl: apiBase, token: apiToken });
+    const target = await fetchTargetMessage(opts.target, transport, { fallbackChannel: opts.channel });
     const collected = await collectOriginContext(target, transport);
     if (!collected.complete) {
       const err = new Error('incomplete origin history; resume via saved state');
       err.code = 'ORIGIN_INCOMPLETE_HISTORY';
       throw err;
     }
-    writeOriginArtifacts({ outDir: opts['out-dir'], kind: opts.kind, messages: [...collected.byId.values()], originTarget: target });
+    writeOriginArtifacts({
+      outDir: opts['out-dir'],
+      kind: opts.kind,
+      messages: [...collected.byId.values()],
+      originTarget: target,
+    });
     console.log(`result: done kind=${opts.kind} messages=${collected.byId.size}`);
   } catch (err) {
     console.error(`result: failed code=${err?.code ?? 'ORIGIN_FETCH_FAILED'}`);

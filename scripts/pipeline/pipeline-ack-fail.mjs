@@ -9,13 +9,13 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { atomicWriteJson, withLock } from './pipeline-core.mjs';
+import { atomicWriteJson, withLock, DEFAULT_WORK_LEDGER_DIR } from './pipeline-core.mjs';
 
 export const FAIL_WAKE_RE = /^\d{17}-pf-[0-9a-f]{16}-route-[a-z0-9_-]+\.md$/;
 
-/** Resolve the ledger dir (explicit arg wins, then env, then cwd default). */
+/** Resolve the ledger dir (explicit arg wins, then env, then canonical shared default). */
 export function resolveLedgerDir(explicit = null) {
-  return explicit ?? process.env.NAIA_WORK_LEDGER_DIR ?? path.resolve('work-ledger');
+  return explicit ?? process.env.NAIA_WORK_LEDGER_DIR ?? DEFAULT_WORK_LEDGER_DIR;
 }
 
 /**

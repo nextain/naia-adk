@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,18 +21,24 @@ import {
   fingerprintInternal,
   computeDesignSha256,
   checkDesignBinding,
+  checkDependencies,
   receiptKey,
+  writeVerifiedReceipt,
   atomicTempName,
   atomicWriteJson,
   withLock,
+  inspectRunnerCommand,
   validateDeployRequest,
+  verifyLiveDeployApproval,
   sanitizeData,
+  sanitizeString,
   loadAliases,
   normalizeVerdictValue,
   ATOMIC_TEMP_MAX_BYTES,
 } from './pipeline-core.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+const CORE_BIN = path.join(HERE, 'pipeline-core.mjs');
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'pipe-core-'));
 
 // ---------------------------------------------------------------------------
@@ -43,11 +50,16 @@ test('parseBrief accepts all four stages with required headers', () => {
   assert.equal(parseBrief(`${base}stage: design\nimportance: high\n`).ok, true);
   assert.equal(parseBrief(`${base}stage: impl\ndesign: origin-9\n`).ok, true);
   assert.equal(parseBrief(`${base}stage: fix\nanalysis: worked at 1.0, broke at 1.1\n`).ok, true);
-  const deploy = parseBrief(
+  const deployProd = parseBrief(
     `${base}stage: deploy\nenv: prod\ncommit: ${'a'.repeat(40)}\nsource_work: w-1\nrunner: main\nplan_id: p\nstep_id: s\napproval_code: c\n`,
   );
-  assert.equal(deploy.ok, true);
-  assert.equal(deploy.brief.commit, 'a'.repeat(40));
+  assert.equal(deployProd.ok, true);
+  assert.equal(deployProd.brief.commit, 'a'.repeat(40));
+  const deployDev = parseBrief(
+    `${base}stage: deploy\nenv: dev\ncommit: ${'a'.repeat(40)}\nsource_work: w-1\nrunner: dev-main\n`,
+  );
+  assert.equal(deployDev.ok, true);
+  assert.equal(deployDev.brief.env, 'dev');
 });
 
 test('parseBrief rejects missing v2/stage/origin and stage extras', () => {
@@ -70,7 +82,6 @@ test('parseBrief rejects missing v2/stage/origin and stage extras', () => {
 test('localized aliases load ONLY from NAIA_PIPELINE_ALIASES_FILE', () => {
   const dir = tmp();
   const aliasPath = path.join(dir, 'aliases.json');
-  // Korean strings below are written with escapes so sources stay ASCII.
   const aliases = {
     headers: { stage: ['\uB2E8\uACC4'], format: ['\uD615\uC2DD'] },
     verdict_pass: ['PASS'],
@@ -82,7 +93,6 @@ test('localized aliases load ONLY from NAIA_PIPELINE_ALIASES_FILE', () => {
   const loaded = loadAliases(aliasPath);
   assert.deepEqual(loaded.headers.stage, ['\uB2E8\uACC4']);
   assert.equal(normalizeVerdictValue('PASS', loaded), 'PASS');
-  // Without the file, only canonical English tokens are accepted.
   const empty = loadAliases(path.join(dir, 'missing.json'));
   assert.deepEqual(empty.verdict_pass, []);
   const brief = parseBrief('\uD615\uC2DD: v2\n\uB2E8\uACC4: design\norigin: x\nimportance: normal\n', { aliases: empty });
@@ -222,7 +232,7 @@ test('freezeSnapshot locks the design snapshot read-only (0555/0444)', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Hash bindings: design_sha256 / origin_sha256
+// Hash bindings: design_sha256 / origin_sha256 / checkDependencies
 // ---------------------------------------------------------------------------
 
 test('unrelated code is outside the design hash; design edits revoke PASS', () => {
@@ -246,6 +256,25 @@ test('unrelated code is outside the design hash; design edits revoke PASS', () =
   assert.equal(originMoved.reason, 'origin_mutated_after_pass');
 });
 
+test('checkDependencies revokes .latest-pass-pointer.json atomically on design mutation', () => {
+  const dir = tmp();
+  const passFile = path.join(dir, '.design-clean-pass.json');
+  fs.writeFileSync(passFile, '{}');
+  atomicWriteJson(path.join(dir, '.latest-pass-pointer.json'), {
+    status: 'active',
+    design_sha256: 'a'.repeat(64),
+    origin_sha256: 'b'.repeat(64),
+    pass_file: passFile,
+  });
+  assert.equal(checkDependencies({ designWorkDir: dir, liveDesignSha256: 'a'.repeat(64), liveOriginSha256: 'b'.repeat(64) }).ok, true);
+  const res = checkDependencies({ designWorkDir: dir, liveDesignSha256: 'c'.repeat(64), liveOriginSha256: 'b'.repeat(64) });
+  assert.equal(res.ok, false);
+  assert.equal(res.status, 'revoked');
+  const updated = JSON.parse(fs.readFileSync(path.join(dir, '.latest-pass-pointer.json'), 'utf8'));
+  assert.equal(updated.status, 'revoked');
+  assert.equal(updated.reason, 'design_mutated_after_pass');
+});
+
 test('internal fingerprint is hash-only and order-stable', () => {
   const a = fingerprintInternal({ rawBriefBytes: 'brief', basisFiles: [{ relpath: 'b.md', bytes: 'x' }, { relpath: 'a.md', bytes: 'y' }] });
   const b = fingerprintInternal({ rawBriefBytes: 'brief', basisFiles: [{ relpath: 'a.md', bytes: 'y' }, { relpath: 'b.md', bytes: 'x' }] });
@@ -257,7 +286,7 @@ test('internal fingerprint is hash-only and order-stable', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Receipts: fixed-length rcpt-<sha24>.json, disjoint, short temps
+// Receipts: fixed-length rcpt-<sha24>.json, disjoint, short temps, schema 2
 // ---------------------------------------------------------------------------
 
 test('receipt keys are 34B, disjoint per (role, card, attempt), temp-safe', () => {
@@ -280,6 +309,41 @@ test('receipt keys are 34B, disjoint per (role, card, attempt), temp-safe', () =
   assert.deepEqual(JSON.parse(fs.readFileSync(p, 'utf8')).role, 'editor');
 });
 
+test('writeVerifiedReceipt writes canonical schema-2 PASS receipt and refuses FAIL', () => {
+  const ledger = tmp();
+  const res = writeVerifiedReceipt({
+    ledgerDir: ledger,
+    role: 'editor',
+    cardId: 'card-42',
+    attemptId: 'w1',
+    reviewedSha: 'a'.repeat(40),
+    originSha256: 'b'.repeat(64),
+    scopeMode: 'full',
+    verdict: 'PASS',
+  });
+  assert.equal(res.path, path.join(ledger, 'receipts', 'editor', receiptKey('editor', 'card-42', 'w1')));
+  assert.equal(fs.statSync(res.path).mode & 0o777, 0o660);
+  const saved = JSON.parse(fs.readFileSync(res.path, 'utf8'));
+  assert.equal(saved.schema, 2);
+  assert.equal(saved.verdict, 'PASS');
+  assert.equal(saved.card_id, 'card-42');
+  assert.equal(saved.attempt_id, 'w1');
+  assert.ok(Date.parse(saved.verified_at) > 0);
+
+  assert.throws(
+    () => writeVerifiedReceipt({
+      ledgerDir: ledger,
+      role: 'editor',
+      cardId: 'card-42',
+      attemptId: 'w2',
+      reviewedSha: 'a'.repeat(40),
+      originSha256: 'b'.repeat(64),
+      verdict: 'FAIL',
+    }),
+    (e) => e?.code === 'RECEIPT_NOT_PASS',
+  );
+});
+
 test('withLock serializes writers and reports LOCK_BUSY on timeout', () => {
   const dir = tmp();
   const lock = path.join(dir, 'x.lock');
@@ -292,25 +356,118 @@ test('withLock serializes writers and reports LOCK_BUSY on timeout', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Deploy validation: prod-only, commit-bound, approval-bound
+// Deploy validation: dev+prod env binding, wrapper-proof runner check,
+// canonical source_work receipt binding, live AX approval verification
 // ---------------------------------------------------------------------------
 
-const RUNNERS = { main: { allowed_env: 'prod', target: '/srv/app', cmd: ['/opt/deploy/bin/release'] } };
+const RUNNERS = {
+  main: { allowed_env: 'prod', target: '/srv/app', cmd: ['/opt/deploy/bin/release'] },
+  devapp: { allowed_env: 'dev', target: '/srv/dev', cmd: ['/opt/deploy/bin/release-dev'] },
+};
 const COMMIT = 'b'.repeat(40);
-const goodBrief = { env: 'prod', commit: COMMIT, runner: 'main', plan_id: 'p', step_id: 's', approval_code: 'c' };
-const goodReceipt = { reviewed_sha: COMMIT, verdict_first_line: 'verdict: PASS' };
+const goodBrief = { env: 'prod', commit: COMMIT, source_work: 'w-card-1', runner: 'main', plan_id: 'p', step_id: 's', approval_code: 'c' };
+const goodReceipt = { schema: 2, card_id: 'w-card-1', reviewed_sha: COMMIT, verdict: 'PASS', verdict_first_line: 'verdict: PASS' };
 const goodApproval = { env: 'prod', runner: 'main', commit: COMMIT, plan_id: 'p', step_id: 's', approval_code: 'c' };
 
-test('deploy gate dispatches prod only and rejects every mismatch first', () => {
+test('deploy gate allows valid dev and prod deploys and rejects every mismatch/wrapper trick', () => {
   assert.equal(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: goodReceipt, approval: goodApproval }).ok, true);
-  assert.match(validateDeployRequest({ brief: { ...goodBrief, env: 'dev' }, runners: { main: { allowed_env: 'dev' } }, sourceReceipt: goodReceipt, approval: goodApproval }).code, /RUNNER_ENV_MISMATCH/);
+  // Spec P1-1.4: valid env: dev deploy passes without prod approval when runner allowed_env === 'dev'.
+  assert.equal(validateDeployRequest({
+    brief: { env: 'dev', commit: COMMIT, source_work: 'w-card-1', runner: 'devapp' },
+    runners: RUNNERS,
+    sourceReceipt: goodReceipt,
+    approval: null,
+  }).ok, true);
+  // Env mismatch (dev brief against prod runner, or unknown env).
+  assert.match(validateDeployRequest({ brief: { ...goodBrief, env: 'dev' }, runners: RUNNERS, sourceReceipt: goodReceipt, approval: null }).code, /RUNNER_ENV_MISMATCH/);
+  assert.match(validateDeployRequest({ brief: { ...goodBrief, env: 'staging' }, runners: { main: { allowed_env: 'staging', cmd: ['/opt/deploy/bin/release'] } }, sourceReceipt: goodReceipt, approval: goodApproval }).code, /RUNNER_ENV_MISMATCH/);
   assert.match(validateDeployRequest({ brief: { ...goodBrief, runner: 'ghost' }, runners: RUNNERS, sourceReceipt: goodReceipt, approval: goodApproval }).code, /RUNNER_NOT_REGISTERED/);
-  assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: { reviewed_sha: 'c'.repeat(40) }, approval: goodApproval }).code, /SOURCE_COMMIT_MISMATCH/);
+  assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: { ...goodReceipt, reviewed_sha: 'c'.repeat(40) }, approval: goodApproval }).code, /SOURCE_COMMIT_MISMATCH/);
+  assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: { ...goodReceipt, card_id: 'other-card' }, approval: goodApproval }).code, /SOURCE_WORK_MISMATCH/);
+  assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: { reviewed_sha: COMMIT, verdict_first_line: 'verdict: PASS' }, approval: goodApproval }).code, /SOURCE_WORK_MISMATCH/);
+  assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: { ...goodReceipt, verdict: 'FAIL' }, approval: goodApproval }).code, /SOURCE_NOT_PASS/);
   assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: goodReceipt, approval: null }).code, /approval_required/);
   assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: goodReceipt, approval: { ...goodApproval, commit: 'c'.repeat(40) } }).code, /APPROVAL_COMMIT_MISMATCH/);
-  assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: { reviewed_sha: COMMIT }, approval: goodApproval }).code, /SOURCE_NOT_PASS/);
-  assert.match(validateDeployRequest({ brief: goodBrief, runners: { main: { ...RUNNERS.main, cmd: ['/usr/bin/id'] } }, sourceReceipt: goodReceipt, approval: goodApproval }).code, /INVALID_DEPLOY_RUNNER/);
   assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: goodReceipt, approval: { ...goodApproval, plan_id: 'wrong' } }).code, /APPROVAL_COMMIT_MISMATCH/);
+  assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: goodReceipt, approval: goodApproval, liveApprovalVerified: false }).code, /APPROVAL_STALE_OR_INVALIDATED/);
+
+  // Wrapper tricks & allowlist enforcement.
+  for (const badCmd of [
+    ['/usr/bin/id'],
+    ['sudo', '-n', '/bin/cat'],
+    ['/usr/bin/env', 'true'],
+    ['/usr/bin/env', 'FOO=1', '/bin/false'],
+    ['nohup', 'printf', 'SUCCESS'],
+    ['/bin/sh', '-c', 'echo SUCCESS'],
+  ]) {
+    assert.equal(inspectRunnerCommand(badCmd).ok, false, `must reject ${badCmd.join(' ')}`);
+    assert.match(
+      validateDeployRequest({ brief: goodBrief, runners: { main: { ...RUNNERS.main, cmd: badCmd } }, sourceReceipt: goodReceipt, approval: goodApproval }).code,
+      /INVALID_DEPLOY_RUNNER/,
+    );
+  }
+  assert.match(
+    validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: goodReceipt, approval: goodApproval, allowedRunners: ['other-runner'] }).code,
+    /RUNNER_NOT_ALLOWED/,
+  );
+  assert.equal(
+    validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: goodReceipt, approval: goodApproval, allowedRunners: ['main'] }).ok,
+    true,
+  );
+});
+
+test('verifyLiveDeployApproval validates live AX form and rejects edited/deleted/mismatched forms', async () => {
+  const body = `Deploy prod plan p step s commit ${COMMIT}`;
+  const validForm = {
+    id: 'msg-form-1',
+    body,
+    deleted_at: null,
+    edited_at: null,
+    edit_version: 0,
+    approval: {
+      status: 'approved',
+      plan_code: 'p',
+      step_code: 's',
+      approved_body_sha256: sha256Hex(body),
+      decision_method: 'code',
+      decision_message_id: 'msg-dec-1',
+    },
+  };
+  const validDecision = { id: 'msg-dec-1', body: 'p s', deleted_at: null, edited_at: null, edit_version: 0 };
+
+  const ok = await verifyLiveDeployApproval({
+    apiBase: 'https://ax.test/api',
+    token: 'tok',
+    brief: goodBrief,
+    approval: { ...goodApproval, form_message_id: 'msg-form-1' },
+    fetchImpl: async (url, opts) => {
+      assert.equal(opts.headers['x-ax-agent-token'], 'tok');
+      if (String(url).endsWith('/messages/msg-form-1')) return { ok: true, json: async () => validForm };
+      if (String(url).endsWith('/messages/msg-dec-1')) return { ok: true, json: async () => validDecision };
+      return { ok: false, status: 404 };
+    },
+  });
+  assert.equal(ok.ok, true);
+
+  const edited = await verifyLiveDeployApproval({
+    apiBase: 'https://ax.test/api',
+    token: 'tok',
+    brief: goodBrief,
+    approval: { ...goodApproval, form_message_id: 'msg-form-1' },
+    fetchImpl: async () => ({ ok: true, json: async () => ({ ...validForm, edit_version: 1 }) }),
+  });
+  assert.equal(edited.ok, false);
+  assert.match(edited.code, /APPROVAL_STALE_OR_INVALIDATED/);
+
+  const missingFormId = await verifyLiveDeployApproval({
+    apiBase: 'https://ax.test/api',
+    token: 'tok',
+    brief: goodBrief,
+    approval: goodApproval,
+    fetchImpl: async () => ({ ok: true, json: async () => validForm }),
+  });
+  assert.equal(missingFormId.ok, false);
+  assert.match(missingFormId.code, /APPROVAL_UNVERIFIED/);
 });
 
 // ---------------------------------------------------------------------------
@@ -320,7 +477,7 @@ test('deploy gate dispatches prod only and rejects every mismatch first', () => 
 test('sanitizeData removes key-based secrets and scrubs free-text values', () => {
   const secretVal = 'test-proxy-secret-aaaabbbbccccdddd';
   const doc = {
-    headers: { 'x-naia-proxy-secret': secretVal, other: 'keep' },
+    headers: { 'x-naia-proxy-secret': secretVal, 'x-ax-agent-token': 'agt-secret-9999', other: 'keep' },
     body: `call with bearer ${secretVal} now`,
     nested: [{ token: secretVal }],
   };
@@ -328,12 +485,77 @@ test('sanitizeData removes key-based secrets and scrubs free-text values', () =>
   const text = JSON.stringify(clean);
   assert.ok(!text.includes(secretVal), 'no secret bytes may survive');
   assert.ok(!text.includes('aaaabbbbccccdddd'), 'no secret fragment may survive');
+  assert.ok(!text.includes('agt-secret-9999'), 'x-ax-agent-token must be redacted');
   assert.equal(clean.headers.other, 'keep');
   assert.equal(clean.nested[0].token, '[REDACTED]');
 });
 
-test('sanitizeString removes inline proxy secret and api_key assignments', async () => {
-  const { sanitizeString } = await import('./pipeline-core.mjs');
-  const text = sanitizeString('x-naia-proxy-secret: abcdef123456 api_key=secret987654');
-  assert.equal(text, 'x-naia-proxy-secret: [REDACTED] api_key=[REDACTED]');
+test('sanitizeString removes inline proxy secret, api_key, password, secret, token, auth, and cookie headers', () => {
+  assert.equal(
+    sanitizeString('x-naia-proxy-secret: abcdef123456 api_key=secret987654'),
+    'x-naia-proxy-secret: [REDACTED] api_key=[REDACTED]',
+  );
+  const sample = [
+    'password=myPass123 secret=topSecret456 token=tokValue789',
+    'x-ax-agent-token: agt-secret-1111',
+    'authorization: Bearer eyJhbGciOiJIUzI1NiJ9',
+    'cookie: sid=xyz123; csrf=abc456',
+  ].join('\n');
+  const clean = sanitizeString(sample);
+  for (const leak of ['myPass123', 'topSecret456', 'tokValue789', 'agt-secret-1111', 'eyJhbGciOiJIUzI1NiJ9', 'xyz123', 'abc456']) {
+    assert.ok(!clean.includes(leak), `leaked ${leak} in ${clean}`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// CLI entrypoint subcommands
+// ---------------------------------------------------------------------------
+
+test('pipeline-core.mjs CLI exposes all core subcommands cleanly', () => {
+  const dir = tmp();
+  const briefPath = path.join(dir, 'brief.md');
+  fs.writeFileSync(briefPath, 'format: v2\nstage: design\norigin: ax:1\nimportance: normal\npassword=leak12345\n');
+  const parsed = JSON.parse(execFileSync(process.execPath, [CORE_BIN, 'parse-brief', '--file', briefPath], { encoding: 'utf8' }));
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.brief.stage, 'design');
+
+  const sanOut = path.join(dir, 'san.md');
+  execFileSync(process.execPath, [CORE_BIN, 'sanitize', '--in', briefPath, '--out', sanOut]);
+  assert.ok(!fs.readFileSync(sanOut, 'utf8').includes('leak12345'));
+
+  const revPath = path.join(dir, 'rev.md');
+  fs.writeFileSync(revPath, 'verdict: FAIL\n- [IMPL_NOTE] tidy variable name\n');
+  const v = JSON.parse(execFileSync(process.execPath, [CORE_BIN, 'verdict', '--file', revPath], { encoding: 'utf8' }));
+  assert.equal(v.verdict, 'FAIL');
+  const adj = JSON.parse(execFileSync(process.execPath, [CORE_BIN, 'adjudicate-design', '--file', revPath], { encoding: 'utf8' }));
+  assert.equal(adj.verdict, 'PASS');
+
+  const r2Path = path.join(dir, 'r2.json');
+  fs.writeFileSync(r2Path, JSON.stringify({ r1FixConsistent: true, findings: [{ id: 'f1', severity: 'BLOCKER', inR1Scope: false }] }));
+  const r2 = JSON.parse(execFileSync(process.execPath, [CORE_BIN, 'check-r2-scope', '--file', r2Path], { encoding: 'utf8' }));
+  assert.equal(r2.verdict, 'PASS');
+
+  const loop = JSON.parse(execFileSync(process.execPath, [CORE_BIN, 'evaluate-design-loop', '--gen', '4', '--max-rounds', '3'], { encoding: 'utf8' }));
+  assert.equal(loop.decision, 'escalate');
+
+  const ledger = path.join(dir, 'ledger');
+  const rcpt = JSON.parse(execFileSync(process.execPath, [
+    CORE_BIN, 'write-receipt',
+    '--ledger-dir', ledger,
+    '--role', 'editor',
+    '--card-id', 'c-1',
+    '--attempt-id', 'w1',
+    '--reviewed-sha', 'a'.repeat(40),
+    '--origin-sha256', 'b'.repeat(64),
+  ], { encoding: 'utf8' }));
+  assert.equal(rcpt.ok, true);
+  assert.ok(fs.existsSync(rcpt.path));
+
+  const snap = path.join(dir, 'snap');
+  fs.mkdirSync(snap);
+  fs.writeFileSync(path.join(snap, 'doc.md'), 'frozen');
+  const frz = JSON.parse(execFileSync(process.execPath, [CORE_BIN, 'snapshot-freeze', '--dir', snap], { encoding: 'utf8' }));
+  assert.equal(frz.dirMode, 0o555);
+  fs.chmodSync(snap, 0o755);
+  fs.chmodSync(path.join(snap, 'doc.md'), 0o644);
 });

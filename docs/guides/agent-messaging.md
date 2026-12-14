@@ -76,9 +76,9 @@ AX 메신저 깨움(`packages/server/src/messenger-watch.ts`)은 영어 3줄 형
 sed -n -E '2{s/^(REPLY_CMD \| body=reply\.md|진짜 답글 명령은 이 줄뿐 \| [^$]+) \$ //p}' <깨움.md>
 ```
 
-`reply_lang` 우선순위: 채널 > 팀 > 프로젝트 > 환경(`NAIA_PROJECT_REPLY_LANG`) >
-환경(`NAIA_DEFAULT_LANG`) > 자동 감지(한글 포함 시 `ko`) >
-폴백 `팀 default_lang ?? NAIA_DEFAULT_LANG ?? "ko"`.
+`reply_lang` 우선순위(5단계): 채널(`channel`) > 팀(`team`) > 프로젝트(`project`, `NAIA_PROJECT_REPLY_LANG`) >
+환경(`env`, `NAIA_REPLY_LANG`) > 자동 감지(`auto`, 본문에 한글 포함 시 `ko`).
+자동 감지에서 결정되지 않으면 폴백 `team.default_lang ?? NAIA_DEFAULT_LANG ?? "ko"`를 사용한다.
 
 ## 사람 답변을 기다릴 때
 

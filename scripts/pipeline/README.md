@@ -23,7 +23,7 @@ file pointed to by `NAIA_PIPELINE_ALIASES_FILE` (see "Aliases" below).
 | `tier2.sh` | Worker/reviewer candidate picker (config-file driven) |
 | `r429.sh` | Shared rate-limit pre-check (`r429.sh is <workdir>`) |
 | `pipeline-ack-fail.mjs` | Idempotent session ACK for failure wakes (`0660`, `existing` on replay) |
-| `deploy-stage.sh` | Commit-only prod deploy gate (zero dev calls) + runner invocation |
+| `deploy-stage.sh` | Commit-only deploy gate (`dev` + `prod`, allowlist, canonical receipt, live approval) + runner invocation |
 | `browser-ut-gate.mjs` | Login real-browser UT gate (rejects 401 / grep-only proofs) |
 | `install-release.sh` | Atomic release install with v1 rollback |
 | `README.md` | This file |
@@ -46,8 +46,10 @@ file pointed to by `NAIA_PIPELINE_ALIASES_FILE` (see "Aliases" below).
   design/origin edits revoke it.
 - **Receipts:** `rcpt-<24 hex>.json` (34 bytes final, `<= 80` byte temp files),
   disjoint per `(role, card_id, attempt)`.
-- **Deploy:** `env: prod` only, 40-hex commit, source receipt match, live prod
-  approval receipt match - checked before the runner is invoked.
+- **Deploy:** `env: dev|prod`, 40-hex commit, wrapper-proof runner allowlist
+  (`NAIA_DEPLOY_ALLOWED_RUNNERS`), canonical `source_work` PASS receipt, and
+  live AX approval verification for `env: prod` - checked before the runner
+  is invoked.
 - **Redaction:** `sanitizeData()` runs before every write (ORIGIN docs,
   envelopes, briefs, prompts, state files, logs).
 

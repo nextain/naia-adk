@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * pipeline-core.mjs - deterministic upstream pipeline engine core.
+ * pipeline-core.mjs - deterministic upstream pipeline engine core + CLI.
  *
  * Single Engine for the OSS-clean upstream pipeline under `scripts/pipeline/`.
  * All defaults are English. Localized aliases (e.g. Korean brief headers or
@@ -15,13 +15,15 @@
  *  - Generation / round / attempt tracking (`rv-<slug>-g<gen>-r<1|2>-a<att>`)
  *  - Read-only design snapshots + design_sha256 / origin_sha256 binding
  *  - Fixed-length receipts (`rcpt-<sha24>.json`, 34B final, <=80B temp)
- *  - Two-layer secret redaction (`sanitizeData`)
+ *  - Canonical deploy receipt binding + live AX approval verification
+ *  - Two-layer secret redaction (`sanitizeData` / `sanitizeString`)
  *
  * Verdict vocabulary: `result: done|failed|blocked`, `verdict: PASS|FAIL`.
  */
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const RESULT_DONE = 'done';
 export const RESULT_FAILED = 'failed';
@@ -35,6 +37,45 @@ export const ORIGIN_DOC_MAX_BYTES = 20480;
 export const RECEIPT_KEY_PREFIX = 'rcpt-';
 export const RECEIPT_KEY_HEX_LEN = 24;
 export const ATOMIC_TEMP_MAX_BYTES = 80;
+export const DEFAULT_WORK_LEDGER_DIR = '/var/lib/nextain-ax-portal/work-ledger';
+
+export const DEFAULT_PROTECTED_PATHS = Object.freeze([
+  'scripts/pipeline/**',
+  'packages/server/**',
+  '.agents/hooks/**',
+  '**/auth/**',
+  '**/billing/**',
+  '**/payment/**',
+  '**/migrations/**',
+  '**/schema*',
+  '**/*deploy*',
+]);
+
+const NON_DEPLOY_COMMANDS = new Set(['id', 'printf', 'true', 'false', 'cat']);
+const COMMAND_WRAPPERS = new Set([
+  'sudo',
+  'env',
+  'su',
+  'doas',
+  'nohup',
+  'timeout',
+  'nice',
+  'ionice',
+  'chrt',
+  'setsid',
+  'stdbuf',
+  'exec',
+  'command',
+  'time',
+]);
+const WRAPPER_FLAGS_WITH_ARG = new Set([
+  '-u', '-g', '-C', '-D', '-h', '-p', '-r', '-t', '-U', // sudo / su / doas
+  '-S', '-C', '--chdir', '-u', '--unset', // env
+  '-k', '-s', // timeout
+  '-n', // nice / ionice
+  '-c', '-i', '-o', '-e', // stdbuf / ionice
+]);
+const SLEEP_ARR = new Int32Array(new SharedArrayBuffer(4));
 
 // ---------------------------------------------------------------------------
 // Hashing
@@ -49,6 +90,11 @@ export function sha256Hex(data) {
 export function receiptKey(role, cardId, attemptId) {
   const digest = sha256Hex(`${role}:${cardId}:${attemptId}`).slice(0, RECEIPT_KEY_HEX_LEN);
   return `${RECEIPT_KEY_PREFIX}${digest}.json`;
+}
+
+/** Canonical shared receipt path under `<ledgerDir>/receipts/<role>/rcpt-<sha24>.json`. */
+export function canonicalReceiptPath(ledgerDir, role, cardId, attemptId) {
+  return path.join(ledgerDir, 'receipts', role, receiptKey(role, cardId, attemptId));
 }
 
 /**
@@ -84,7 +130,7 @@ export function atomicWriteJson(finalPath, obj, { mode = 0o660 } = {}) {
 /**
  * Mutual-exclusion lock via atomic directory creation.
  * Runs `fn()` while holding `<lockPath>` (a directory), always releasing it.
- * Throws `LOCK_BUSY` when the lock cannot be acquired within `timeoutMs`.
+ * Uses `Atomics.wait` instead of busy CPU spinning. Throws `LOCK_BUSY` on timeout.
  */
 export function withLock(lockPath, fn, { timeoutMs = 30000, pollMs = 50 } = {}) {
   const deadline = Date.now() + timeoutMs;
@@ -95,13 +141,13 @@ export function withLock(lockPath, fn, { timeoutMs = 30000, pollMs = 50 } = {}) 
       acquired = true;
     } catch (err) {
       if (err?.code !== 'EEXIST') throw err;
-      if (Date.now() >= deadline) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
         const busy = new Error(`lock busy: ${lockPath}`);
         busy.code = 'LOCK_BUSY';
         throw busy;
       }
-      const end = Date.now() + pollMs;
-      while (Date.now() < end) { /* minimal backoff sleep */ }
+      Atomics.wait(SLEEP_ARR, 0, 0, Math.min(pollMs, remaining));
     }
   }
   try {
@@ -109,6 +155,74 @@ export function withLock(lockPath, fn, { timeoutMs = 30000, pollMs = 50 } = {}) 
   } finally {
     fs.rmSync(lockPath, { recursive: true, force: true });
   }
+}
+
+// ---------------------------------------------------------------------------
+// Protected paths & dependency checks
+// ---------------------------------------------------------------------------
+
+/** Load protected paths (built-in defaults + optional `NAIA_PIPELINE_PROTECTED_PATHS_JSON`). */
+export function loadProtectedPaths(env = process.env) {
+  const raw = env?.NAIA_PIPELINE_PROTECTED_PATHS_JSON;
+  if (!raw) return [...DEFAULT_PROTECTED_PATHS];
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      const extra = parsed.filter((x) => typeof x === 'string' && x.trim().length > 0);
+      if (extra.length > 0) return [...new Set([...DEFAULT_PROTECTED_PATHS, ...extra])];
+    }
+  } catch {
+    // Fall back to built-in defaults on malformed JSON (never return empty).
+  }
+  return [...DEFAULT_PROTECTED_PATHS];
+}
+
+function globToRegex(glob) {
+  const escaped = String(glob)
+    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*\*\//g, '(?:.*/)?')
+    .replace(/\*\*/g, '.*')
+    .replace(/\*/g, '[^/]*');
+  return new RegExp(`^${escaped}$`);
+}
+
+export function matchesProtectedPath(relPath, patterns = loadProtectedPaths()) {
+  const norm = String(relPath ?? '').replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!norm) return false;
+  return patterns.some((p) => globToRegex(p).test(norm));
+}
+
+/**
+ * Verify `.latest-pass-pointer.json` under `.design-review-state.lock`.
+ * Revokes the pointer atomically if live design/origin hashes diverged.
+ */
+export function checkDependencies({ designWorkDir, liveDesignSha256, liveOriginSha256 } = {}) {
+  if (!designWorkDir) return { ok: false, status: 'missing', reason: 'design_dir_missing' };
+  const lockPath = path.join(designWorkDir, '.design-review-state.lock');
+  const pointerPath = path.join(designWorkDir, '.latest-pass-pointer.json');
+  return withLock(lockPath, () => {
+    if (!fs.existsSync(pointerPath)) {
+      return { ok: false, status: 'missing', reason: 'pass_pointer_missing' };
+    }
+    const pointer = JSON.parse(fs.readFileSync(pointerPath, 'utf8'));
+    if (pointer.status !== 'active') {
+      return { ok: false, status: pointer.status ?? 'revoked', reason: pointer.reason ?? 'pointer_not_active' };
+    }
+    if (pointer.pass_file && !fs.existsSync(pointer.pass_file)) {
+      return { ok: false, status: 'revoked', reason: 'pass_file_missing' };
+    }
+    const binding = checkDesignBinding({
+      storedDesignSha256: pointer.design_sha256,
+      storedOriginSha256: pointer.origin_sha256,
+      liveDesignSha256,
+      liveOriginSha256,
+    });
+    if (binding.status !== 'active') {
+      atomicWriteJson(pointerPath, { ...pointer, status: 'revoked', reason: binding.reason, revoked_at: new Date().toISOString() });
+      return { ok: false, status: 'revoked', reason: binding.reason };
+    }
+    return { ok: true, status: 'active', pointer };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -235,6 +349,9 @@ export function parseBrief(text, { aliases = loadAliases() } = {}) {
       if (!canon[key]) errors.push(`stage: deploy requires header: ${key}`);
     }
     if (errors.length > 0) return { ok: false, errors };
+    if (!['dev', 'prod'].includes(canon.env)) {
+      return { ok: false, errors: ['stage: deploy requires env: dev|prod'] };
+    }
     if (!/^[0-9a-f]{40}$/.test(canon.commit)) {
       return { ok: false, errors: ['stage: deploy requires commit: <40-hex-sha>'] };
     }
@@ -276,7 +393,6 @@ export function parseVerdict(text, { aliases = loadAliases() } = {}) {
     const line = lines[i].trim();
     if (!line) continue;
     if (verdict === null) {
-      // Accept a verdict token on one of the first lines (canonical or alias).
       const m = line.match(/^(verdict|result)\s*:\s*(.+)$/i) ?? line.match(/^(.+?)\s*[:]\s*(.+)$/);
       const value = (m?.[2] ?? '').trim();
       const norm = value ? normalizeVerdictValue(value, aliases) : null;
@@ -418,7 +534,7 @@ export function freezeSnapshot(snapshotDir) {
 }
 
 // ---------------------------------------------------------------------------
-// Hash-bound pass pointers (design_sha256 + origin_sha256)
+// Hash-bound pass pointers & shared schema-2 receipts
 // ---------------------------------------------------------------------------
 
 /** `origin_sha256` for ax/discord: sha256 of the canonical ORIGIN-FULL doc. */
@@ -473,39 +589,361 @@ export function checkDesignBinding({ storedDesignSha256, storedOriginSha256, liv
   return { status: 'active', reason: 'hashes_match' };
 }
 
+/**
+ * Atomically publish the canonical schema-2 verified PASS receipt to
+ * `<ledgerDir>/receipts/<role>/rcpt-<sha24>.json` (mode 0660).
+ * Refuses to write a receipt for any verdict other than `PASS`.
+ */
+export function writeVerifiedReceipt({
+  ledgerDir = process.env.NAIA_WORK_LEDGER_DIR ?? DEFAULT_WORK_LEDGER_DIR,
+  role,
+  cardId,
+  attemptId,
+  workDir = '',
+  reviewedSha,
+  originSha256,
+  scopeMode = 'full',
+  verdict = VERDICT_PASS,
+  approval = null,
+} = {}) {
+  if (!/^[A-Za-z0-9_-]+$/.test(String(role ?? ''))) {
+    throw Object.assign(new Error('invalid role for receipt'), { code: 'RECEIPT_INVALID_ROLE' });
+  }
+  if (!cardId || !attemptId || !reviewedSha || !originSha256) {
+    throw Object.assign(new Error('missing required receipt fields'), { code: 'RECEIPT_MISSING_FIELDS' });
+  }
+  if (String(verdict).toUpperCase() !== VERDICT_PASS) {
+    throw Object.assign(new Error('refusing to write shared receipt for non-PASS verdict'), { code: 'RECEIPT_NOT_PASS' });
+  }
+  if (!['full', 'p0'].includes(scopeMode)) {
+    throw Object.assign(new Error(`invalid scope_mode: ${scopeMode}`), { code: 'RECEIPT_INVALID_SCOPE' });
+  }
+  const key = receiptKey(role, cardId, attemptId);
+  const receiptPath = canonicalReceiptPath(ledgerDir, role, cardId, attemptId);
+  const receipt = {
+    schema: 2,
+    role: String(role),
+    card_id: String(cardId),
+    attempt_id: String(attemptId),
+    ...(workDir ? { work_dir: String(workDir) } : {}),
+    reviewed_sha: String(reviewedSha),
+    origin_sha256: String(originSha256),
+    scope_mode: scopeMode,
+    verdict: VERDICT_PASS,
+    verdict_first_line: 'verdict: PASS',
+    verified_at: new Date().toISOString(),
+    ...(approval && typeof approval === 'object' ? approval : {}),
+  };
+  atomicWriteJson(receiptPath, receipt, { mode: 0o660 });
+  return { path: receiptPath, key, receipt };
+}
+
+/**
+ * Atomically register or update a pipeline `task_worker` card in
+ * `<ledgerDir>/<role>.json` (mode 0660) with `card_kind: "task_worker"`,
+ * `require_review: true`, and `current_attempt_id`.
+ */
+export function upsertWorkLedgerCard({
+  ledgerDir = process.env.NAIA_WORK_LEDGER_DIR ?? DEFAULT_WORK_LEDGER_DIR,
+  role,
+  cardId,
+  attemptId = 'w1',
+  title = '',
+  stage = 'impl',
+  workId = '',
+  workDir = '',
+  channel = 'pipeline',
+  msgId = '',
+  parentCardId = null,
+} = {}) {
+  if (!/^[A-Za-z0-9_-]+$/.test(String(role ?? ''))) {
+    throw Object.assign(new Error('invalid role'), { code: 'LEDGER_INVALID_ROLE' });
+  }
+  if (!cardId) {
+    throw Object.assign(new Error('missing cardId'), { code: 'LEDGER_MISSING_CARD_ID' });
+  }
+  fs.mkdirSync(ledgerDir, { recursive: true });
+  const ledgerPath = path.join(ledgerDir, `${role}.json`);
+  const lockPath = `${ledgerPath}.pipeline.lock`;
+  return withLock(lockPath, () => {
+    let ledger = { schema: 2, role, items: [] };
+    if (fs.existsSync(ledgerPath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
+        if (parsed && typeof parsed === 'object') {
+          ledger = { ...parsed, items: Array.isArray(parsed.items) ? parsed.items : [] };
+        }
+      } catch {
+        // Keep clean base if corrupted; caller should inspect.
+      }
+    }
+    const now = new Date().toISOString();
+    let card = ledger.items.find((i) => i && i.id === cardId);
+    if (!card) {
+      card = {
+        id: cardId,
+        title: title || workId || cardId,
+        status: 'open',
+        card_kind: 'task_worker',
+        require_review: true,
+        completion_scope: 'full',
+        current_attempt_id: String(attemptId),
+        stage,
+        work_id: workId || undefined,
+        work_dir: workDir || undefined,
+        ...(parentCardId ? { parent_id: parentCardId } : {}),
+        from: { channel: channel || 'pipeline', msg_id: msgId || cardId, quote: '' },
+        worker: workId ? { name: workId, result: workDir ? path.join(workDir, 'RESULT.md') : '', done_file: workDir ? path.join(workDir, '.done') : '' } : null,
+        created_at: now,
+        checked_at: now,
+        due: null,
+        note: '',
+      };
+      ledger.items.push(card);
+    } else {
+      card.card_kind = 'task_worker';
+      card.require_review = true;
+      card.current_attempt_id = String(attemptId);
+      if (stage) card.stage = stage;
+      if (workId) card.work_id = workId;
+      if (workDir) card.work_dir = workDir;
+      card.checked_at = now;
+    }
+    atomicWriteJson(ledgerPath, ledger, { mode: 0o660 });
+    return { ledgerPath, card };
+  });
+}
+
 // ---------------------------------------------------------------------------
-// Deploy validation: commit-only, runner-env binding, prod approval receipt
+// Deploy validation: dev+prod env binding, wrapper-proof runner check,
+// canonical source_work receipt binding, live AX prod approval verification
 // ---------------------------------------------------------------------------
 
 /**
- * Upstream deploy gate. The upstream engine dispatches `env: prod` only:
- * any other env is rejected BEFORE the runner is invoked (zero dev calls).
- * Checks, in order: runner registered -> env binding -> commit shape ->
- * source receipt commit match -> live prod approval receipt match.
+ * Inspect a runner command array, unwrapping wrappers (`sudo`, `env`, `nohup`,
+ * `timeout`, etc.) and rejecting any non-deploy command (`id`, `printf`,
+ * `true`, `false`, `cat`) appearing as `cmd[0]`, the unwrapped target, or any
+ * non-flag wrapper target.
  */
-export function validateDeployRequest({ brief, runners = {}, sourceReceipt = null, approval = null } = {}) {
+export function inspectRunnerCommand(cmd) {
+  if (!Array.isArray(cmd) || cmd.length === 0) {
+    return { ok: false, target: null, targets: [] };
+  }
+  const tokens = cmd.map((t) => String(t ?? '').trim());
+  if (tokens.some((t) => !t)) return { ok: false, target: null, targets: [] };
+
+  const firstBase = path.basename(tokens[0]);
+  if (NON_DEPLOY_COMMANDS.has(firstBase)) {
+    return { ok: false, target: tokens[0], targets: [tokens[0]] };
+  }
+
+  let idx = 0;
+  const seenTargets = [];
+  while (idx < tokens.length) {
+    const base = path.basename(tokens[idx]);
+    if (!COMMAND_WRAPPERS.has(base)) break;
+    idx += 1;
+    while (idx < tokens.length) {
+      const tok = tokens[idx];
+      if (tok === '--') {
+        idx += 1;
+        break;
+      }
+      // `env KEY=VAL ...` assignment tokens
+      if (base === 'env' && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
+        idx += 1;
+        continue;
+      }
+      // `timeout <duration>` positional duration
+      if (base === 'timeout' && /^\d+(?:\.\d+)?[smhd]?$/.test(tok)) {
+        idx += 1;
+        continue;
+      }
+      if (tok.startsWith('-')) {
+        idx += 1;
+        if (WRAPPER_FLAGS_WITH_ARG.has(tok) && idx < tokens.length) idx += 1;
+        continue;
+      }
+      break;
+    }
+  }
+
+  const resolvedTarget = tokens[idx] ?? null;
+  if (!resolvedTarget) return { ok: false, target: null, targets: [] };
+  seenTargets.push(resolvedTarget);
+
+  // Reject shell `-c` wrappers (e.g., `sh -c ...`, `bash -c ...`).
+  const targetBase = path.basename(resolvedTarget);
+  if (['sh', 'bash', 'dash', 'zsh'].includes(targetBase) && tokens.slice(idx + 1).some((t) => t === '-c' || t === '-lc')) {
+    return { ok: false, target: resolvedTarget, targets: seenTargets };
+  }
+
+  // Inspect resolved target and all non-flag arguments after wrappers.
+  for (let j = idx; j < tokens.length; j += 1) {
+    const tok = tokens[j];
+    if (tok.startsWith('-')) continue;
+    seenTargets.push(tok);
+    if (NON_DEPLOY_COMMANDS.has(path.basename(tok))) {
+      return { ok: false, target: resolvedTarget, targets: seenTargets };
+    }
+  }
+
+  return { ok: true, target: resolvedTarget, targets: seenTargets };
+}
+
+function parseAllowedRunners(allowedRunners) {
+  if (Array.isArray(allowedRunners)) {
+    return allowedRunners.map((s) => String(s).trim()).filter(Boolean);
+  }
+  const raw = typeof allowedRunners === 'string'
+    ? allowedRunners
+    : (process.env.NAIA_DEPLOY_ALLOWED_RUNNERS ?? '');
+  if (!raw.trim()) return null;
+  return raw.split(',').map((s) => s.trim()).filter(Boolean);
+}
+
+/**
+ * Live AX approval verification for `stage: deploy env: prod`.
+ * Queries `GET <apiBase>/messages/<formId>` using `x-ax-agent-token`.
+ * Fails closed when the message is missing, edited, deleted, unapproved,
+ * or does not match the deploy brief's commit/plan/step.
+ */
+export async function verifyLiveDeployApproval({
+  apiBase,
+  token,
+  approval,
+  brief,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  if (!apiBase || !token || typeof fetchImpl !== 'function') {
+    return { ok: false, code: 'PERMANENT_FAIL (APPROVAL_UNVERIFIED)' };
+  }
+  const formId = approval?.form_message_id ?? approval?.message_id ?? approval?.approval_form_id ?? null;
+  if (!formId) {
+    return { ok: false, code: 'PERMANENT_FAIL (APPROVAL_UNVERIFIED)' };
+  }
+  const getMsg = async (msgId) => {
+    const url = new URL(`messages/${encodeURIComponent(msgId)}`, apiBase.endsWith('/') ? apiBase : `${apiBase}/`);
+    const res = await fetchImpl(url, { headers: { 'x-ax-agent-token': token } });
+    if (!res.ok) return null;
+    return res.json();
+  };
+  let form;
+  try {
+    form = await getMsg(formId);
+  } catch {
+    return { ok: false, code: 'PERMANENT_FAIL (APPROVAL_UNVERIFIED)' };
+  }
+  if (!form || form.deleted_at != null || form.edited_at != null || Number(form.edit_version ?? 0) !== 0) {
+    return { ok: false, code: 'PERMANENT_FAIL (APPROVAL_STALE_OR_INVALIDATED)' };
+  }
+  const ap = form.approval;
+  if (!ap || ap.status !== 'approved') {
+    return { ok: false, code: 'PERMANENT_FAIL (APPROVAL_STALE_OR_INVALIDATED)' };
+  }
+  if (ap.approved_body_sha256 && sha256Hex(String(form.body ?? '')) !== String(ap.approved_body_sha256)) {
+    return { ok: false, code: 'PERMANENT_FAIL (APPROVAL_STALE_OR_INVALIDATED)' };
+  }
+  if (ap.plan_code && brief?.plan_id && String(ap.plan_code) !== String(brief.plan_id)) {
+    return { ok: false, code: 'PERMANENT_FAIL (APPROVAL_COMMIT_MISMATCH)' };
+  }
+  if (ap.step_code && brief?.step_id && String(ap.step_code) !== String(brief.step_id)) {
+    return { ok: false, code: 'PERMANENT_FAIL (APPROVAL_COMMIT_MISMATCH)' };
+  }
+  if (brief?.commit && !String(form.body ?? '').includes(brief.commit)) {
+    return { ok: false, code: 'PERMANENT_FAIL (APPROVAL_COMMIT_MISMATCH)' };
+  }
+  const method = ap.decision_method;
+  if (method && method !== 'button') {
+    if (!ap.decision_message_id) {
+      return { ok: false, code: 'PERMANENT_FAIL (APPROVAL_STALE_OR_INVALIDATED)' };
+    }
+    let decMsg;
+    try {
+      decMsg = await getMsg(ap.decision_message_id);
+    } catch {
+      return { ok: false, code: 'PERMANENT_FAIL (APPROVAL_UNVERIFIED)' };
+    }
+    if (!decMsg || decMsg.deleted_at != null || decMsg.edited_at != null || Number(decMsg.edit_version ?? 0) !== 0) {
+      return { ok: false, code: 'PERMANENT_FAIL (APPROVAL_STALE_OR_INVALIDATED)' };
+    }
+  }
+  return { ok: true, code: 'APPROVAL_VERIFIED', form };
+}
+
+/**
+ * Upstream deploy gate (spec P1-1.4).
+ * Supports both `env: dev` (when runner `allowed_env === "dev"`) and `env: prod`
+ * (when runner `allowed_env === "prod"`).
+ * Checks, in order:
+ *  1) runner registered -> 2) env binding (`dev` or `prod`, must match `spec.allowed_env`) ->
+ *  3) 40-hex commit shape -> 4) runner command safety & `NAIA_DEPLOY_ALLOWED_RUNNERS` ->
+ *  5) source receipt commit & PASS verdict (& canonical `source_work` binding in prod) ->
+ *  6) in `prod`: approval present, 3-way match, and live approval verification when enabled.
+ */
+export function validateDeployRequest({
+  brief,
+  runners = {},
+  sourceReceipt = null,
+  approval = null,
+  allowedRunners = undefined,
+  liveApprovalVerified = undefined,
+} = {}) {
   const spec = runners?.[brief?.runner];
   if (!spec) return { ok: false, code: 'PERMANENT_FAIL (RUNNER_NOT_REGISTERED)' };
-  if (brief.env !== 'prod' || spec.allowed_env !== 'prod' || brief.env !== spec.allowed_env) {
+  if (!['dev', 'prod'].includes(brief?.env) || !['dev', 'prod'].includes(spec.allowed_env) || brief.env !== spec.allowed_env) {
     return { ok: false, code: 'PERMANENT_FAIL (RUNNER_ENV_MISMATCH)' };
   }
   if (!/^[0-9a-f]{40}$/.test(brief.commit ?? '')) {
     return { ok: false, code: 'PERMANENT_FAIL (INVALID_COMMIT)' };
   }
+  const cmdCheck = inspectRunnerCommand(spec.cmd);
+  if (!cmdCheck.ok) {
+    return { ok: false, code: 'PERMANENT_FAIL (INVALID_DEPLOY_RUNNER)' };
+  }
+  const allowlist = parseAllowedRunners(allowedRunners);
+  if (allowlist !== null) {
+    const resolvedTarget = path.resolve(cmdCheck.target);
+    const allowed = allowlist.includes(brief.runner)
+      || allowlist.includes(cmdCheck.target)
+      || allowlist.some((entry) => path.resolve(entry) === resolvedTarget);
+    if (!allowed) {
+      return { ok: false, code: 'PERMANENT_FAIL (RUNNER_NOT_ALLOWED)' };
+    }
+  }
   if (!sourceReceipt || sourceReceipt.reviewed_sha !== brief.commit) {
     return { ok: false, code: 'PERMANENT_FAIL (SOURCE_COMMIT_MISMATCH)' };
   }
-  if (sourceReceipt.verdict_first_line !== 'verdict: PASS') {
+  const receiptVerdictPass = (
+    (sourceReceipt.verdict !== undefined && String(sourceReceipt.verdict).toUpperCase() === VERDICT_PASS)
+    || (sourceReceipt.verdict === undefined && sourceReceipt.verdict_first_line === 'verdict: PASS')
+  );
+  if (!receiptVerdictPass) {
     return { ok: false, code: 'PERMANENT_FAIL (SOURCE_NOT_PASS)' };
   }
-  const cmd = spec.cmd;
-  if (!Array.isArray(cmd) || cmd.length === 0 || !cmd[0] || ['id', 'printf', 'true', 'false', 'cat'].includes(path.basename(String(cmd[0])))) {
-    return { ok: false, code: 'PERMANENT_FAIL (INVALID_DEPLOY_RUNNER)' };
+  if (brief.env === 'dev') {
+    if (brief.source_work && sourceReceipt.card_id != null && sourceReceipt.card_id !== brief.source_work) {
+      return { ok: false, code: 'PERMANENT_FAIL (SOURCE_WORK_MISMATCH)' };
+    }
+    return { ok: true, code: 'READY' };
+  }
+  // env === 'prod': strict canonical source_work receipt binding + prod approval.
+  if (sourceReceipt.schema !== 2 || !brief.source_work || sourceReceipt.card_id !== brief.source_work) {
+    return { ok: false, code: 'PERMANENT_FAIL (SOURCE_WORK_MISMATCH)' };
   }
   if (!approval) return { ok: false, code: 'WAITING (approval_required)' };
-  if (approval.env !== 'prod' || approval.runner !== brief.runner || approval.commit !== brief.commit ||
-      approval.plan_id !== brief.plan_id || approval.step_id !== brief.step_id || approval.approval_code !== brief.approval_code) {
+  if (
+    approval.env !== 'prod'
+    || approval.runner !== brief.runner
+    || approval.commit !== brief.commit
+    || approval.plan_id !== brief.plan_id
+    || approval.step_id !== brief.step_id
+    || approval.approval_code !== brief.approval_code
+  ) {
     return { ok: false, code: 'PERMANENT_FAIL (APPROVAL_COMMIT_MISMATCH)' };
+  }
+  if (liveApprovalVerified === false) {
+    return { ok: false, code: 'PERMANENT_FAIL (APPROVAL_STALE_OR_INVALIDATED)' };
   }
   return { ok: true, code: 'READY' };
 }
@@ -514,19 +952,21 @@ export function validateDeployRequest({ brief, runners = {}, sourceReceipt = nul
 // Secret redaction (two layers)
 // ---------------------------------------------------------------------------
 
-const SECRET_KEY_RE = /x-naia-proxy-secret|api[_-]?key|client[_-]?secret|secret|token|passwd|password|bearer|authorization|cookie|set-cookie/i;
-const BEARER_VALUE_RE = /(?<=(?:bearer|token)\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
-const INLINE_SECRET_RE = /((?:x-naia-proxy-secret|api_key)\s*[:=]\s*)[^\s,;]+/gi;
+const SECRET_KEY_RE = /x-naia-proxy-secret|x-ax-agent-token|api[_-]?key|client[_-]?secret|secret|token|passwd|password|bearer|authorization|cookie|set-cookie/i;
+const COOKIE_HEADER_RE = /((?:set-cookie|cookie)\s*:\s*)[^\r\n]+/gi;
+const INLINE_SECRET_RE = /((?:x-naia-proxy-secret|x-ax-agent-token|api[_-]?key|client[_-]?secret|authorization|password|passwd|secret|token)\s*[:=]\s*)(?:(?:bearer|basic|token)\s+)?[^\s,;'"`]+/gi;
+const BEARER_VALUE_RE = /(?<=(?:bearer|token)\s+)(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{8,}/gi;
 
-/** Redact one string: precise known-secret replacement + bearer-value scrub. */
+/** Redact one string: precise known-secret replacement + inline/header/bearer scrub. */
 export function sanitizeString(value, extraSecrets = []) {
   let out = String(value);
   for (const s of extraSecrets) {
     if (typeof s !== 'string' || s.length < 4) continue;
     out = out.split(s).join('[REDACTED]');
   }
-  out = out.replace(BEARER_VALUE_RE, '[REDACTED]');
+  out = out.replace(COOKIE_HEADER_RE, '$1[REDACTED]');
   out = out.replace(INLINE_SECRET_RE, '$1[REDACTED]');
+  out = out.replace(BEARER_VALUE_RE, '[REDACTED]');
   return out;
 }
 
@@ -550,3 +990,232 @@ export function sanitizeData(node, extraSecrets = []) {
   return node;
 }
 
+// ---------------------------------------------------------------------------
+// CLI entrypoint
+// ---------------------------------------------------------------------------
+
+function parseCliFlags(argv) {
+  const opts = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a.startsWith('--')) {
+      const key = a.slice(2);
+      const next = argv[i + 1];
+      if (next != null && !next.startsWith('--')) {
+        opts[key] = next;
+        i += 1;
+      } else {
+        opts[key] = 'true';
+      }
+    }
+  }
+  return opts;
+}
+
+function readTextOrStdin(filePath) {
+  if (filePath && filePath !== '-') return fs.readFileSync(filePath, 'utf8');
+  return fs.readFileSync(0, 'utf8');
+}
+
+async function runCli(argv) {
+  const [sub, ...rest] = argv;
+  const opts = parseCliFlags(rest);
+  const aliases = loadAliases(opts.aliases ?? process.env.NAIA_PIPELINE_ALIASES_FILE);
+
+  switch (sub) {
+    case 'parse-brief': {
+      const text = readTextOrStdin(opts.file);
+      const res = parseBrief(text, { aliases });
+      console.log(JSON.stringify(res));
+      process.exit(res.ok ? 0 : 1);
+      break;
+    }
+    case 'verdict': {
+      const text = readTextOrStdin(opts.file);
+      const res = parseVerdict(text, { aliases });
+      console.log(JSON.stringify(res));
+      process.exit(res.verdict ? 0 : 1);
+      break;
+    }
+    case 'adjudicate-design': {
+      const text = readTextOrStdin(opts.file);
+      const parsed = parseVerdict(text, { aliases });
+      const res = adjudicateDesignVerdict(parsed);
+      console.log(JSON.stringify({ ...res, parsed }));
+      process.exit(res.verdict === VERDICT_PASS ? 0 : 1);
+      break;
+    }
+    case 'check-r2-scope': {
+      const payload = JSON.parse(readTextOrStdin(opts.file));
+      const res = checkR2Scope(payload);
+      console.log(JSON.stringify(res));
+      process.exit(res.verdict === VERDICT_PASS ? 0 : 1);
+      break;
+    }
+    case 'evaluate-design-loop': {
+      const generation = Number(opts.gen ?? opts.generation ?? 1);
+      const maxRounds = opts['max-rounds'] != null ? Number(opts['max-rounds']) : maxDesignRounds();
+      const recentResidualCounts = opts.residuals
+        ? String(opts.residuals).split(',').map((s) => Number(s.trim())).filter((n) => Number.isInteger(n))
+        : [];
+      const implNotes = opts['impl-notes'] ? JSON.parse(opts['impl-notes']) : [];
+      const res = evaluateDesignLoop({ generation, recentResidualCounts, implNotes, maxRounds });
+      console.log(JSON.stringify(res));
+      process.exit(0);
+      break;
+    }
+    case 'write-receipt': {
+      const res = writeVerifiedReceipt({
+        ledgerDir: opts['ledger-dir'] ?? process.env.NAIA_WORK_LEDGER_DIR ?? DEFAULT_WORK_LEDGER_DIR,
+        role: opts.role,
+        cardId: opts['card-id'],
+        attemptId: opts['attempt-id'],
+        workDir: opts['work-dir'] ?? '',
+        reviewedSha: opts['reviewed-sha'],
+        originSha256: opts['origin-sha256'],
+        scopeMode: opts['scope-mode'] ?? 'full',
+        verdict: opts.verdict ?? VERDICT_PASS,
+      });
+      console.log(JSON.stringify({ ok: true, ...res }));
+      process.exit(0);
+      break;
+    }
+    case 'upsert-ledger-card': {
+      const res = upsertWorkLedgerCard({
+        ledgerDir: opts['ledger-dir'] ?? process.env.NAIA_WORK_LEDGER_DIR ?? DEFAULT_WORK_LEDGER_DIR,
+        role: opts.role,
+        cardId: opts['card-id'],
+        attemptId: opts['attempt-id'] ?? 'w1',
+        title: opts.title ?? '',
+        stage: opts.stage ?? 'impl',
+        workId: opts['work-id'] ?? '',
+        workDir: opts['work-dir'] ?? '',
+        channel: opts.channel ?? 'pipeline',
+        msgId: opts['msg-id'] ?? '',
+        parentCardId: opts['parent-card-id'] || null,
+      });
+      console.log(JSON.stringify({ ok: true, ...res }));
+      process.exit(0);
+      break;
+    }
+    case 'validate-deploy': {
+      const text = readTextOrStdin(opts.brief);
+      const parsed = parseBrief(text, { aliases });
+      if (!parsed.ok) {
+        console.log(JSON.stringify({ status: 'REJECT', code: 'BRIEF_INVALID', detail: parsed.errors.join('; ') }));
+        process.exit(1);
+      }
+      const brief = parsed.brief;
+      const runners = JSON.parse(fs.readFileSync(opts.runners, 'utf8'));
+      const ledgerDir = opts['ledger-dir'] ?? process.env.NAIA_WORK_LEDGER_DIR ?? '';
+      const role = opts.role ?? brief.headers?.role ?? '';
+      const attempt = opts.attempt ?? brief.headers?.source_attempt ?? brief.headers?.attempt_id ?? 'w1';
+
+      let receiptPath = opts.receipt ?? '';
+      let sourceReceipt = null;
+      if (ledgerDir && role && brief.source_work) {
+        const canonicalPath = canonicalReceiptPath(ledgerDir, role, brief.source_work, attempt);
+        if (brief.env === 'prod') {
+          if (receiptPath && path.resolve(receiptPath) !== path.resolve(canonicalPath)) {
+            console.log(JSON.stringify({ status: 'REJECT', code: 'PERMANENT_FAIL (NON_CANONICAL_RECEIPT_PATH)' }));
+            process.exit(1);
+          }
+          receiptPath = canonicalPath;
+        } else if (!receiptPath && fs.existsSync(canonicalPath)) {
+          receiptPath = canonicalPath;
+        }
+      }
+      if (receiptPath && fs.existsSync(receiptPath)) {
+        sourceReceipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+      }
+      const approval = opts.approval && opts.approval !== 'null' && fs.existsSync(opts.approval)
+        ? JSON.parse(fs.readFileSync(opts.approval, 'utf8'))
+        : null;
+
+      let liveApprovalVerified;
+      const apiBase = opts['approval-api-url'] ?? process.env.NAIA_MESSENGER_URL ?? '';
+      const apiToken = opts['approval-token'] ?? process.env.NAIA_MESSENGER_TOKEN ?? '';
+      if (brief.env === 'prod' && apiBase) {
+        const live = await verifyLiveDeployApproval({ apiBase, token: apiToken, approval, brief });
+        if (!live.ok) {
+          console.log(JSON.stringify({ status: 'REJECT', code: live.code }));
+          process.exit(1);
+        }
+        liveApprovalVerified = true;
+      }
+
+      const verdict = validateDeployRequest({
+        brief,
+        runners,
+        sourceReceipt,
+        approval,
+        allowedRunners: opts['allowed-runners'],
+        liveApprovalVerified,
+      });
+      if (!verdict.ok) {
+        console.log(JSON.stringify({ status: 'REJECT', code: verdict.code }));
+        process.exit(1);
+      }
+      const spec = runners[brief.runner];
+      console.log(JSON.stringify({
+        status: 'READY',
+        code: verdict.code,
+        env: brief.env,
+        commit: brief.commit,
+        cmd: spec.cmd,
+        runner: brief.runner,
+        receiptPath,
+      }));
+      process.exit(0);
+      break;
+    }
+    case 'sanitize': {
+      const raw = readTextOrStdin(opts.in ?? opts.file);
+      const out = opts.json === 'true'
+        ? `${JSON.stringify(sanitizeData(JSON.parse(raw)), null, 2)}\n`
+        : sanitizeString(raw);
+      if (opts.out) {
+        fs.mkdirSync(path.dirname(opts.out), { recursive: true });
+        const tmpPath = path.join(path.dirname(opts.out), atomicTempName(opts.out));
+        fs.writeFileSync(tmpPath, out);
+        fs.renameSync(tmpPath, opts.out);
+      } else {
+        process.stdout.write(out);
+      }
+      process.exit(0);
+      break;
+    }
+    case 'check-deps': {
+      const res = checkDependencies({
+        designWorkDir: opts['design-dir'],
+        liveDesignSha256: opts['live-design-sha'],
+        liveOriginSha256: opts['live-origin-sha'],
+      });
+      console.log(JSON.stringify(res));
+      process.exit(res.ok ? 0 : 1);
+      break;
+    }
+    case 'snapshot-freeze': {
+      if (!opts.dir) {
+        console.error('usage: pipeline-core.mjs snapshot-freeze --dir <snapshot-dir>');
+        process.exit(2);
+      }
+      const res = freezeSnapshot(opts.dir);
+      console.log(JSON.stringify(res));
+      process.exit(0);
+      break;
+    }
+    default: {
+      console.error('usage: pipeline-core.mjs {parse-brief|verdict|adjudicate-design|check-r2-scope|evaluate-design-loop|write-receipt|upsert-ledger-card|validate-deploy|sanitize|check-deps|snapshot-freeze} [...]');
+      process.exit(2);
+    }
+  }
+}
+
+const isDirectExecution = process.argv[1] != null && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isDirectExecution) {
+  runCli(process.argv.slice(2)).catch((err) => {
+    console.error(JSON.stringify({ ok: false, code: err?.code ?? 'CLI_ERROR', message: err?.message ?? String(err) }));
+    process.exit(1);
+  });
+}

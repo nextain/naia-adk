@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # new-task-v2-sweep.sh - v2 inbox sweeper: 5-state classification, bounded
-# retry, and crash-safe 3-step failure finalization.
+# retry, atomic envelope transition, and crash-safe 3-step failure finalization.
 #
 # Five mutually exclusive states per unit (systemctl queried first; on query
 # failure the state is left unchanged):
 #   FAILED (429-first, abnormal exit, reboot-vanished) / SUCCEEDED /
 #   RUNNING / STARTING (entry wait - never a failure) / NOT_SUBMITTED
-# `r429.sh is $W` always runs BEFORE any `.done` (`^exit 0`) read.
+# (Plus WAITING when chain-next recorded an explicit `.q-waiting.json` marker.)
+# `r429.sh is $W` always runs BEFORE any `.done` (`^exit 0\b`) read, and `.done`
+# requires matching `.w-entered.json`.
 #
 # Failure finalization is 3 ordered idempotent steps per sweep pass:
 #   (a) guarantee `$W/.pipeline-terminal.json` failed marker (with
@@ -18,7 +20,7 @@
 # Subcommands (tests drive these directly):
 #   classify --workdir D --attempt A --kind w|q --unit U
 #   finalize --workdir D --role R --work-id W [--reason R]
-#   sweep [--once]   (full loop; needs WORK_ROOT or --work-root)
+#   sweep [--work-root D] [--once]
 set -euo pipefail
 SCRIPT_FILE="$(realpath -e "${BASH_SOURCE[0]}")"
 SCRIPT_DIR="$(dirname "$SCRIPT_FILE")"
@@ -47,13 +49,46 @@ reset_failed_unit() {
   fi
 }
 
+json_prop() {
+  local f="$1" key="$2"
+  [[ -f "$f" ]] || return 0
+  F_PATH="$f" F_KEY="$key" node -e '
+    const fs = require("fs");
+    try {
+      const o = JSON.parse(fs.readFileSync(process.env.F_PATH, "utf8"));
+      const v = o?.[process.env.F_KEY];
+      if (v !== undefined && v !== null) process.stdout.write(String(v));
+    } catch {}
+  '
+}
+
 entered_attempt() {
-  local f="$1"
-  [[ -f "$f" ]] || return 1
-  grep -m1 -o -E '"attempt_id"[[:space:]]*:[[:space:]]*"[^"]*"' "$f" | sed -E 's/.*"attempt_id"[[:space:]]*:[[:space:]]*"//;s/"$//' || true
+  json_prop "$1" attempt_id
 }
 
 done_first_line() { [[ -f "$1/.done" ]] && head -n1 "$1/.done" || true; }
+
+resolve_wake_dir() {
+  local workdir="$1" role="$2"
+  if [[ -n "${NAIA_WAKE_DIR_TEMPLATE:-}" ]]; then
+    local tpl="$NAIA_WAKE_DIR_TEMPLATE"
+    tpl="${tpl//\{role\}/$role}"
+    tpl="${tpl//%ROLE%/$role}"
+    printf '%s' "$tpl"
+    return 0
+  fi
+  if [[ -n "${NAIA_WAKE_ROOT:-}" ]]; then
+    printf '%s' "$NAIA_WAKE_ROOT/$role"
+    return 0
+  fi
+  if [[ -n "${NAIA_WAKE_DIR:-}" ]]; then
+    local d="$NAIA_WAKE_DIR"
+    d="${d//\{role\}/$role}"
+    printf '%s' "$d"
+    return 0
+  fi
+  printf '%s' "$workdir/wake/$role"
+}
 
 cmd_classify() {
   local workdir="" attempt="" kind="" unit=""
@@ -74,16 +109,16 @@ cmd_classify() {
   if [[ "$q" == "QUERY_FAILED" ]]; then echo "state=UNKNOWN reason=query_failed"; exit 0; fi
   local load active desc
   load="$(echo "$q" | cut -d: -f1)"; active="$(echo "$q" | cut -d: -f2)"; desc="$(echo "$q" | cut -d: -f3-)"
-  local entered done_ok done_line
+  local entered done_line
   if [[ "$kind" == "w" ]]; then entered="$workdir/.w-entered.json"; else entered="$workdir/.q-entered.json"; fi
   local ent_attempt
   ent_attempt="$(entered_attempt "$entered" || true)"
 
   if [[ "$kind" == "w" ]]; then
     done_line="$(done_first_line "$workdir")"
-    if [[ -f "$workdir/.done" && ( "$ent_attempt" == "$attempt" || -z "$ent_attempt" ) ]]; then
+    if [[ -f "$workdir/.done" && -f "$entered" && "$ent_attempt" == "$attempt" ]]; then
       if "$SCRIPT_DIR/r429.sh" is "$workdir" >/dev/null 2>&1; then echo "state=FAILED reason=rate_limit_429"; exit 0; fi
-      if ! echo "$done_line" | grep -q '^exit 0'; then echo "state=FAILED reason=abnormal_exit"; exit 0; fi
+      if ! echo "$done_line" | grep -qE '^exit 0([[:space:]]|$)'; then echo "state=FAILED reason=abnormal_exit"; exit 0; fi
       echo "state=SUCCEEDED"; exit 0
     fi
     if [[ "$load" == "not-found" && -f "$entered" && "$ent_attempt" == "$attempt" && ! -f "$workdir/.done" ]]; then
@@ -91,8 +126,22 @@ cmd_classify() {
     fi
   else
     local chain="$workdir/.review-chain.done"
-    if [[ -f "$chain" ]] && grep -q "\"attempt_id\"[[:space:]]*:[[:space:]]*\"$attempt\"" "$chain"; then
+    local chain_attempt=""
+    if [[ -f "$chain" ]]; then chain_attempt="$(json_prop "$chain" attempt_id)"; fi
+    if [[ -n "$chain_attempt" && "$chain_attempt" == "$attempt" ]]; then
       echo "state=SUCCEEDED"; exit 0
+    fi
+    # Explicit wait marker written by chain-next.sh on 429 or unfinished w:
+    # never misclassify as FAILED(unit_inactive) or unit_vanished_after_entry.
+    local wait_file="$workdir/.q-waiting.json"
+    if [[ -f "$wait_file" ]]; then
+      local wait_att wait_reason
+      wait_att="$(json_prop "$wait_file" attempt_id)"
+      wait_reason="$(json_prop "$wait_file" reason)"
+      if [[ "$wait_att" == "$attempt" ]]; then
+        echo "state=WAITING reason=${wait_reason:-waiting}"
+        exit 0
+      fi
     fi
     if [[ "$load" == "not-found" && -f "$entered" && "$ent_attempt" == "$attempt" && ! -f "$chain" ]]; then
       echo "state=FAILED reason=unit_vanished_after_entry"; exit 0
@@ -103,11 +152,15 @@ cmd_classify() {
     case "$active" in
       failed|inactive)
         if [[ "$kind" == "q" ]]; then
-          if ! grep -q "\"attempt_id\"[[:space:]]*:[[:space:]]*\"$attempt\"" "$workdir/.review-chain.done" 2>/dev/null; then
+          local c_att=""
+          if [[ -f "$workdir/.review-chain.done" ]]; then c_att="$(json_prop "$workdir/.review-chain.done" attempt_id)"; fi
+          if [[ "$c_att" != "$attempt" ]]; then
             echo "state=FAILED reason=unit_inactive"; exit 0
           fi
         else
-          if [[ ! -f "$workdir/.done" ]]; then echo "state=FAILED reason=unit_inactive"; exit 0; fi
+          if [[ ! -f "$workdir/.done" || ! -f "$entered" || "$ent_attempt" != "$attempt" ]]; then
+            echo "state=FAILED reason=unit_inactive"; exit 0
+          fi
         fi
         ;;
     esac
@@ -116,8 +169,13 @@ cmd_classify() {
   fi
 
   if [[ "$load" == "not-found" && ! -f "$entered" ]]; then
-    if [[ "$kind" == "w" && -f "$workdir/.done" ]]; then :; else echo "state=NOT_SUBMITTED"; exit 0; fi
-    if [[ "$kind" == "q" && -f "$workdir/.review-chain.done" ]]; then :; else echo "state=NOT_SUBMITTED"; exit 0; fi
+    if [[ "$kind" == "w" ]]; then
+      if [[ ! -f "$workdir/.done" ]]; then echo "state=NOT_SUBMITTED"; exit 0; fi
+      echo "state=UNKNOWN reason=stale_done_without_entry"; exit 0
+    else
+      if [[ ! -f "$workdir/.review-chain.done" ]]; then echo "state=NOT_SUBMITTED"; exit 0; fi
+      echo "state=UNKNOWN reason=stale_chain_done_without_entry"; exit 0
+    fi
   fi
   echo "state=UNKNOWN reason=unmatched"
 }
@@ -136,8 +194,9 @@ cmd_finalize() {
   if [[ -z "$workdir" || -z "$role" || -z "$work_id" ]]; then
     echo "usage: finalize --workdir D --role R --work-id W [--reason R]" >&2; exit 2
   fi
-  local wake_dir="${NAIA_WAKE_DIR:-$workdir/wake}"
-  local ledger_dir="${NAIA_WORK_LEDGER_DIR:-$workdir/work-ledger}"
+  local wake_dir
+  wake_dir="$(resolve_wake_dir "$workdir" "$role")"
+  local ledger_dir="${NAIA_WORK_LEDGER_DIR:-/var/lib/nextain-ax-portal/work-ledger}"
   local key_hex
   key_hex="$(printf '%s' "$work_id" | sha256sum | cut -c1-16)"
   local fail_key="pf-$key_hex"
@@ -146,30 +205,36 @@ cmd_finalize() {
   local fail_file="${ts}-${fail_key}-route-${role}.md"
   local terminal="$workdir/.pipeline-terminal.json"
   if [[ -f "$terminal" ]]; then
-    fail_key="$(grep -m1 -o -E '"fail_wake_key"[[:space:]]*:[[:space:]]*"[^"]*"' "$terminal" 2>/dev/null | sed -E 's/.*: *"([^"]*)"/\1/' || true)"
-    fail_file="$(grep -m1 -o -E '"fail_wake_file"[[:space:]]*:[[:space:]]*"[^"]*"' "$terminal" 2>/dev/null | sed -E 's/.*: *"([^"]*)"/\1/' || true)"
-    ts="$(grep -m1 -o -E '"failed_ts_17digit"[[:space:]]*:[[:space:]]*"[^"]*"' "$terminal" 2>/dev/null | sed -E 's/.*: *"([^"]*)"/\1/' || true)"
-    [[ -n "$fail_key" ]] || fail_key="pf-$key_hex"
-    [[ -n "$ts" ]] || ts="$(date -u +%Y%m%d%H%M%S)$(date -u +%N | cut -c1-3)"
-    [[ -n "$fail_file" ]] || fail_file="${ts}-${fail_key}-route-${role}.md"
+    local existing_key existing_file existing_ts
+    existing_key="$(json_prop "$terminal" fail_wake_key)"
+    existing_file="$(json_prop "$terminal" fail_wake_file)"
+    existing_ts="$(json_prop "$terminal" failed_ts_17digit)"
+    [[ -n "$existing_key" ]] && fail_key="$existing_key"
+    [[ -n "$existing_ts" ]] && ts="$existing_ts"
+    [[ -n "$existing_file" ]] && fail_file="$existing_file"
   fi
 
   crash_after() { [[ "${NAIA_CRASH_AFTER_STEP:-0}" == "$1" ]] && exit 1 || true; }
 
-  # (a) terminal marker
-  if [[ ! -f "$terminal" ]] || ! grep -q '"finalization_done"[[:space:]]*:[[:space:]]*true' "$terminal" 2>/dev/null; then
+  # (a) terminal marker (atomic via Node JSON)
+  local fin_done
+  fin_done="$(json_prop "$terminal" finalization_done)"
+  if [[ ! -f "$terminal" || "$fin_done" != "true" ]]; then
     local terminal_tmp="$workdir/.pipeline-terminal.json.tmp.$$"
-    cat > "$terminal_tmp" <<EOF
-{
-  "schema": 2,
-  "status": "failed",
-  "reason": "$reason",
-  "failed_ts_17digit": "$ts",
-  "fail_wake_key": "$fail_key",
-  "fail_wake_file": "$fail_file",
-  "finalization_done": false
-}
-EOF
+    T_REASON="$reason" T_TS="$ts" T_KEY="$fail_key" T_FILE="$fail_file" T_WID="$work_id" node -e '
+      const fs = require("fs");
+      const obj = {
+        schema: 2,
+        status: "failed",
+        work_id: process.env.T_WID,
+        reason: process.env.T_REASON,
+        failed_ts_17digit: process.env.T_TS,
+        fail_wake_key: process.env.T_KEY,
+        fail_wake_file: process.env.T_FILE,
+        finalization_done: false,
+      };
+      fs.writeFileSync(process.argv[1], JSON.stringify(obj, null, 2) + "\n");
+    ' "$terminal_tmp"
     mv -f "$terminal_tmp" "$terminal"
   fi
   crash_after 1
@@ -182,7 +247,7 @@ EOF
     if [[ -f "$root/inbox-v2/$d/$work_id.json" ]]; then src="$root/inbox-v2/$d/$work_id.json"; break; fi
   done
   mkdir -p "$root/inbox-v2/failed"
-  if [[ -n "$src" ]]; then mv "$src" "$root/inbox-v2/failed/$work_id.json"; fi
+  if [[ -n "$src" ]]; then mv -f "$src" "$root/inbox-v2/failed/$work_id.json"; fi
   crash_after 2
 
   # (c) publish wake once
@@ -216,12 +281,7 @@ EOF
 }
 
 json_field() {
-  local v
-  v="$(grep -m1 -o -E "\"$2\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" "$1" 2>/dev/null | sed -E 's/.*: *"([^"]*)"/\1/' || true)"
-  if [[ -z "$v" ]]; then
-    v="$(grep -m1 -o -E "\"$2\"[[:space:]]*:[[:space:]]*[0-9]+" "$1" 2>/dev/null | grep -o -E '[0-9]+$' || true)"
-  fi
-  printf '%s' "$v"
+  json_prop "$1" "$2"
 }
 
 sweep_submit() {
@@ -232,7 +292,9 @@ sweep_submit() {
   fi
   if [[ "$kind" == "w" ]]; then
     [[ -f "$workdir/run.sh" ]] || { echo "result: blocked reason=NO_RUN_SH work=$workdir" >&2; return 1; }
-    systemd-run --user --unit="$unit" --description="naia-pipeline attempt_id=$attempt role=$role kind=w" /bin/bash "$workdir/run.sh"
+    systemd-run --user --unit="$unit" --description="naia-pipeline attempt_id=$attempt role=$role kind=w" \
+      --setenv="NAIA_W_ATTEMPT=$attempt" --setenv="NAIA_W_UNIT=$unit" \
+      /bin/bash "$workdir/run.sh"
   else
     NAIA_Q_ATTEMPT="$attempt" NAIA_Q_UNIT="$unit" systemd-run --user --unit="$unit" \
       --description="naia-pipeline attempt_id=$attempt role=$role kind=q" \
@@ -242,21 +304,78 @@ sweep_submit() {
 }
 
 sweep_bump_retry() {
-  local env_file="$1" side="$2" workdir="$3"
-  TERMINAL_BUMP="$env_file" SIDE_BUMP="$side" /usr/bin/env node -e '
+  local env_file="$1" side="$2" workdir="$3" reason="${4:-failed}"
+  local next_attempt
+  next_attempt="$(TERMINAL_BUMP="$env_file" SIDE_BUMP="$side" WORK_DIR="$workdir" FAIL_REASON="$reason" /usr/bin/env node -e '
     const fs = require("fs");
+    const path = require("path");
     const p = process.env.TERMINAL_BUMP;
     const side = process.env.SIDE_BUMP;
+    const workdir = process.env.WORK_DIR;
     const env = JSON.parse(fs.readFileSync(p, "utf8"));
+    const prevAttempt = env[side + "_attempt"] || (side + "1");
     const n = Number(env[side + "_failures"] ?? 0) + 1;
+    const nextAttempt = side + String(n + 1);
     env[side + "_failures"] = n;
-    env[side + "_attempt"] = side + String(n + 1);
-    fs.writeFileSync(p, JSON.stringify(env, null, 2) + "\n");
-  '
+    env[side + "_attempt"] = nextAttempt;
+    const tmp = path.join(path.dirname(p), "." + path.basename(p) + ".tmp-" + process.pid);
+    fs.writeFileSync(tmp, JSON.stringify(env, null, 2) + "\n");
+    fs.renameSync(tmp, p);
+    const logLine = JSON.stringify({
+      at: new Date().toISOString(),
+      side,
+      prev_attempt: prevAttempt,
+      next_attempt: nextAttempt,
+      failures: n,
+      reason: process.env.FAIL_REASON,
+    }) + "\n";
+    fs.appendFileSync(path.join(workdir, ".dispatch-failures.jsonl"), logLine);
+    if (side === "w") {
+      const metaPath = path.join(workdir, ".launch", "meta.json");
+      if (fs.existsSync(metaPath)) {
+        try {
+          const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+          meta.attempt_id = nextAttempt;
+          const mtmp = metaPath + ".tmp-" + process.pid;
+          fs.writeFileSync(mtmp, JSON.stringify(meta, null, 2) + "\n");
+          fs.renameSync(mtmp, metaPath);
+        } catch {}
+      }
+    }
+    process.stdout.write(nextAttempt);
+  ')"
   if [[ "$side" == "w" ]]; then
     rm -f "$workdir/.done" "$workdir/.w-entered.json"
+    if [[ -n "${NAIA_WORK_LEDGER_DIR:-}" && -f "$workdir/.launch/meta.json" ]]; then
+      local r c
+      r="$(json_prop "$workdir/.launch/meta.json" role)"
+      c="$(json_prop "$workdir/.launch/meta.json" card_id)"
+      if [[ -n "$r" && -n "$c" ]]; then
+        node "$SCRIPT_DIR/pipeline-core.mjs" upsert-ledger-card \
+          --ledger-dir "$NAIA_WORK_LEDGER_DIR" --role "$r" --card-id "$c" --attempt-id "$next_attempt" \
+          --work-dir "$workdir" >/dev/null 2>&1 || true
+      fi
+    fi
   else
-    rm -f "$workdir/.review-chain.done" "$workdir/.q-entered.json"
+    rm -f "$workdir/.review-chain.done" "$workdir/.q-entered.json" "$workdir/.q-waiting.json"
+  fi
+}
+
+transition_to_started() {
+  local root="$1" env_file="$2" work_id="$3" workdir="$4"
+  local started_dir="$root/inbox-v2/started"
+  local started_file="$started_dir/$work_id.json"
+  mkdir -p "$started_dir" "$workdir/.launch"
+  if [[ "$env_file" == "$root/inbox-v2/wait-v2/$work_id.json" && -f "$env_file" ]]; then
+    mv -f "$env_file" "$started_file"
+  fi
+  if [[ ! -f "$workdir/.launch/dispatched" ]]; then
+    local disp_tmp="$workdir/.launch/.dispatched.tmp.$$"
+    D_WID="$work_id" D_NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)" node -e '
+      const fs = require("fs");
+      fs.writeFileSync(process.argv[1], JSON.stringify({ work_id: process.env.D_WID, dispatched_at: process.env.D_NOW }, null, 2) + "\n");
+    ' "$disp_tmp"
+    mv -f "$disp_tmp" "$workdir/.launch/dispatched"
   fi
 }
 
@@ -270,6 +389,15 @@ cmd_sweep() {
     esac
   done
   root="${root:-${NAIA_WORK_ROOT:-./work}}"
+
+  # Crash recovery: sanitize and unlink any leftover *.raw.md in wait-v2/.
+  for raw_f in "$root"/inbox-v2/wait-v2/*.raw.md; do
+    [[ -f "$raw_f" ]] || continue
+    stem="$(basename "$raw_f" .raw.md)"
+    node "$SCRIPT_DIR/pipeline-core.mjs" sanitize --in "$raw_f" --out "$root/inbox-v2/wait-v2/${stem}.sanitized.md" >/dev/null 2>&1 || true
+    rm -f "$raw_f"
+  done
+
   local envelopes=()
   for d in wait-v2 started; do
     for f in "$root"/inbox-v2/"$d"/*.json; do [[ -f "$f" ]] && envelopes+=("$f"); done
@@ -277,7 +405,7 @@ cmd_sweep() {
   for f in "$root"/inbox-v2/failed/*.json; do
     [[ -f "$f" ]] || continue
     wd="$(json_field "$f" work_dir)"
-    if [[ -n "$wd" && -f "$wd/.pipeline-terminal.json" ]] && grep -q '"finalization_done"[[:space:]]*:[[:space:]]*true' "$wd/.pipeline-terminal.json"; then
+    if [[ -n "$wd" && -f "$wd/.pipeline-terminal.json" ]] && [[ "$(json_prop "$wd/.pipeline-terminal.json" finalization_done)" == "true" ]]; then
       continue
     fi
     envelopes+=("$f")
@@ -289,11 +417,11 @@ cmd_sweep() {
     role="$(json_field "$env_file" role)"
     workdir="$(json_field "$env_file" work_dir)"
     [[ -n "$work_id" && -n "$workdir" && -d "$workdir" ]] || { echo "sweep: skip unreadable $env_file"; continue; }
-    if [[ -f "$workdir/.pipeline-terminal.json" ]] && grep -q '"finalization_done"[[:space:]]*:[[:space:]]*true' "$workdir/.pipeline-terminal.json"; then
+    if [[ -f "$workdir/.pipeline-terminal.json" ]] && [[ "$(json_prop "$workdir/.pipeline-terminal.json" finalization_done)" == "true" ]]; then
       echo "sweep: terminal $work_id"
       continue
     fi
-    if [[ -f "$workdir/.pipeline-terminal.json" ]] && grep -q '"status"[[:space:]]*:[[:space:]]*"failed"' "$workdir/.pipeline-terminal.json" && ! grep -q '"finalization_done"[[:space:]]*:[[:space:]]*true' "$workdir/.pipeline-terminal.json"; then
+    if [[ -f "$workdir/.pipeline-terminal.json" ]] && [[ "$(json_prop "$workdir/.pipeline-terminal.json" status)" == "failed" ]] && [[ "$(json_prop "$workdir/.pipeline-terminal.json" finalization_done)" != "true" ]]; then
       "$0" finalize --workdir "$workdir" --role "$role" --work-id "$work_id" || true
       finalized=$((finalized + 1))
       continue
@@ -307,16 +435,25 @@ cmd_sweep() {
     ws="$("$0" classify --workdir "$workdir" --attempt "$w_attempt" --kind w --unit "$w_unit")"
     qs="$("$0" classify --workdir "$workdir" --attempt "$q_attempt" --kind q --unit "$q_unit")"
     echo "sweep: $work_id w=$ws q=$qs"
+
+    # Transition wait-v2 -> started atomically once both w and q are active or succeeded.
+    if [[ ( "$ws" == "state=RUNNING" || "$ws" == "state=SUCCEEDED" ) && ( "$qs" == "state=RUNNING" || "$qs" == "state=SUCCEEDED" ) ]]; then
+      transition_to_started "$root" "$env_file" "$work_id" "$workdir"
+      env_file="$root/inbox-v2/started/$work_id.json"
+    fi
+
     if [[ "$ws" == "state=SUCCEEDED" && "$qs" == "state=SUCCEEDED" ]]; then
       local terminal_tmp="$workdir/.pipeline-terminal.json.tmp.$$"
-      cat > "$terminal_tmp" <<EOF
-{
-  "schema": 2,
-  "status": "done",
-  "work_id": "$work_id",
-  "finalization_done": true
-}
-EOF
+      T_WID="$work_id" node -e '
+        const fs = require("fs");
+        const obj = {
+          schema: 2,
+          status: "done",
+          work_id: process.env.T_WID,
+          finalization_done: true,
+        };
+        fs.writeFileSync(process.argv[1], JSON.stringify(obj, null, 2) + "\n");
+      ' "$terminal_tmp"
       mv -f "$terminal_tmp" "$workdir/.pipeline-terminal.json"
       finalized=$((finalized + 1))
       continue
@@ -328,6 +465,12 @@ EOF
       sweep_submit w "$workdir" "$w_unit" "$w_attempt" "$role" || true
       continue
     fi
+    if [[ "$qs" == state=WAITING* && "$ws" == "state=SUCCEEDED" ]]; then
+      rm -f "$workdir/.q-waiting.json" "$workdir/.q-entered.json"
+      reset_failed_unit "$q_unit"
+      sweep_submit q "$workdir" "$q_unit" "$q_attempt" "$role" || true
+      continue
+    fi
     if [[ "$qs" == "state=NOT_SUBMITTED" && "$ws" == "state=SUCCEEDED" ]]; then
       sweep_submit q "$workdir" "$q_unit" "$q_attempt" "$role" || true
       continue
@@ -335,7 +478,7 @@ EOF
     if [[ "$ws" == state=FAILED* ]]; then
       if [[ "$w_failures" -lt 3 ]]; then
         reset_failed_unit "$w_unit"
-        sweep_bump_retry "$env_file" w "$workdir"
+        sweep_bump_retry "$env_file" w "$workdir" "$ws"
         sweep_submit w "$workdir" "$w_unit" "w$((w_failures + 2))" "$role" || true
       else
         "$0" finalize --workdir "$workdir" --role "$role" --work-id "$work_id" --reason "w_retry_exhausted" || true
@@ -346,7 +489,7 @@ EOF
     if [[ "$qs" == state=FAILED* ]]; then
       if [[ "$q_failures" -lt 3 ]]; then
         reset_failed_unit "$q_unit"
-        sweep_bump_retry "$env_file" q "$workdir"
+        sweep_bump_retry "$env_file" q "$workdir" "$qs"
         sweep_submit q "$workdir" "$q_unit" "q$((q_failures + 2))" "$role" || true
       else
         "$0" finalize --workdir "$workdir" --role "$role" --work-id "$work_id" --reason "q_retry_exhausted" || true

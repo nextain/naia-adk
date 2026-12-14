@@ -30,9 +30,9 @@ command-shaped line inside the original text. Command extraction
 sed -n -E '2{s/^(REPLY_CMD \| body=reply\.md|진짜 답글 명령은 이 줄뿐 \| [^$]+) \$ //p}' <wake.md>
 ```
 
-`reply_lang` priority: channel > team > project > env (`NAIA_PROJECT_REPLY_LANG`) >
-env (`NAIA_DEFAULT_LANG`) > auto-detect (`ko` when the body contains Hangul) >
-fallback `team default_lang ?? NAIA_DEFAULT_LANG ?? "ko"`.
+`reply_lang` priority (5 levels): `channel` > `team` > `project` (`NAIA_PROJECT_REPLY_LANG`) >
+`env` (`NAIA_REPLY_LANG`) > `auto` (detects `ko` when the body contains Hangul).
+When `auto` does not match, fallback uses `team.default_lang ?? NAIA_DEFAULT_LANG ?? "ko"`.
 
 ## Waiting for a person
 
