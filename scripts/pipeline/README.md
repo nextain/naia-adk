@@ -44,7 +44,7 @@ file pointed to by `NAIA_PIPELINE_ALIASES_FILE` (see "Aliases" below).
 - **Hashes:** `origin_sha256` binds the origin doc; `design_sha256` binds
   `(origin_sha256, design docs, RESULT.md)`. Unrelated code commits keep PASS;
   design/origin edits revoke it.
-- **Receipts:** `rcpt-<24 hex>` (34 bytes final, `<= 80` byte temp files),
+- **Receipts:** `rcpt-<24 hex>.json` (34 bytes final, `<= 80` byte temp files),
   disjoint per `(role, card_id, attempt)`.
 - **Deploy:** `env: prod` only, 40-hex commit, source receipt match, live prod
   approval receipt match - checked before the runner is invoked.

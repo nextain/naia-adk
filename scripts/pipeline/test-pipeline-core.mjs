@@ -251,7 +251,7 @@ test('internal fingerprint is hash-only and order-stable', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Receipts: fixed-length rcpt-<sha24>, disjoint, short temps
+// Receipts: fixed-length rcpt-<sha24>.json, disjoint, short temps
 // ---------------------------------------------------------------------------
 
 test('receipt keys are 34B, disjoint per (role, card, attempt), temp-safe', () => {
@@ -261,14 +261,14 @@ test('receipt keys are 34B, disjoint per (role, card, attempt), temp-safe', () =
   const k3 = receiptKey('reviewer', longCard, 'a1');
   for (const k of [k1, k2, k3]) {
     assert.equal(k.length, 34);
-    assert.match(k, /^rcpt-[0-9a-f]{24}$/);
+    assert.match(k, /^rcpt-[0-9a-f]{24}\.json$/);
   }
   assert.notEqual(k1, k2);
   assert.notEqual(k1, k3);
   const temp = atomicTempName(`/tmp/ledger/receipts/editor/${k1}.json`);
   assert.ok(Buffer.byteLength(temp, 'utf8') <= ATOMIC_TEMP_MAX_BYTES);
   const dir = tmp();
-  const p = path.join(dir, `${k1}.json`);
+  const p = path.join(dir, k1);
   atomicWriteJson(p, { role: 'editor' });
   assert.deepEqual(JSON.parse(fs.readFileSync(p, 'utf8')).role, 'editor');
 });

@@ -35,7 +35,7 @@ test('scripts/pipeline/ holds exactly the 15-file upstream engine', () => {
     'r429.sh', 'pipeline-ack-fail.mjs', 'deploy-stage.sh', 'browser-ut-gate.mjs',
     'install-release.sh', 'README.md',
   ].sort();
-  const actual = fs.readdirSync(HERE).filter((f) => !f.endsWith('.test.mjs')).sort();
+  const actual = fs.readdirSync(HERE).filter((f) => !/^test-.*\.mjs$/.test(f) && !f.endsWith('.test.mjs')).sort();
   assert.deepEqual(actual, expected);
   const index = execFileSync('git', ['ls-files', '-s', 'scripts/pipeline'], { encoding: 'utf8', cwd: path.join(HERE, '..', '..') });
   for (const s of ['new-task.sh', 'fix-round.sh', 'chain-next.sh', 'review-spawn.sh', 'new-task-v2-sweep.sh', 'sweep.sh', 'tier2.sh', 'r429.sh', 'deploy-stage.sh', 'install-release.sh']) {

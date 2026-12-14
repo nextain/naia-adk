@@ -138,6 +138,11 @@ cmd_finalize() {
   ts="$(date -u +%Y%m%d%H%M%S)$(date -u +%N | cut -c1-3)"
   local fail_file="${ts}-${fail_key}-route-${role}.md"
   local terminal="$workdir/.pipeline-terminal.json"
+  if [[ -f "$terminal" ]]; then
+    fail_key="$(grep -m1 -o -E '"fail_wake_key"[[:space:]]*:[[:space:]]*"[^"]*"' "$terminal" | sed -E 's/.*: *"([^"]*)"/\1/')"
+    fail_file="$(grep -m1 -o -E '"fail_wake_file"[[:space:]]*:[[:space:]]*"[^"]*"' "$terminal" | sed -E 's/.*: *"([^"]*)"/\1/')"
+    ts="$(grep -m1 -o -E '"failed_ts_17digit"[[:space:]]*:[[:space:]]*"[^"]*"' "$terminal" | sed -E 's/.*: *"([^"]*)"/\1/')"
+  fi
 
   crash_after() { [[ "${NAIA_CRASH_AFTER_STEP:-0}" == "$1" ]] && exit 1 || true; }
 
@@ -154,9 +159,6 @@ cmd_finalize() {
   "finalization_done": false
 }
 EOF
-  else
-    fail_key="$(grep -m1 -o -E '"fail_wake_key"[[:space:]]*:[[:space:]]*"[^"]*"' "$terminal" | sed -E 's/.*: *"//;s/"$//')"
-    fail_file="$(grep -m1 -o -E '"fail_wake_file"[[:space:]]*:[[:space:]]*"[^"]*"' "$terminal" | sed -E 's/.*: *"//;s/"$//')"
   fi
   crash_after 1
 
@@ -199,7 +201,7 @@ EOF
 
 json_field() {
   local v
-  v="$(grep -m1 -o -E "\"$2\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" "$1" 2>/dev/null | sed -E 's/.*: *"//;s/"$//' || true)"
+  v="$(grep -m1 -o -E "\"$2\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" "$1" 2>/dev/null | sed -E 's/.*: *"([^"]*)"/\1/' || true)"
   if [[ -z "$v" ]]; then
     v="$(grep -m1 -o -E "\"$2\"[[:space:]]*:[[:space:]]*[0-9]+" "$1" 2>/dev/null | grep -o -E '[0-9]+$' || true)"
   fi

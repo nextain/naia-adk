@@ -174,9 +174,13 @@ export function renderOriginFull(messages) {
 export function renderOriginBrief(fullDoc, { maxBytes = ORIGIN_DOC_MAX_BYTES } = {}) {
   const buf = Buffer.from(fullDoc, 'utf8');
   if (buf.length <= maxBytes) return fullDoc;
-  const head = buf.subarray(0, maxBytes);
-  const text = head.toString('utf8');
-  return `${text}\n\n[truncated: full context in ORIGIN-FULL.md]`;
+  const marker = '\n\n[truncated: full context in ORIGIN-FULL.md]';
+  const contentLimit = Math.max(0, maxBytes - Buffer.byteLength(marker, 'utf8'));
+  // Back up over UTF-8 continuation bytes so the capped document never
+  // contains a replacement character from splitting a multibyte code point.
+  let end = Math.min(contentLimit, buf.length);
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end -= 1;
+  return `${buf.subarray(0, end).toString('utf8')}${marker}`;
 }
 
 /**

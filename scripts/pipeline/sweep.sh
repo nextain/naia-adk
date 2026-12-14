@@ -23,7 +23,7 @@ if [[ ${#ROOTS[@]} -eq 0 ]]; then ROOTS=("."); fi
 PASS_TOKENS="verdict: PASS"
 DONE_TOKENS="result: done"
 if [[ -n "${NAIA_PIPELINE_ALIASES_FILE:-}" && -f "${NAIA_PIPELINE_ALIASES_FILE:-}" ]]; then
-  EXTRA="$(sed -E 's/"[^"]+"[[:space:]]*://g' "$NAIA_PIPELINE_ALIASES_FILE" | grep -o -E '"[^"]+"' | tr -d '"' | sed -E 's/([][.^$*+?{}()\\])/\\\1/g' | tr '\n' '|' | sed -E 's/\|$//' || true)"
+  EXTRA="$(node -e 'const fs=require("fs");const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));const v=[];const walk=x=>{if(typeof x==="string")v.push(x);else if(Array.isArray(x))x.forEach(walk);else if(x&&typeof x==="object")Object.values(x).forEach(walk)};walk(d);for(const x of new Set(v.filter(Boolean)))console.log(x)' "$NAIA_PIPELINE_ALIASES_FILE" | sed -E 's/[][\\.^$*+?{}()|]/\\\\&/g' | tr '\n' '|' | sed -E 's/\|$//')"
   if [[ -n "$EXTRA" ]]; then
     PASS_TOKENS="$PASS_TOKENS|$EXTRA"
     DONE_TOKENS="$DONE_TOKENS|$EXTRA"

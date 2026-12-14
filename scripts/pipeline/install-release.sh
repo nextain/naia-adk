@@ -30,14 +30,14 @@ if [[ "$ROLLBACK" == "1" ]]; then
   CUR="$(grep -m1 -o -E '"current"[[:space:]]*:[[:space:]]*"[^"]*"' "$STATE" | sed -E 's/.*: *"//;s/"$//' || true)"
   [[ -n "$PREV" && -d "$PREV" ]] || { echo "result: failed code=NO_ROLLBACK_TARGET" >&2; exit 1; }
   ln -sfn "$PREV" "$PREFIX/current"
-  /usr/bin/env node -e '
+  STATE_PATH="$STATE" /usr/bin/env node -e '
     const fs = require("fs");
     const p = process.env.STATE_PATH;
     const s = JSON.parse(fs.readFileSync(p, "utf8"));
     const cur = s.current; s.current = s.previous; s.previous = cur;
     s.rolled_back_at = new Date().toISOString();
     fs.writeFileSync(p, JSON.stringify(s, null, 2) + "\n");
-  ' STATE_PATH="$STATE"
+  '
   echo "result: done action=rollback current=$PREV previous=$CUR"
   exit 0
 fi

@@ -45,10 +45,10 @@ export function sha256Hex(data) {
   return createHash('sha256').update(data).digest('hex');
 }
 
-/** Deterministic fixed-length receipt key: `rcpt-<sha24>` (34 bytes total). */
+/** Deterministic receipt filename: `rcpt-<sha24>.json` (34 bytes total). */
 export function receiptKey(role, cardId, attemptId) {
   const digest = sha256Hex(`${role}:${cardId}:${attemptId}`).slice(0, RECEIPT_KEY_HEX_LEN);
-  return `${RECEIPT_KEY_PREFIX}${digest}`;
+  return `${RECEIPT_KEY_PREFIX}${digest}.json`;
 }
 
 /**
