@@ -397,6 +397,24 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
   }
   app.get('/me', async req => {
     const who = actor(req)
+    // P1-1: optional visibility-floor probe for origin-context fetchers.
+    // `?min_created_at=<ms>` declares the oldest history the caller wants.
+    // A scoped token whose cutoff is newer (restricted range) answers 404
+    // ORIGIN_AUTH_SCOPE_ERROR; an unrestricted caller gets a 200 fallback that
+    // echoes the satisfiable floor (`minCreatedAt: number|null`). Without the
+    // query the shape is byte-identical to the legacy contract.
+    const q = req.query as any
+    const rawFloor = q?.min_created_at ?? q?.minCreatedAt
+    let requestedFloor: number | null = null
+    if (rawFloor !== undefined) {
+      const text = Array.isArray(rawFloor) ? String(rawFloor[0] ?? '') : String(rawFloor ?? '')
+      if (!/^\d{1,15}$/.test(text.trim())) throw failure(400, 'Invalid min_created_at')
+      requestedFloor = Number(text.trim())
+    }
+    const scopeFloor = who.kind === 'agent' && who.scope && typeof who.scope.minCreatedAt === 'number' ? who.scope.minCreatedAt : null
+    if (requestedFloor !== null && scopeFloor !== null && requestedFloor < scopeFloor) {
+      throw failure(404, 'ORIGIN_AUTH_SCOPE_ERROR')
+    }
     if (who.kind === 'agent' && who.scope) {
       // Scoped external agent: JSON-safe scope so the caller learns its own
       // channels, cutoff, rate limit, and mention aliases.
@@ -413,6 +431,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     }
     // Legacy shape: never expose the internal tokenHash.
     const { tokenHash: _tokenHash, scope: _scope, ...publicActor } = who
+    if (requestedFloor !== null) return { ...publicActor, minCreatedAt: requestedFloor }
     return publicActor
   })
   app.get('/channels', async req => store.channels(actor(req), teamSlugOf(req)))
@@ -766,7 +785,11 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     const q = req.query as any
     const limit = q?.limit === undefined ? 200 : Number(q.limit)
     if (!Number.isInteger(limit) || limit < 1 || limit > Math.max(MAX_LIST_LIMIT, 200)) throw failure(400, 'Invalid limit')
-    return store.threadMessages(id(req), String(params.rootId), actor(req), limit, teamSlugOf(req))
+    // P1-1: saturated threads (630+ messages) page with `before` (older) and
+    // `since` (newer) cursors instead of truncating at the limit.
+    const before = singleStringParam(q, 'before', 64)
+    const since = singleStringParam(q, 'since', 64)
+    return store.threadMessages(id(req), String(params.rootId), actor(req), limit, teamSlugOf(req), { before, since })
   })
   const enforceAgentPostGuard = (req: FastifyRequest, who: { kind: string }, content: string) => {
     if (who.kind !== 'agent') return
@@ -843,7 +866,9 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
         }),
       }
     }
-    return {messages:store.messages(id(req),actor(req),filters.before,filters.limit,tsSlug)}
+    // P1-1: plain channel history also honors the `since` cursor (with
+    // `explicit_thread_reply_count` on every message) for saturated channels.
+    return {messages:store.messages(id(req),actor(req),filters.before,filters.limit,tsSlug,filters.since)}
   })
   app.post('/channels/:id/messages', {bodyLimit: 1024*1024}, async (req, reply) => {
     const body = req.body as any

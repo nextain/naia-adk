@@ -200,6 +200,10 @@ describe("Unified single-code approvals (#업무-요청 -> approvals table -> /a
         status: "pending",
         decided_by: null,
         decided_at: null,
+        // P1-3 provenance: NULL until the form is decided.
+        approved_body_sha256: null,
+        decision_method: null,
+        decision_message_id: null,
       })
     } finally {
       store.close()
@@ -419,6 +423,10 @@ describe("Unified single-code approvals (#업무-요청 -> approvals table -> /a
         status: "pending",
         decided_by: null,
         decided_at: null,
+        // P1-3 provenance: NULL until the form is decided.
+        approved_body_sha256: null,
+        decision_method: null,
+        decision_message_id: null,
       })
       const decided = store.decideApproval(pairMsgId, { id: "reviewer", kind: "human" }, "approve")
       expect((decided as any).codeMessage).toBeUndefined()
@@ -473,7 +481,7 @@ describe("Unified single-code approvals (#업무-요청 -> approvals table -> /a
     }
   })
 
-  it("7. R1 regression (MEDIUM-2 & LOW-1): channel-approval:<code> prioritizes pending row and soft-deleted approvals are excluded", async () => {
+  it("7. R1 regression (MEDIUM-2 & LOW-1): channel-approval:<code> prioritizes pending row and soft-deleted approvals surface as invalidated history", async () => {
     const store = new MessengerStore(dbPath)
     let olderPendingId: string
     let newerApprovedId: string
@@ -489,10 +497,11 @@ describe("Unified single-code approvals (#업무-요청 -> approvals table -> /a
       store.close()
     }
 
-    // LOW-1: soft-deleted pending approval must not appear in collectDecisions
+    // LOW-1 (P1-3): a soft-deleted pending approval leaves pending and surfaces
+    // as invalidated history instead of vanishing from collectDecisions.
     const beforeSnap = await collectDecisions(tempRoot, { dbPath })
     expect(beforeSnap.pending.some((i) => i.id === `approval:${deletedPendingId}`)).toBe(false)
-    expect(beforeSnap.history.some((i) => i.id === `approval:${deletedPendingId}`)).toBe(false)
+    expect(beforeSnap.history.find((i) => i.id === `approval:${deletedPendingId}`)).toMatchObject({ status: "invalidated" })
 
     // MEDIUM-2: resolving channel-approval:DUP-CODE-01 must pick and resolve the pending row, not the already-approved newer row
     const resolved = await resolveDecisionItem(tempRoot, "channel-approval:DUP-CODE-01", {

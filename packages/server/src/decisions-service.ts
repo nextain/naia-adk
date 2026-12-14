@@ -33,6 +33,7 @@ export type DecisionStatus =
   | "acknowledged"
   | "resolved"
   | "expired"
+  | "invalidated"
 export type DecisionAction = "approve" | "reject" | "acknowledge"
 
 export interface DecisionAttachment {
@@ -211,32 +212,40 @@ function readApprovalItems(
       db.prepare("PRAGMA table_info(channels)").all() as Array<{ name?: string }>
     ).some((c) => c.name === "team_slug")
     if (!hasTeamSlugCol && effectiveSlug) return { pending, history }
+    // P1-3: deleted form rows are NOT filtered out: the terminal
+    // invalidated_by_edit/invalidated_by_delete DB state is read as-is so the
+    // inbox never shows a stale pending for an edited/deleted form.
     const rows = (
       hasTeamSlugCol
         ? effectiveSlug
           ? db.prepare(
               `SELECT a.message_id, a.plan_code, a.step_code, a.status, a.decided_by, a.decided_at,
-                      m.channel_id, m.author_id, m.author_kind, m.body, m.created_at
+                      a.approved_body_sha256, a.decision_method, a.decision_message_id,
+                      m.channel_id, m.author_id, m.author_kind, m.body, m.created_at,
+                      m.edited_at, m.edit_version, m.deleted_at
                FROM approvals a
                JOIN messages m ON m.id = a.message_id
                JOIN channels c ON c.id = m.channel_id
-               WHERE m.deleted_at IS NULL AND c.team_slug = ?
+               WHERE c.team_slug = ?
                ORDER BY m.id`,
             ).all(effectiveSlug)
           : db.prepare(
               `SELECT a.message_id, a.plan_code, a.step_code, a.status, a.decided_by, a.decided_at,
-                      m.channel_id, m.author_id, m.author_kind, m.body, m.created_at
+                      a.approved_body_sha256, a.decision_method, a.decision_message_id,
+                      m.channel_id, m.author_id, m.author_kind, m.body, m.created_at,
+                      m.edited_at, m.edit_version, m.deleted_at
                FROM approvals a
                JOIN messages m ON m.id = a.message_id
                JOIN channels c ON c.id = m.channel_id
-               WHERE m.deleted_at IS NULL AND c.team_slug IS NULL
+               WHERE c.team_slug IS NULL
                ORDER BY m.id`,
             ).all()
         : db.prepare(
             `SELECT a.message_id, a.plan_code, a.step_code, a.status, a.decided_by, a.decided_at,
-                    m.channel_id, m.author_id, m.author_kind, m.body, m.created_at
+                    a.approved_body_sha256, a.decision_method, a.decision_message_id,
+                    m.channel_id, m.author_id, m.author_kind, m.body, m.created_at,
+                    m.edited_at, m.edit_version, m.deleted_at
              FROM approvals a JOIN messages m ON m.id = a.message_id
-             WHERE m.deleted_at IS NULL
              ORDER BY m.id`,
           ).all()
     ) as any[]
@@ -246,11 +255,22 @@ function readApprovalItems(
       const rawTitle = titleMatch ? titleMatch[1].trim() : body.split("\n").map((l) => l.trim()).find(Boolean) ?? ""
       const messageId = String(row.message_id)
       const codeLabel = formatApprovalCodeLabel(row.plan_code, row.step_code)
+      // Invalidated terminal states take precedence over stale pending: an
+      // edited/deleted form is exposed as invalidated history, never pending.
+      const formEdited = (row.edited_at !== null && row.edited_at !== undefined) || Number(row.edit_version ?? 0) > 0
+      const formDeleted = row.deleted_at !== null && row.deleted_at !== undefined
+      const dbStatus = String(row.status ?? "pending")
+      const terminal: DecisionStatus =
+        dbStatus === "invalidated_by_edit" || dbStatus === "invalidated_by_delete" ? "invalidated"
+        : dbStatus === "approved" ? "approved"
+        : dbStatus === "rejected" ? "rejected"
+        : formEdited || formDeleted ? "invalidated"
+        : "pending"
       const item: DecisionItem = {
         id: `approval:${messageId}`,
         decisionId: formatApprovalDecisionId(row.plan_code, row.step_code),
         kind: "approval",
-        status: row.status === "approved" ? "approved" : row.status === "rejected" ? "rejected" : "pending",
+        status: terminal,
         title: oneLine(rawTitle) || codeLabel,
         detail: formatApprovalDetail(body, `${codeLabel} · ${oneLine(String(row.channel_id ?? ""), 80)}`),
         fullDetail: formatFullDetail(body, `${codeLabel} · ${oneLine(String(row.channel_id ?? ""), 80)}`),
@@ -284,6 +304,10 @@ export interface ChannelApprovalMessageRow {
   author_kind: string
   body: string
   created_at: number | string | null
+  /** P1-3: present when read from the channel message table (edit/delete-aware). */
+  edited_at?: number | null
+  edit_version?: number | null
+  deleted_at?: number | null
 }
 
 const CHANNEL_APPROVAL_CHANNEL_ID = "업무-요청"
@@ -620,8 +644,13 @@ function parseChannelCodeApprovalsDetailed(rows: readonly ChannelApprovalMessage
         )
     const url = extractApprovalDocUrl(contextBody) ?? (isInline ? extractApprovalDocUrl(rawBody) : null)
 
+    // P1-3: an edited/deleted request or decision message never reads as a
+    // live approval. The first decisive human reply decides: pristine replies
+    // approve/reject, edited/deleted replies invalidate (fail closed).
+    const rowEdited = (row.edited_at !== null && row.edited_at !== undefined) || Number(row.edit_version ?? 0) > 0
+    const rowDeleted = row.deleted_at !== null && row.deleted_at !== undefined
     const codeTokenRe = new RegExp(`(?<![A-Z0-9-])${escapeRegExp(code)}(?![A-Z0-9-])`)
-    let status: "pending" | "approved" | "rejected" = "pending"
+    let status: "pending" | "approved" | "rejected" | "invalidated" = "pending"
     let actor = String(row.author_id ?? "")
     let updatedAt = reqIso
 
@@ -636,11 +665,20 @@ function parseChannelCodeApprovalsDetailed(rows: readonly ChannelApprovalMessage
       if (!cleaned || !codeTokenRe.test(cleaned)) continue
       const decision = classifyApprovalDecision(cleaned, true)
       if (!decision) continue
-      status = decision === "reject" ? "rejected" : "approved"
+      const candEdited = (cand.edited_at !== null && cand.edited_at !== undefined) || Number(cand.edit_version ?? 0) > 0
+      const candDeleted = cand.deleted_at !== null && cand.deleted_at !== undefined
+      if (candEdited || candDeleted) {
+        status = "invalidated"
+      } else {
+        status = decision === "reject" ? "rejected" : "approved"
+      }
       actor = String(cand.author_id ?? "")
       updatedAt = (candMs !== null ? msToIso(candMs) : null) ?? reqIso
       break
     }
+    // An edited/deleted request is never pending: like structured forms, it
+    // reads as invalidated history until a fresh request is posted.
+    if (rowEdited || rowDeleted) status = "invalidated"
 
     const item: DecisionItem = {
       id: `channel-approval:${code}`,
@@ -709,11 +747,14 @@ function readChannelCodeApprovalItems(
     db.exec("PRAGMA busy_timeout=5000")
     const targetChannelId = resolveApprovalChannelId(db, effectiveSlug)
     if (!targetChannelId) return { pending: [], history: [] }
+    // P1-3: read edit/delete markers too (spec: channel message query carries
+    // edited_at/edit_version/deleted_at); deleted rows stay visible so the
+    // parser can expose them as invalidated instead of dropping them.
     const rows = db
       .prepare(
-        `SELECT id, author_id, author_kind, body, created_at
+        `SELECT id, author_id, author_kind, body, created_at, edited_at, edit_version, deleted_at
          FROM messages
-         WHERE channel_id = ? AND deleted_at IS NULL
+         WHERE channel_id = ?
          ORDER BY id ASC`,
       )
       .all(targetChannelId) as unknown as ChannelApprovalMessageRow[]
@@ -1368,12 +1409,12 @@ export async function resolveDecisionItem(
         ? (effectiveSlug
             ? (store.db
                 .prepare(
-                  "SELECT a.message_id, a.status, a.plan_code, a.step_code FROM approvals a JOIN messages m ON m.id = a.message_id JOIN channels c ON c.id = m.channel_id WHERE a.message_id=? AND c.team_slug=?",
+                  "SELECT a.message_id, a.status, a.plan_code, a.step_code, m.edited_at, m.edit_version, m.deleted_at FROM approvals a JOIN messages m ON m.id = a.message_id JOIN channels c ON c.id = m.channel_id WHERE a.message_id=? AND c.team_slug=?",
                 )
                 .get(key, effectiveSlug) as any)
             : (store.db
                 .prepare(
-                  "SELECT a.message_id, a.status, a.plan_code, a.step_code FROM approvals a JOIN messages m ON m.id = a.message_id JOIN channels c ON c.id = m.channel_id WHERE a.message_id=? AND c.team_slug IS NULL",
+                  "SELECT a.message_id, a.status, a.plan_code, a.step_code, m.edited_at, m.edit_version, m.deleted_at FROM approvals a JOIN messages m ON m.id = a.message_id JOIN channels c ON c.id = m.channel_id WHERE a.message_id=? AND c.team_slug IS NULL",
                 )
                 .get(key) as any))
         : targetApprovalChannelId
@@ -1384,6 +1425,14 @@ export async function resolveDecisionItem(
               .get(targetApprovalChannelId, key) as any)
           : undefined
       if (before) {
+        // P1-3: terminal invalidated state (or any form edit/delete history)
+        // rejects with 409 BEFORE the audit log is written, on all 3 paths.
+        const beforeStatus = String(before.status ?? "pending")
+        const beforeEdited = (before.edited_at !== null && before.edited_at !== undefined) || Number(before.edit_version ?? 0) > 0
+        const beforeDeleted = before.deleted_at !== null && before.deleted_at !== undefined
+        if (beforeStatus === "invalidated_by_edit" || beforeStatus === "invalidated_by_delete" || beforeEdited || beforeDeleted) {
+          fail("APPROVAL_INVALIDATED", 409)
+        }
         const targetMessageId = String(before.message_id)
         const canonicalId = `approval:${targetMessageId}`
         if (action === "acknowledge" && before.status === "pending") {
@@ -1438,9 +1487,9 @@ export async function resolveDecisionItem(
       if (!targetApprovalChannelId) fail("Unknown decision item", 404)
       const rows = store.db
         .prepare(
-          `SELECT id, author_id, author_kind, body, created_at
+          `SELECT id, author_id, author_kind, body, created_at, edited_at, edit_version, deleted_at
            FROM messages
-           WHERE channel_id = ? AND deleted_at IS NULL
+           WHERE channel_id = ?
            ORDER BY id ASC`,
         )
         .all(targetApprovalChannelId) as unknown as ChannelApprovalMessageRow[]
@@ -1449,6 +1498,9 @@ export async function resolveDecisionItem(
         ? parsed.find((entry) => entry.code === key)
         : parsed.find((entry) => entry.messageId === key)
       if (!matched) fail("Unknown decision item", 404)
+      // P1-3: an edited/deleted channel form or decision rejects with 409
+      // BEFORE the audit log is written (same as the structured path).
+      if (matched.item.status === "invalidated") fail("APPROVAL_INVALIDATED", 409)
       if (action === "acknowledge" && matched.item.status === "pending") {
         fail("Pending approvals require approve or reject", 400)
       }

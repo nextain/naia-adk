@@ -232,6 +232,7 @@ export interface ChannelThreadSummary {
   last_activity_at: number;
   unread?: number;
 }
+export type ApprovalDecisionMethod = 'button' | 'code' | 'reply_allowlist';
 export interface MessengerMessage {
   id: string; channel_id: string; author_id: string; author_kind: 'human' | 'agent';
   /** A person's latest display name; null for agents and for people the gate has not named. */
@@ -240,9 +241,29 @@ export interface MessengerMessage {
   thread_title?: string | null;
   txn_id?: string | null; task_id?: string | null;
   created_at: number; edited_at: number | null; deleted_at?: number | null; deleted_by?: string | null;
+  /** Monotonic edit counter: incremented by the same UPDATE that changes the body (A->B->A detectable). */
+  edit_version: number;
+  /** Frozen parent fingerprint for replies: parent body sha256 + parent edit_version at reply time. */
+  reply_parent_body_sha256: string | null;
+  reply_parent_edit_version: number | null;
+  /**
+   * Origin-context depth signal: number of non-deleted replies rooted at this
+   * message (`thread_root_id = ?`). Lets clients show full thread depth cleanly.
+   */
+  explicit_thread_reply_count: number;
   reactions: { emoji: string; count: number; mine: boolean }[];
   attachments: Record<string, unknown>[];
-  approval: { plan_code: string; step_code: string; status: string; decided_by: string | null; decided_at: number | null } | null;
+  approval: {
+    plan_code: string; step_code: string; status: string;
+    decided_by: string | null; decided_at: number | null;
+    approved_body_sha256: string | null;
+    decision_method: ApprovalDecisionMethod | null;
+    decision_message_id: string | null;
+  } | null;
+}
+/** sha256 hex of a message body (forms, parents, decision receipts all share it). */
+export function sha256HexBody(body: string): string {
+  return createHash('sha256').update(String(body ?? ''), 'utf8').digest('hex');
 }
 export interface MessengerMessageAuditRecord {
   id: string;
@@ -336,6 +357,17 @@ const APPROVAL_SINGLE_INLINE_RE =
 const APPROVAL_REJECT_RE = /(?:반려|거절|취소|\breject(?:ed)?\b|\bdeny\b|\bdenied\b)/i;
 const APPROVAL_APPROVE_RE = /(?:승인|진행|허가|\bapprove(?:d)?\b|\blgtm\b)/i;
 const APPROVAL_HOLD_RE = /(?:보류|대기|검토\s*중|승인\s*불가|불가)/i;
+/**
+ * Negation guard for reply-based approval decisions (P1-3): an approval
+ * keyword joined with a negation ("승인 안 함", "승인 보류", "not approved",
+ * "don't approve", ...) must never resolve to approve. Checked after explicit
+ * reject so "반려" still rejects, but before approve/hold fallthrough.
+ */
+const APPROVAL_NEGATION_RE = /(?:안\s*함|안\s*해|안\s*합|하지\s*않|못\s*함|하지\s*마|보류|거부|반대|불가|취소|no\b.{0,12}approv|approv.{0,12}(?:not|n't|never)|don'?t\s+approv|never\s+approv|not\s+approv)/i;
+export function isNegatedApprovalText(cleaned: string): boolean {
+  if (!cleaned) return false;
+  return APPROVAL_NEGATION_RE.test(cleaned);
+}
 export function stripCodeBlocksAndUrls(body: string): string {
   return body
     .replace(/```[\s\S]*?```/g, ' ')
@@ -351,6 +383,9 @@ export function classifyApprovalDecision(cleaned: string, allowBareCode: boolean
   const isApprove = !isHold && APPROVAL_APPROVE_RE.test(cleaned);
   if (isReject && isApprove) return null;
   if (isReject) return 'reject';
+  // Negated approvals ("승인 안 함", "not approved", ...) never approve, even
+  // when an approval keyword is present: block before the approve fallthrough.
+  if (isNegatedApprovalText(cleaned) && (isApprove || allowBareCode)) return null;
   if (isHold) return null;
   if (isApprove) return 'approve';
   return allowBareCode ? 'approve' : null;
@@ -443,13 +478,13 @@ export class MessengerStore {
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS channels(id TEXT PRIMARY KEY,name TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('channel','dm')),visibility TEXT NOT NULL DEFAULT 'public' CHECK(visibility IN ('public','private')),owner_agent_id TEXT,created_at INTEGER NOT NULL,deleted_at INTEGER DEFAULT NULL,deleted_by TEXT DEFAULT NULL);
       CREATE TABLE IF NOT EXISTS channel_members(channel_id TEXT NOT NULL REFERENCES channels(id),member_id TEXT NOT NULL,member_kind TEXT NOT NULL CHECK(member_kind IN ('human','agent')),role TEXT NOT NULL DEFAULT 'member' CHECK(role IN ('admin','member')),added_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(channel_id,member_id,member_kind));
-      CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,channel_id TEXT NOT NULL REFERENCES channels(id),author_id TEXT NOT NULL,author_kind TEXT NOT NULL CHECK(author_kind IN ('human','agent')),body TEXT NOT NULL CHECK(length(body)<=64000),reply_to_id TEXT REFERENCES messages(id),thread_root_id TEXT REFERENCES messages(id),created_at INTEGER NOT NULL,edited_at INTEGER,deleted_at INTEGER,deleted_by TEXT DEFAULT NULL);
+      CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,channel_id TEXT NOT NULL REFERENCES channels(id),author_id TEXT NOT NULL,author_kind TEXT NOT NULL CHECK(author_kind IN ('human','agent')),body TEXT NOT NULL CHECK(length(body)<=64000),reply_to_id TEXT REFERENCES messages(id),thread_root_id TEXT REFERENCES messages(id),created_at INTEGER NOT NULL,edited_at INTEGER,deleted_at INTEGER,deleted_by TEXT DEFAULT NULL,edit_version INTEGER NOT NULL DEFAULT 0,reply_parent_body_sha256 TEXT DEFAULT NULL,reply_parent_edit_version INTEGER DEFAULT NULL);
       CREATE INDEX IF NOT EXISTS messenger_messages_channel ON messages(channel_id,id);
       CREATE TABLE IF NOT EXISTS reactions(message_id TEXT NOT NULL REFERENCES messages(id),author_id TEXT NOT NULL,author_kind TEXT NOT NULL CHECK(author_kind IN ('human','agent')),emoji TEXT NOT NULL,PRIMARY KEY(message_id,author_id,author_kind,emoji));
       CREATE TABLE IF NOT EXISTS read_cursors(channel_id TEXT NOT NULL REFERENCES channels(id),reader_id TEXT NOT NULL,reader_kind TEXT NOT NULL CHECK(reader_kind IN ('human','agent')),last_message_id TEXT NOT NULL REFERENCES messages(id),updated_at INTEGER NOT NULL,PRIMARY KEY(channel_id,reader_id,reader_kind));
       CREATE TABLE IF NOT EXISTS thread_read_cursors(thread_root_id TEXT NOT NULL,reader_id TEXT NOT NULL,reader_kind TEXT NOT NULL CHECK(reader_kind IN ('human','agent')),last_message_id TEXT NOT NULL,updated_at INTEGER NOT NULL,PRIMARY KEY(thread_root_id,reader_id,reader_kind));
       CREATE TABLE IF NOT EXISTS attachments(id TEXT PRIMARY KEY,message_id TEXT REFERENCES messages(id),name TEXT NOT NULL,mime TEXT NOT NULL,size INTEGER NOT NULL,sha256 TEXT NOT NULL,path TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS approvals(message_id TEXT PRIMARY KEY REFERENCES messages(id),plan_code TEXT NOT NULL,step_code TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected')),decided_by TEXT,decided_at INTEGER);
+      CREATE TABLE IF NOT EXISTS approvals(message_id TEXT PRIMARY KEY REFERENCES messages(id),plan_code TEXT NOT NULL,step_code TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected','invalidated_by_edit','invalidated_by_delete')),decided_by TEXT,decided_at INTEGER,approved_body_sha256 TEXT DEFAULT NULL,decision_method TEXT DEFAULT NULL CHECK(decision_method IS NULL OR decision_method IN ('button','code','reply_allowlist')),decision_message_id TEXT DEFAULT NULL REFERENCES messages(id));
       CREATE TABLE IF NOT EXISTS watch_state(message_id TEXT NOT NULL REFERENCES messages(id),target_id TEXT NOT NULL,stage TEXT NOT NULL DEFAULT 'none',updated_at INTEGER NOT NULL,PRIMARY KEY(message_id,target_id));
       CREATE TABLE IF NOT EXISTS human_names(id TEXT PRIMARY KEY,name TEXT NOT NULL,updated_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS messenger_events(id INTEGER PRIMARY KEY AUTOINCREMENT,type TEXT NOT NULL,data TEXT NOT NULL,created_at INTEGER NOT NULL);
@@ -516,6 +551,7 @@ export class MessengerStore {
     this.migrateKindColumn('read_cursors','reader_kind',`CREATE TABLE read_cursors(channel_id TEXT NOT NULL REFERENCES channels(id),reader_id TEXT NOT NULL,reader_kind TEXT NOT NULL CHECK(reader_kind IN ('human','agent')),last_message_id TEXT NOT NULL REFERENCES messages(id),updated_at INTEGER NOT NULL,PRIMARY KEY(channel_id,reader_id,reader_kind))`,'channel_id,reader_id,last_message_id,updated_at');
     this.migrateBridgeColumns();
     this.migrateMessageColumns();
+    this.migrateApprovalsColumns();
     this.migrateChannelColumns();
     this.migrateGroupColumns();
     for (const name of ['업무-요청', '사내-인프라', '자유']) {
@@ -635,7 +671,7 @@ export class MessengerStore {
   /** Idempotent startup migration: backfill historical #업무-요청 single-code approval forms into `approvals`. */
   backfillSingleCodeApprovals(): number {
     const messages = this.db.prepare(
-      'SELECT id, author_id, author_kind, body, reply_to_id, created_at FROM messages WHERE channel_id=? AND deleted_at IS NULL ORDER BY id ASC',
+      'SELECT id, author_id, author_kind, body, reply_to_id, created_at, edited_at, edit_version, deleted_at FROM messages WHERE channel_id=? ORDER BY id ASC',
     ).all(APPROVAL_CHANNEL) as Array<{
       id: string;
       author_id: string;
@@ -643,6 +679,9 @@ export class MessengerStore {
       body: string;
       reply_to_id: string | null;
       created_at: number;
+      edited_at: number | null;
+      edit_version: number | null;
+      deleted_at: number | null;
     }>;
     if (messages.length === 0) return 0;
     const existingRows = this.db.prepare('SELECT message_id FROM approvals').all() as Array<{ message_id: string }>;
@@ -654,13 +693,22 @@ export class MessengerStore {
       status: 'pending' | 'approved' | 'rejected';
       decidedBy: string | null;
       decidedAt: number | null;
+      approvedBodySha256: string | null;
+      decisionMethod: ApprovalDecisionMethod | null;
+      decisionMessageId: string | null;
     }> = [];
+    const isEditedRow = (r: { edited_at: unknown; edit_version: unknown }): boolean =>
+      (r.edited_at !== null && r.edited_at !== undefined) || Number(r.edit_version ?? 0) > 0;
     for (let i = 0; i < messages.length; i++) {
       const msg = messages[i];
       const msgId = String(msg.id);
       if (existingIds.has(msgId)) continue;
+      if (msg.deleted_at !== null && msg.deleted_at !== undefined) continue;
       const msgBody = String(msg.body ?? '');
       if (!isApprovalForm(msgBody)) continue;
+      // Zero backfill of historical already-edited forms: an edited form never
+      // becomes approved from history; a fresh form is required instead.
+      if (isEditedRow(msg)) continue;
       let extracted = extractApprovalCodes(msgBody, true);
       let codeMsgIdx = i;
       if (!extracted && i + 1 < messages.length) {
@@ -669,6 +717,8 @@ export class MessengerStore {
         if (
           String(next.author_id) === String(msg.author_id) &&
           String(next.author_kind) === String(msg.author_kind) &&
+          (next.deleted_at === null || next.deleted_at === undefined) &&
+          !isEditedRow(next) &&
           !isApprovalForm(nextBody)
         ) {
           extracted = extractApprovalCodes(nextBody, false);
@@ -679,6 +729,9 @@ export class MessengerStore {
       let status: 'pending' | 'approved' | 'rejected' = 'pending';
       let decidedBy: string | null = null;
       let decidedAt: number | null = null;
+      let approvedBodySha256: string | null = null;
+      let decisionMethod: ApprovalDecisionMethod | null = null;
+      let decisionMessageId: string | null = null;
       const singleTokenRe = extracted.stepCode === ''
         ? new RegExp(`(?<![A-Z0-9-])${escapeMentionRegExp(extracted.planCode)}(?![A-Z0-9-])`)
         : null;
@@ -686,6 +739,10 @@ export class MessengerStore {
       for (let k = codeMsgIdx + 1; k < messages.length; k++) {
         const cand = messages[k];
         if (String(cand.author_kind) !== 'human') continue;
+        if (cand.deleted_at !== null && cand.deleted_at !== undefined) continue;
+        // Edited decision replies never backfill: history must show the reply
+        // as it was decided.
+        if (isEditedRow(cand)) continue;
         const candBody = String(cand.body ?? '');
         if (isApprovalForm(candBody)) continue;
         const cleaned = stripCodeBlocksAndUrls(candBody).trim();
@@ -712,6 +769,9 @@ export class MessengerStore {
         status = decision === 'reject' ? 'rejected' : 'approved';
         decidedBy = String(cand.author_id);
         decidedAt = Number(cand.created_at);
+        approvedBodySha256 = sha256HexBody(msgBody);
+        decisionMethod = isDirectReply ? 'reply_allowlist' : 'code';
+        decisionMessageId = String(cand.id);
         break;
       }
       toInsert.push({
@@ -721,6 +781,9 @@ export class MessengerStore {
         status,
         decidedBy,
         decidedAt,
+        approvedBodySha256,
+        decisionMethod,
+        decisionMessageId,
       });
       existingIds.add(msgId);
     }
@@ -728,11 +791,11 @@ export class MessengerStore {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const stmt = this.db.prepare(
-        'INSERT OR IGNORE INTO approvals(message_id,plan_code,step_code,status,decided_by,decided_at) VALUES (?,?,?,?,?,?)',
+        'INSERT OR IGNORE INTO approvals(message_id,plan_code,step_code,status,decided_by,decided_at,approved_body_sha256,decision_method,decision_message_id) VALUES (?,?,?,?,?,?,?,?,?)',
       );
       let inserted = 0;
       for (const row of toInsert) {
-        const res = stmt.run(row.messageId, row.planCode, row.stepCode, row.status, row.decidedBy, row.decidedAt);
+        const res = stmt.run(row.messageId, row.planCode, row.stepCode, row.status, row.decidedBy, row.decidedAt, row.approvedBodySha256, row.decisionMethod, row.decisionMessageId);
         inserted += Number(res.changes ?? 0);
       }
       this.db.exec('COMMIT');
@@ -785,6 +848,53 @@ export class MessengerStore {
     if (!cols.some(c => c.name === 'deleted_by')) this.db.exec('ALTER TABLE messages ADD COLUMN deleted_by TEXT DEFAULT NULL');
     if (!cols.some(c => c.name === 'thread_title')) this.db.exec('ALTER TABLE messages ADD COLUMN thread_title TEXT');
     if (!cols.some(c => c.name === 'thread_owner_agent_id')) this.db.exec('ALTER TABLE messages ADD COLUMN thread_owner_agent_id TEXT');
+    // P1-3: monotonic edit version + frozen reply-parent fingerprint (A->B->A detectable).
+    if (!cols.some(c => c.name === 'edit_version')) this.db.exec('ALTER TABLE messages ADD COLUMN edit_version INTEGER NOT NULL DEFAULT 0');
+    if (!cols.some(c => c.name === 'reply_parent_body_sha256')) this.db.exec('ALTER TABLE messages ADD COLUMN reply_parent_body_sha256 TEXT DEFAULT NULL');
+    if (!cols.some(c => c.name === 'reply_parent_edit_version')) this.db.exec('ALTER TABLE messages ADD COLUMN reply_parent_edit_version INTEGER DEFAULT NULL');
+  }
+  /**
+   * P1-3: approvals CHECK migration + decision provenance columns.
+   * Existing DBs carry CHECK(status IN ('pending','approved','rejected')): rebuild
+   * the table so 'invalidated_by_edit'/'invalidated_by_delete' fit, preserving
+   * every row (zero backfill of historical already-edited forms happens here;
+   * backfillSingleCodeApprovals refuses edited forms on its own).
+   */
+  private migrateApprovalsColumns() {
+    const cols = this.db.prepare('PRAGMA table_info(approvals)').all() as Array<{ name: string }>;
+    if (cols.length === 0) return;
+    const tableRow = this.db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='approvals'").get() as { sql?: string } | undefined;
+    const tableSql = String(tableRow?.sql ?? '');
+    const needsCheckWidening = !/invalidated_by_edit/.test(tableSql);
+    const hasBodySha = cols.some(c => c.name === 'approved_body_sha256');
+    const hasMethod = cols.some(c => c.name === 'decision_method');
+    const hasDecisionMsg = cols.some(c => c.name === 'decision_message_id');
+    if (!needsCheckWidening && hasBodySha && hasMethod && hasDecisionMsg) return;
+    this.db.exec('PRAGMA foreign_keys=OFF;');
+    try {
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        this.db.exec(`CREATE TABLE approvals_new(message_id TEXT PRIMARY KEY REFERENCES messages(id),plan_code TEXT NOT NULL,step_code TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected','invalidated_by_edit','invalidated_by_delete')),decided_by TEXT,decided_at INTEGER,approved_body_sha256 TEXT DEFAULT NULL,decision_method TEXT DEFAULT NULL CHECK(decision_method IS NULL OR decision_method IN ('button','code','reply_allowlist')),decision_message_id TEXT DEFAULT NULL REFERENCES messages(id))`);
+        const copyCols = ['message_id', 'plan_code', 'step_code', 'status', 'decided_by', 'decided_at'];
+        if (hasBodySha) copyCols.push('approved_body_sha256');
+        if (hasMethod) copyCols.push('decision_method');
+        if (hasDecisionMsg) copyCols.push('decision_message_id');
+        const list = copyCols.join(',');
+        this.db.exec(`INSERT INTO approvals_new(${list}) SELECT ${list} FROM approvals`);
+        this.db.exec('DROP TABLE approvals');
+        this.db.exec('ALTER TABLE approvals_new RENAME TO approvals');
+        const violations = this.db.prepare('PRAGMA foreign_key_check(approvals)').all();
+        if (violations.length > 0) {
+          throw new Error(`Foreign key check failed during approvals migration: ${JSON.stringify(violations)}`);
+        }
+        this.db.exec('COMMIT');
+      } catch (err) {
+        try { this.db.exec('ROLLBACK'); } catch {}
+        throw err;
+      }
+    } finally {
+      this.db.exec('PRAGMA foreign_keys=ON;');
+    }
   }
   private migrateChannelColumns() {
     const chCols = this.db.prepare('PRAGMA table_info(channels)').all();
@@ -1364,9 +1474,33 @@ export class MessengerStore {
     const isDeleted = row.deleted_at !== null && row.deleted_at !== undefined;
     const reactions = this.db.prepare('SELECT emoji,count(*) AS count,max(author_id=? AND author_kind=?) AS mine FROM reactions WHERE message_id=? GROUP BY emoji ORDER BY emoji').all(reader.id,reader.kind,id).map(r => ({emoji: String(r.emoji),count: Number(r.count),mine: Boolean(r.mine)}));
     const attachments = this.db.prepare('SELECT id,message_id,name,mime,size,sha256 FROM attachments WHERE message_id=?').all(id);
-    const approval = this.db.prepare('SELECT plan_code,step_code,status,decided_by,decided_at FROM approvals WHERE message_id=?').get(id) ?? null;
+    const approvalRow = this.db.prepare('SELECT plan_code,step_code,status,decided_by,decided_at,approved_body_sha256,decision_method,decision_message_id FROM approvals WHERE message_id=?').get(id) as any;
+    const approval = approvalRow ? {
+      plan_code: String(approvalRow.plan_code),
+      step_code: String(approvalRow.step_code),
+      status: String(approvalRow.status),
+      decided_by: approvalRow.decided_by === null || approvalRow.decided_by === undefined ? null : String(approvalRow.decided_by),
+      decided_at: approvalRow.decided_at === null || approvalRow.decided_at === undefined ? null : Number(approvalRow.decided_at),
+      approved_body_sha256: approvalRow.approved_body_sha256 === null || approvalRow.approved_body_sha256 === undefined ? null : String(approvalRow.approved_body_sha256),
+      decision_method: approvalRow.decision_method === null || approvalRow.decision_method === undefined ? null : String(approvalRow.decision_method),
+      decision_message_id: approvalRow.decision_message_id === null || approvalRow.decision_message_id === undefined ? null : String(approvalRow.decision_message_id),
+    } : null;
+    // Origin-context depth (P1-1): total non-deleted replies rooted here, no
+    // min_created_at floor, so saturated threads still report full depth.
+    const threadCountRow = this.db.prepare('SELECT COUNT(*) AS cnt FROM messages WHERE thread_root_id=? AND deleted_at IS NULL').get(id) as any;
     const named = row.author_kind === 'human' ? this.db.prepare('SELECT name FROM human_names WHERE id=?').get(String(row.author_id)) : undefined;
-    return { ...row, body: isDeleted ? '' : String(row.body), author_name: named ? String(named.name) : null, reactions, attachments, approval } as unknown as MessengerMessage;
+    return {
+      ...row,
+      body: isDeleted ? '' : String(row.body),
+      edit_version: Number(row.edit_version ?? 0),
+      reply_parent_body_sha256: row.reply_parent_body_sha256 === null || row.reply_parent_body_sha256 === undefined ? null : String(row.reply_parent_body_sha256),
+      reply_parent_edit_version: row.reply_parent_edit_version === null || row.reply_parent_edit_version === undefined ? null : Number(row.reply_parent_edit_version),
+      explicit_thread_reply_count: Number(threadCountRow?.cnt ?? 0),
+      author_name: named ? String(named.name) : null,
+      reactions,
+      attachments,
+      approval,
+    } as unknown as MessengerMessage;
   }
   private mapAuditMessageRow(row: any): MessengerMessageAuditRecord {
     return {
@@ -1427,11 +1561,21 @@ export class MessengerStore {
   rememberHumanName(id: string, name: string) {
     this.db.prepare('INSERT INTO human_names VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,updated_at=excluded.updated_at WHERE name<>excluded.name').run(id,name,this.now());
   }
-  messages(channelId: string, reader: MessengerAuthor, before?: string, limit = 50, teamSlug?: string | null): MessengerMessage[] {
+  messages(channelId: string, reader: MessengerAuthor, before?: string, limit = 50, teamSlug?: string | null, since?: string): MessengerMessage[] {
     if (!this.canAccess(channelId, reader, teamSlug ?? null)) fail('Channel membership required', 403);
     const minTs = this.minCreatedAtOf(reader);
-    const rows = this.db.prepare('SELECT m.id FROM messages m JOIN channels c ON c.id=m.channel_id WHERE m.channel_id=? AND c.deleted_at IS NULL AND (? IS NULL OR m.created_at >= ?) AND (? IS NULL OR m.id<?) ORDER BY m.id DESC LIMIT ?').all(channelId, minTs, minTs, before ?? null,before ?? null,Math.max(1,Math.min(MAX_LIST_LIMIT,Math.trunc(limit) || 50)));
-    return rows.reverse().map(row => this.message(String(row.id),reader)!).filter(Boolean);
+    const clamped = Math.max(1, Math.min(MAX_LIST_LIMIT, Math.trunc(limit) || 50));
+    const range = 'm.channel_id=? AND c.deleted_at IS NULL AND (? IS NULL OR m.created_at >= ?) AND (? IS NULL OR m.id<?) AND (? IS NULL OR m.id>?)';
+    const args = [channelId, minTs, minTs, before ?? null, before ?? null, since ?? null, since ?? null];
+    // P1-1: `since`-only walks forward (oldest first) so saturated histories
+    // page without truncation; every other shape keeps the legacy
+    // newest-window (DESC + reverse to oldest-first) behavior.
+    if (since && !before) {
+      const rows = this.db.prepare(`SELECT m.id FROM messages m JOIN channels c ON c.id=m.channel_id WHERE ${range} ORDER BY m.id ASC LIMIT ?`).all(...args, clamped);
+      return rows.map(row => this.message(String(row.id), reader)!).filter(Boolean);
+    }
+    const rows = this.db.prepare(`SELECT m.id FROM messages m JOIN channels c ON c.id=m.channel_id WHERE ${range} ORDER BY m.id DESC LIMIT ?`).all(...args, clamped);
+    return rows.reverse().map(row => this.message(String(row.id), reader)!).filter(Boolean);
   }
   listMessagesFiltered(reader: MessengerAuthor, opts: MessageFilterOptions & { teamSlug?: string | null } = {}): FilteredMessengerMessage[] {
     const rawLimit = opts.limit === undefined ? 50 : Number(opts.limit);
@@ -1545,14 +1689,26 @@ export class MessengerStore {
     } else if (parent?.thread_root_id) {
       threadRootId = parent.thread_root_id;
     }
+    // P1-3: freeze the parent fingerprint on every reply write. Later parent
+    // edits (even A->B->A) change edit_version, so live verification can tell
+    // the parent the reply approved from the parent that exists now.
+    let replyParentSha: string | null = null;
+    let replyParentEv: number | null = null;
+    if (replyTo) {
+      const parentRaw = this.db.prepare('SELECT body, edit_version FROM messages WHERE id=?').get(replyTo) as any;
+      if (parentRaw) {
+        replyParentSha = sha256HexBody(String(parentRaw.body ?? ''));
+        replyParentEv = Number(parentRaw.edit_version ?? 0);
+      }
+    }
     const id = ulid(this.now());
     const sp = `sp_msg_${++this.savepointSeq}`;
     let resolvedApproval: ResolvedApprovalResult | undefined;
     this.db.exec(`SAVEPOINT ${sp}`);
     try {
       try {
-        this.db.prepare('INSERT INTO messages(id,channel_id,author_id,author_kind,body,reply_to_id,thread_root_id,created_at,edited_at,txn_id,task_id,thread_title,thread_owner_agent_id) VALUES (?,?,?,?,?,?,?,?,NULL,?,?,?,?)')
-          .run(id,channelId,author.id,author.kind,body,replyTo ?? null,threadRootId,this.now(),opts?.txnId ?? null,opts?.taskId ?? null,opts?.threadTitle ?? null,opts?.threadOwnerAgentId ?? null);
+        this.db.prepare('INSERT INTO messages(id,channel_id,author_id,author_kind,body,reply_to_id,thread_root_id,created_at,edited_at,edit_version,reply_parent_body_sha256,reply_parent_edit_version,txn_id,task_id,thread_title,thread_owner_agent_id) VALUES (?,?,?,?,?,?,?,?,NULL,0,?,?,?,?,?,?)')
+          .run(id,channelId,author.id,author.kind,body,replyTo ?? null,threadRootId,this.now(),replyParentSha,replyParentEv,opts?.txnId ?? null,opts?.taskId ?? null,opts?.threadTitle ?? null,opts?.threadOwnerAgentId ?? null);
       } catch (err: unknown) {
         const e = err as { code?: string; errcode?: number; message?: string } | null;
         const errMsg = String(e?.message ?? '');
@@ -1589,22 +1745,27 @@ export class MessengerStore {
         if (target) this.db.prepare('INSERT OR IGNORE INTO approvals(message_id,plan_code,step_code) VALUES (?,?,?)').run(target,codes.planCode,codes.stepCode);
       }
       if (!opts?.skipTextApproval && author.kind === 'human' && isApprovalCh && !formFlag) {
+        // P1-3: only a pristine (never edited, never deleted) form accepts a
+        // live decision. An edited/deleted form (or decision reply) forces a
+        // fresh approval form instead.
+        const isPristineFormRow = (r: { edited_at?: number | null; edit_version?: number | null; deleted_at?: number | null } | undefined): boolean =>
+          Boolean(r) && (r!.edited_at === null || r!.edited_at === undefined) && Number(r!.edit_version ?? 0) === 0 && (r!.deleted_at === null || r!.deleted_at === undefined);
         const pendingReplyRow = replyTo
           ? (this.db.prepare(
-              "SELECT a.message_id, a.plan_code, a.step_code, m.body FROM approvals a JOIN messages m ON m.id=a.message_id WHERE a.message_id=? AND a.status='pending' AND m.channel_id=? AND m.deleted_at IS NULL",
-            ).get(replyTo, channelId) as { message_id: string; plan_code: string; step_code: string; body: string } | undefined)
+              "SELECT a.message_id, a.plan_code, a.step_code, m.body, m.edited_at, m.edit_version, m.deleted_at FROM approvals a JOIN messages m ON m.id=a.message_id WHERE a.message_id=? AND a.status='pending' AND m.channel_id=? AND m.deleted_at IS NULL AND m.edited_at IS NULL AND COALESCE(m.edit_version, 0) = 0",
+            ).get(replyTo, channelId) as { message_id: string; plan_code: string; step_code: string; body: string; edited_at: number | null; edit_version: number | null; deleted_at: number | null } | undefined)
           : undefined;
         const parsed = parseHumanApprovalText(body, Boolean(pendingReplyRow));
         if (parsed) {
-          type PendingApprovalRow = { message_id: string; plan_code: string; step_code: string; body: string };
+          type PendingApprovalRow = { message_id: string; plan_code: string; step_code: string; body: string; edited_at: number | null; edit_version: number | null; deleted_at: number | null };
           let targetRow: PendingApprovalRow | undefined;
           if (parsed.planCode !== undefined && parsed.stepCode !== undefined && parsed.stepCode !== '') {
             targetRow = this.db.prepare(
-              "SELECT a.message_id, a.plan_code, a.step_code, m.body FROM approvals a JOIN messages m ON m.id=a.message_id WHERE m.channel_id=? AND a.plan_code=? AND a.step_code=? AND a.status='pending' AND a.message_id!=? AND m.deleted_at IS NULL ORDER BY a.message_id DESC LIMIT 1",
+              "SELECT a.message_id, a.plan_code, a.step_code, m.body, m.edited_at, m.edit_version, m.deleted_at FROM approvals a JOIN messages m ON m.id=a.message_id WHERE m.channel_id=? AND a.plan_code=? AND a.step_code=? AND a.status='pending' AND a.message_id!=? AND m.deleted_at IS NULL AND m.edited_at IS NULL AND COALESCE(m.edit_version, 0) = 0 ORDER BY a.message_id DESC LIMIT 1",
             ).get(channelId, parsed.planCode, parsed.stepCode, id) as PendingApprovalRow | undefined;
           } else if (parsed.singleCodes && parsed.singleCodes.length > 0) {
             const findPendingSingle = this.db.prepare(
-              "SELECT a.message_id, a.plan_code, a.step_code, m.body FROM approvals a JOIN messages m ON m.id=a.message_id WHERE m.channel_id=? AND a.plan_code=? AND a.step_code='' AND a.status='pending' AND a.message_id!=? AND m.deleted_at IS NULL ORDER BY a.message_id DESC LIMIT 1",
+              "SELECT a.message_id, a.plan_code, a.step_code, m.body, m.edited_at, m.edit_version, m.deleted_at FROM approvals a JOIN messages m ON m.id=a.message_id WHERE m.channel_id=? AND a.plan_code=? AND a.step_code='' AND a.status='pending' AND a.message_id!=? AND m.deleted_at IS NULL AND m.edited_at IS NULL AND COALESCE(m.edit_version, 0) = 0 ORDER BY a.message_id DESC LIMIT 1",
             );
             const matchedRows: PendingApprovalRow[] = [];
             for (const code of parsed.singleCodes) {
@@ -1629,11 +1790,15 @@ export class MessengerStore {
           } else {
             targetRow = pendingReplyRow;
           }
-          if (targetRow) {
+          if (targetRow && isPristineFormRow(targetRow)) {
             const nextStatus = parsed.decision === 'approve' ? 'approved' : 'rejected';
+            // Direct replies to the form resolve via the reply allowlist, exact
+            // channel codes via the code path; the new message id is the
+            // decision message in both cases.
+            const method: ApprovalDecisionMethod = replyTo && String(targetRow.message_id) === String(replyTo) ? 'reply_allowlist' : 'code';
             const changed = this.db.prepare(
-              "UPDATE approvals SET status=?, decided_by=?, decided_at=? WHERE message_id=? AND status='pending'",
-            ).run(nextStatus, author.id, this.now(), targetRow.message_id);
+              "UPDATE approvals SET status=?, decided_by=?, decided_at=?, approved_body_sha256=?, decision_method=?, decision_message_id=? WHERE message_id=? AND status='pending'",
+            ).run(nextStatus, author.id, this.now(), sha256HexBody(String(targetRow.body ?? '')), method, id, targetRow.message_id);
             if (changed.changes > 0) {
               resolvedApproval = {
                 messageId: String(targetRow.message_id),
@@ -1913,7 +2078,13 @@ export class MessengerStore {
         fail('Cannot edit a deleted message', 409);
       }
       const ts = this.now();
-      this.db.prepare('UPDATE messages SET body=?, edited_at=? WHERE id=?').run(body, ts, messageId);
+      // P1-3: the same UPDATE always bumps edit_version, so A->B->A round
+      // trips stay detectable against frozen reply_parent fingerprints.
+      this.db.prepare('UPDATE messages SET body=?, edited_at=?, edit_version = COALESCE(edit_version, 0) + 1 WHERE id=?').run(body, ts, messageId);
+      // P1-3: an edited approval form (pending AND approved) or an edited
+      // decision reply moves the approval to invalidated_by_edit at once.
+      this.db.prepare("UPDATE approvals SET status='invalidated_by_edit' WHERE message_id=? AND status IN ('pending','approved')").run(messageId);
+      this.db.prepare("UPDATE approvals SET status='invalidated_by_edit' WHERE decision_message_id=? AND status='approved'").run(messageId);
       this.db.prepare('DELETE FROM message_mentions WHERE message_id=?').run(messageId);
       const mentions = extractMentions(body, this.effectiveRoles());
       if (mentions.length > 0) {
@@ -1946,6 +2117,10 @@ export class MessengerStore {
       if (row.deleted_at === null || row.deleted_at === undefined) {
         const ts = this.now();
         this.db.prepare('UPDATE messages SET deleted_at=?, deleted_by=? WHERE id=?').run(ts, actor.id, messageId);
+        // P1-3: a deleted approval form (pending AND approved) or a deleted
+        // decision reply moves the approval to invalidated_by_delete at once.
+        this.db.prepare("UPDATE approvals SET status='invalidated_by_delete' WHERE message_id=? AND status IN ('pending','approved')").run(messageId);
+        this.db.prepare("UPDATE approvals SET status='invalidated_by_delete' WHERE decision_message_id=? AND status='approved'").run(messageId);
         this.db.prepare('DELETE FROM message_mentions WHERE message_id=?').run(messageId);
         this.db.prepare('DELETE FROM channel_pins WHERE message_id=?').run(messageId);
         this.db.prepare('DELETE FROM watch_state WHERE message_id=?').run(messageId);
@@ -2058,10 +2233,18 @@ export class MessengerStore {
     if (decision !== 'approve' && decision !== 'reject') fail('Invalid decision');
     const message = this.message(id,author);
     if (!message?.approval || !this.isApprovalChannelId(message.channel_id) || !isApprovalForm(message.body)) fail('Approval form required');
+    // P1-3: invalidated approvals stay terminal across all 3 paths. The audit
+    // mirror is never written for them (decisions-service checks first too).
+    if (message.approval.status === 'invalidated_by_edit' || message.approval.status === 'invalidated_by_delete') fail('APPROVAL_INVALIDATED',409);
     if (message.approval.status !== 'pending') fail('Approval already decided',409);
+    // A form that was edited or deleted after the approval row was read (or via
+    // a path that skipped invalidation) cannot be decided by button: fail
+    // closed instead of recording an approval on a changed form.
+    if ((message.edited_at !== null && message.edited_at !== undefined) || Number(message.edit_version ?? 0) > 0) fail('APPROVAL_INVALIDATED',409);
+    if (message.deleted_at !== null && message.deleted_at !== undefined) fail('APPROVAL_INVALIDATED',409);
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      const changed = this.db.prepare("UPDATE approvals SET status=?,decided_by=?,decided_at=? WHERE message_id=? AND status='pending'").run(decision === 'approve' ? 'approved' : 'rejected',author.id,this.now(),id);
+      const changed = this.db.prepare("UPDATE approvals SET status=?,decided_by=?,decided_at=?,approved_body_sha256=?,decision_method='button',decision_message_id=NULL WHERE message_id=? AND status='pending'").run(decision === 'approve' ? 'approved' : 'rejected',author.id,this.now(),sha256HexBody(String(message.body ?? '')),id);
       if (!changed.changes) fail('Approval already decided',409);
       this.db.exec('COMMIT');
       return {message: this.message(id,author)!};
@@ -2676,6 +2859,7 @@ export class MessengerStore {
     actor: MessengerAuthor,
     limit = 200,
     teamSlug?: string | null,
+    cursors?: { before?: string; since?: string },
   ): { root: MessengerMessage; messages: MessengerMessage[] } {
     if (!this.canAccess(channelId, actor, teamSlug)) fail('Channel access denied', 403);
     const rootRow = this.db
@@ -2686,11 +2870,19 @@ export class MessengerStore {
     if (!root) fail('Thread not found', 404);
     const clampedLimit = Math.max(1, Math.min(Math.max(MAX_LIST_LIMIT, 200), Math.trunc(limit) || 200));
     const minTs = this.minCreatedAtOf(actor);
-    const replyRows = this.db
-      .prepare(
-        'SELECT id FROM messages WHERE channel_id=? AND id!=? AND (thread_root_id=? OR reply_to_id=?) AND deleted_at IS NULL AND (? IS NULL OR created_at >= ?) ORDER BY id ASC LIMIT ?',
-      )
-      .all(channelId, rootId, rootId, rootId, minTs, minTs, clampedLimit);
+    const before = cursors?.before ?? null;
+    const since = cursors?.since ?? null;
+    // Saturated threads (630+ messages) page without truncation: the default
+    // and `since` shapes walk forward (oldest first); a lone `before` returns
+    // the newest window below the cursor. Results always ascend by id.
+    const range = 'channel_id=? AND id!=? AND (thread_root_id=? OR reply_to_id=?) AND deleted_at IS NULL AND (? IS NULL OR created_at >= ?) AND (? IS NULL OR id<?) AND (? IS NULL OR id>?)';
+    const args = [channelId, rootId, rootId, rootId, minTs, minTs, before, before, since, since];
+    if (before && !since) {
+      const replyRows = this.db.prepare(`SELECT id FROM messages WHERE ${range} ORDER BY id DESC LIMIT ?`).all(...args, clampedLimit);
+      const messages = replyRows.reverse().map((row) => this.message(String(row.id), actor)!).filter(Boolean);
+      return { root, messages };
+    }
+    const replyRows = this.db.prepare(`SELECT id FROM messages WHERE ${range} ORDER BY id ASC LIMIT ?`).all(...args, clampedLimit);
     const messages = replyRows.map((row) => this.message(String(row.id), actor)!).filter(Boolean);
     return { root, messages };
   }
