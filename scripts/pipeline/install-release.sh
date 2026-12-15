@@ -47,6 +47,24 @@ mkdir -p "$PREFIX/releases"
 TS="$(date -u +%Y%m%dT%H%M%SZ)-$$"
 DEST="$PREFIX/releases/$(basename "$RELEASE")-$TS"
 cp -a "$RELEASE" "$DEST"
+REL_REAL="$(realpath -e "$RELEASE")"
+LOCK_SRC=""
+if [[ -f "$REL_REAL/vendor/ledger-lock.mjs" ]]; then
+  LOCK_SRC="$REL_REAL/vendor/ledger-lock.mjs"
+elif [[ -f "$REL_REAL/../../packages/core/ledger-lock.mjs" ]]; then
+  LOCK_SRC="$REL_REAL/../../packages/core/ledger-lock.mjs"
+fi
+if [[ -n "$LOCK_SRC" ]]; then
+  mkdir -p "$DEST/vendor"
+  cp -p "$LOCK_SRC" "$DEST/vendor/ledger-lock.mjs"
+fi
+if [[ -f "$DEST/pipeline-core.mjs" ]]; then
+  if ! TARGET_CORE="$DEST/pipeline-core.mjs" /usr/bin/env node -e 'import("node:url").then((u) => import(u.pathToFileURL(process.env.TARGET_CORE).href)).then(() => process.exit(0))' >/dev/null 2>&1; then
+    echo "result: failed code=RELEASE_IMPORT_VERIFY_FAILED dest=$DEST" >&2
+    rm -rf "$DEST"
+    exit 1
+  fi
+fi
 PREV=""
 if [[ -L "$PREFIX/current" ]]; then PREV="$(readlink "$PREFIX/current")"; fi
 ln -s "$DEST" "$PREFIX/.current.tmp.$$" && mv -Tf "$PREFIX/.current.tmp.$$" "$PREFIX/current"

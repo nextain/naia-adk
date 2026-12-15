@@ -392,7 +392,14 @@ export function createHttpTransport({ baseUrl, token, fetchImpl = globalThis.fet
   };
 }
 
-const isMain = process.argv[1] != null && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const isMain = (() => {
+  if (process.argv[1] == null) return false;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+})();
 if (isMain) {
   const opts = parseArgs(process.argv.slice(2));
   if (!opts.target || !opts.channel || !opts.kind || !opts['out-dir']) {
@@ -430,7 +437,7 @@ if (isMain) {
       process.exit(0);
     }
 
-    const apiBase = process.env.NAIA_MESSENGER_URL ?? process.env.NAIA_ORIGIN_API_BASE ?? '';
+    const apiBase = process.env.NAIA_ORIGIN_API_BASE || process.env.NAIA_MESSENGER_URL || '';
     const apiToken = process.env.NAIA_MESSENGER_TOKEN ?? '';
     if (!apiBase || !apiToken) {
       console.error('ORIGIN_TRANSPORT_MISSING (set NAIA_MESSENGER_URL and NAIA_MESSENGER_TOKEN)');
