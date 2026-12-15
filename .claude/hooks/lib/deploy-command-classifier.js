@@ -3205,24 +3205,53 @@ function interpreterScriptIndex(tokens) {
 }
 
 /** tokens 가 실행하려는 스크립트/실행 파일 경로를 꺼낸다(없으면 null). */
-function executedTargetWord(tokens) {
+const UNQUOTED_OUT_REDIR_OP_ONLY_RE = /^(?:\d+|&)?(?:>>|>\||>&|>)$/;
+const UNQUOTED_OUT_REDIR_TOKEN_RE = /^(?:\d+|&)?(?:>>|>\||>&|>)/;
+
+function executedTargetWord(tokens, assigns = null) {
 	if (!Array.isArray(tokens) || !tokens.length) return null;
-	const head = tokens[0] || "";
+	const redirQuoted = Array.isArray(tokens.redirOpQuoted) ? tokens.redirOpQuoted : null;
+	// Strip unquoted output redirections (leading or relocated trailing, e.g. `2>/dev/null`, `9>/run/.../lock`)
+	// while preserving input redirections (`<`, `<<`, `<<<`, `<&`, `<>`) and quoted filenames.
+	const eff = [];
+	const effQuoted = [];
+	for (let i = 0; i < tokens.length; i++) {
+		const tok = String(tokens[i] || "");
+		const isQuoted = Boolean(redirQuoted && redirQuoted[i]);
+		if (!isQuoted && UNQUOTED_OUT_REDIR_TOKEN_RE.test(tok)) {
+			if (UNQUOTED_OUT_REDIR_OP_ONLY_RE.test(tok)) {
+				if (i + 1 < tokens.length) {
+					i += 1;
+					continue;
+				}
+			} else {
+				continue;
+			}
+		}
+		eff.push(tokens[i]);
+		effQuoted.push(isQuoted);
+	}
+	if (!eff.length) return null;
+	eff.redirOpQuoted = effQuoted;
+	const head = eff[0] || "";
+	if (Array.isArray(assigns) && assigns.some((a) => /\$\{[^}]*$/.test(String(a || ""))) && head.includes("}") && !head.includes("{")) {
+		return null;
+	}
 	const headBase = path.basename(head);
 	if (SHELLS.test(head)) {
-		const inv = require("./effective-argv.js").shellInvocation(tokens);
+		const inv = require("./effective-argv.js").shellInvocation(eff);
 		if (inv.noexec || inv.script < 0) return null;
-		return { target: tokens[inv.script], kind: "shell" };
+		return { target: eff[inv.script], kind: "shell" };
 	}
 	if (headBase === "source" || headBase === ".") {
 		const { sourceTargetIndex } = require("./effective-argv.js");
-		const idx = sourceTargetIndex(tokens);
-		return idx >= 0 && tokens[idx] ? { target: tokens[idx], kind: "shell" } : null;
+		const idx = sourceTargetIndex(eff);
+		return idx >= 0 && eff[idx] ? { target: eff[idx], kind: "shell" } : null;
 	}
 	if (INTERPRETERS.test(head)) {
-		const idx = interpreterScriptIndex(tokens);
-		if (idx >= 0 && tokens[idx]) {
-			let target = tokens[idx];
+		const idx = interpreterScriptIndex(eff);
+		if (idx >= 0 && eff[idx]) {
+			let target = eff[idx];
 			if (/^php(?:\.exe)?$/i.test(headBase)) {
 				const eqM = target.match(/^--(?:file|process-file)=([\s\S]+)$/);
 				if (eqM) target = eqM[1];
@@ -3284,7 +3313,7 @@ function classifyRegisteredAllowedCommands(command, clause, tokens, dir, root, c
 	if (!cfg || !cfg.services || typeof cfg.services !== "object") return hits;
 	const { canonicalTargetPath } = require("./deploy-readiness.js");
 	const { resolvePathWord, fdStdinSpec, extractReadSubFile } = require("./effective-argv.js");
-	const execWord = executedTargetWord(tokens);
+	const execWord = executedTargetWord(tokens, entry && entry.assigns);
 	const isStdinExec = !execWord || fdStdinSpec(execWord.target, dir || root, "", true) || extractReadSubFile(execWord.target);
 	const canExecList = [];
 	if (execWord && !isStdinExec) {
@@ -3377,7 +3406,7 @@ function extractCommandTargets(command, cwd) {
 				for (const sf of e.stdinSourceFiles) addTarget(sf, cDir, { allowSpaces: true, reportError: depth === 0 });
 			}
 			const tokens = Array.isArray(e.argv) ? e.argv : [];
-			const execWord = executedTargetWord(tokens);
+			const execWord = executedTargetWord(tokens, e.assigns);
 			if (execWord && !fdStdinSpec(execWord.target, cDir, cDir, e.dirKnown !== false)) {
 				const subExec = extractReadSubFile(execWord.target);
 				if (subExec) {
@@ -3671,7 +3700,7 @@ function classifyUnresolvedScriptTargets(command, cwd) {
 			}
 			const tokens = Array.isArray(e.argv) ? e.argv : [];
 			const clause = clauseText(tokens, e.assigns);
-			const execWord = executedTargetWord(tokens);
+			const execWord = executedTargetWord(tokens, e.assigns);
 			if (execWord) {
 				const raw = execWord.target;
 				if (fdStdinSpec(raw, cDir, cDir, dirKnown)) {
