@@ -916,6 +916,7 @@ export const en = {
   "docs.reload": "Reload",
   "docs.reloading": "Reloading...",
   "docs.newVersionAction": "New version available · Reload",
+  "docs.newVersionNotice": "The document has been updated",
   "docs.newVersionEditingHint": "A newer version is available. Finish or cancel editing before reloading.",
   "docs.newVersionPublishHint": "A newer version is available. Close publish review before reloading.",
   "docs.reloadFailed": "Failed to reload document",

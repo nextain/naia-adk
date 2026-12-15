@@ -1837,6 +1837,22 @@ export function parseDocTargetFromUrl(url: string): { source: string; path: stri
 import { docHashFromResponse } from "../docs/doc-hash"
 import { inferKindFromPath, isBinaryMediaKind, type FileKind } from "../docs/kinds"
 
+// 문서 미리보기(DocPreview) 새로고침용: 서버 즉시 동기화를 되도록이면 요청한다.
+// 404·502·504·망 끊김은 모두 무시하고 거짓을 돌려준다.
+// (서버 쪽 POST /api/portal/docs/sync 는 따로 두며, 프론트는 body 없이 부른다.)
+export async function syncPortalDocs(fetchFn: typeof fetch = fetch): Promise<boolean> {
+  try {
+    const res = await fetchFn("/api/portal/docs/sync", {
+      method: "POST",
+      cache: "no-store",
+      credentials: "same-origin",
+    })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
 export async function resolveDocLink(
   key: string,
   fetchFn: typeof fetch = fetch,
