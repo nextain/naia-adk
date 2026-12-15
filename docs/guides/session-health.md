@@ -239,8 +239,8 @@ five-minute cycle by default, so no additional `systemd` timer or cron entry is 
 2. **Watcher unit failure monitoring (`watcherUnits`, enabled by default on live adapters):**
    On live `tmux`/`herdr` observer runs (or when `watcherUnits` is explicitly set to `true`
    or an object), `checkWatcherUnits` monitors `systemd --user` watcher units matching
-   `patterns` (default `["naia-*", "minho-*"]`, excluding transient worker units
-   `["*-worker-*", "worker-*"]`). When `watcherUnits` is omitted, `role` defaults to
+   `patterns` (default `["naia-*", "minho-*"]`, excluding transient worker/pipeline units
+   `["*-worker-*", "worker-*", "naia-pipeline-*"]`). When `watcherUnits` is omitted, `role` defaults to
    `roles[0].id` and `wakeDir` defaults to `<baselineRepo>/.agents/work/wake/<role>`. Set
    `"watcherUnits": false` to opt out, or run standalone via
    `node scripts/watcher-unit-health.mjs --config <file> [--dry]`:

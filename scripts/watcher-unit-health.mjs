@@ -3,7 +3,7 @@
  * Watcher systemd unit failure monitor (configured unit patterns, e.g. `naia-*`).
  *
  * - Inspects `systemd --user` watcher units matching configured patterns
- *   (default `['naia-*']` or `NAIA_WATCHER_UNIT_PATTERNS`, excluding transient worker units `*-worker-*`).
+ *   (default `['naia-*']` or `NAIA_WATCHER_UNIT_PATTERNS`, excluding transient worker/pipeline units `*-worker-*`, `worker-*`, `naia-pipeline-*`).
  * - Tracks consecutive failure count (`streak`) in state file (protected by `withPidLock`).
  * - When a unit is `failed` (`activeState === 'failed'`) OR reaches `N` consecutive
  *   failures (`streak >= failureThreshold`, default `N = 2`): writes a wake file into
@@ -30,7 +30,7 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 const digest = (s) => createHash('sha256').update(String(s)).digest('hex').slice(0, 24);
 
 export const DEFAULT_PATTERNS = ['naia-*'];
-export const DEFAULT_EXCLUDE_PATTERNS = ['*-worker-*', 'worker-*'];
+export const DEFAULT_EXCLUDE_PATTERNS = ['*-worker-*', 'worker-*', 'naia-pipeline-*'];
 
 export function resolveDefaultPatterns(env = process.env) {
   const raw = String(env?.NAIA_WATCHER_UNIT_PATTERNS ?? '').trim();

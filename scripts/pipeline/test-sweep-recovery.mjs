@@ -1324,6 +1324,95 @@ test('chain-next verdict FAIL writes .review-verdict-fail.json and sweep finaliz
   assert.equal(envAfter.q_attempt, 'q1', 'must NOT bump to q2');
 });
 
+test('chain-next browser-ut gate failures write .review-verdict-fail.json and sweep finalizes without q2 retry; transient reviewer crash remains retryable', () => {
+  const dir = tmp();
+  const ledgerDir = path.join(dir, 'ledger');
+  fs.mkdirSync(ledgerDir, { recursive: true });
+
+  const passReviewer = path.join(dir, 'rev-pass.sh');
+  fs.writeFileSync(passReviewer, '#!/usr/bin/env bash\necho "verdict: PASS"\n');
+  fs.chmodSync(passReviewer, 0o755);
+
+  const crashReviewer = path.join(dir, 'rev-crash.sh');
+  fs.writeFileSync(crashReviewer, '#!/usr/bin/env bash\necho "temporary 503" >&2\nexit 1\n');
+  fs.chmodSync(crashReviewer, 0o755);
+
+  // Case 1: BROWSER_UT_EVIDENCE_MISSING -> writes deterministic fail marker & sweep finalizes on q1
+  const WMiss = path.join(dir, 'w-editor-but-missing');
+  fs.mkdirSync(path.join(WMiss, '.launch'), { recursive: true });
+  fs.writeFileSync(path.join(WMiss, '.launch', 'meta.json'), JSON.stringify({
+    schema: 2, role: 'editor', card_id: 'card-but-miss', attempt_id: 'w1', ledger_dir: ledgerDir, stage: 'impl', ui_changed: true,
+  }));
+  fs.writeFileSync(path.join(WMiss, '.done'), 'exit 0 attempt=w1\n');
+  fs.writeFileSync(path.join(WMiss, '.w-entered.json'), JSON.stringify({ attempt_id: 'w1' }));
+  fs.writeFileSync(path.join(WMiss, 'out.log'), 'ok\n');
+
+  const missRes = shFails('chain-next.sh', [WMiss], { NAIA_REVIEW_CMD: passReviewer, NAIA_Q_ATTEMPT: 'q1' });
+  assert.equal(missRes.failed, true);
+  assert.match(missRes.output, /result: failed stage=r2 reason=BROWSER_UT_EVIDENCE_MISSING/);
+  const missMarker = JSON.parse(fs.readFileSync(path.join(WMiss, '.review-verdict-fail.json'), 'utf8'));
+  assert.equal(missMarker.attempt_id, 'q1');
+  assert.equal(missMarker.stage, 'r2');
+  assert.equal(missMarker.reason, 'browser_ut_evidence_missing');
+
+  // Case 2: BROWSER_UT_GATE_FAILED (401 evidence) -> writes deterministic fail marker & sweep finalizes on q1 with 0 retries
+  const WGate = path.join(dir, 'w-editor-but-gate');
+  fs.mkdirSync(path.join(WGate, '.launch'), { recursive: true });
+  fs.writeFileSync(path.join(WGate, '.launch', 'meta.json'), JSON.stringify({
+    schema: 2, role: 'editor', card_id: 'card-but-gate', attempt_id: 'w1', ledger_dir: ledgerDir, stage: 'impl', ui_changed: true,
+  }));
+  fs.writeFileSync(path.join(WGate, '.done'), 'exit 0 attempt=w1\n');
+  fs.writeFileSync(path.join(WGate, '.w-entered.json'), JSON.stringify({ attempt_id: 'w1' }));
+  fs.writeFileSync(path.join(WGate, 'out.log'), 'ok\n');
+  fs.writeFileSync(path.join(WGate, 'browser-ut-evidence.json'), JSON.stringify({
+    statusCodes: [401], execLog: 'auth redirect', screenshots: ['a.png'],
+  }));
+
+  const gateRes = shFails('chain-next.sh', [WGate], { NAIA_REVIEW_CMD: passReviewer, NAIA_Q_ATTEMPT: 'q1' });
+  assert.equal(gateRes.failed, true);
+  assert.match(gateRes.output, /result: failed stage=r2 reason=BROWSER_UT_GATE_FAILED/);
+  const gateMarker = JSON.parse(fs.readFileSync(path.join(WGate, '.review-verdict-fail.json'), 'utf8'));
+  assert.equal(gateMarker.reason, 'browser_ut_gate_failed');
+
+  const stub = stubEnv(dir, {
+    'naia-pipeline-w-w-editor-but-gate': 'not-found:inactive:',
+    'naia-pipeline-q-w-editor-but-gate': 'loaded:failed:naia-pipeline attempt_id=q1 role=editor kind=q',
+  });
+  const cls = sh('new-task-v2-sweep.sh', ['classify', '--workdir', WGate, '--attempt', 'q1', '--kind', 'q', '--unit', 'naia-pipeline-q-w-editor-but-gate'], { SYSTEMCTL_STUB_FILE: stub });
+  assert.equal(cls.trim(), 'state=FAILED reason=browser_ut_gate_failed');
+
+  fs.mkdirSync(path.join(dir, 'inbox-v2', 'started'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'inbox-v2', 'started', 'w-editor-but-gate.json'), JSON.stringify({
+    schema: 2, work_id: 'w-editor-but-gate', role: 'editor', card_id: 'card-but-gate',
+    ledger_dir: ledgerDir, stage: 'impl', work_dir: WGate, w_attempt: 'w1', q_attempt: 'q1', w_failures: 0, q_failures: 0,
+  }));
+  const swept = sh('new-task-v2-sweep.sh', ['sweep', '--work-root', dir, '--once'], {
+    SYSTEMCTL_STUB_FILE: stub,
+    NAIA_NO_SYSTEMD: '1',
+    NAIA_WAKE_ROOT: path.join(dir, 'wake'),
+  });
+  assert.match(swept, /finalized=1/);
+  const term = JSON.parse(fs.readFileSync(path.join(WGate, '.pipeline-terminal.json'), 'utf8'));
+  assert.equal(term.reason, 'browser_ut_gate_failed');
+  const envAfter = JSON.parse(fs.readFileSync(path.join(dir, 'inbox-v2', 'failed', 'w-editor-but-gate.json'), 'utf8'));
+  assert.equal(envAfter.q_failures, 0, 'browser_ut_gate_failed must NOT burn q retries');
+  assert.equal(envAfter.q_attempt, 'q1', 'must NOT bump to q2');
+
+  // Case 3: Transient reviewer nonzero exit must NOT write .review-verdict-fail.json (stays retryable)
+  const WCrash = path.join(dir, 'w-editor-rev-crash');
+  fs.mkdirSync(path.join(WCrash, '.launch'), { recursive: true });
+  fs.writeFileSync(path.join(WCrash, '.launch', 'meta.json'), JSON.stringify({
+    schema: 2, role: 'editor', card_id: 'card-rev-crash', attempt_id: 'w1', ledger_dir: ledgerDir, stage: 'impl',
+  }));
+  fs.writeFileSync(path.join(WCrash, '.done'), 'exit 0 attempt=w1\n');
+  fs.writeFileSync(path.join(WCrash, '.w-entered.json'), JSON.stringify({ attempt_id: 'w1' }));
+  fs.writeFileSync(path.join(WCrash, 'out.log'), 'ok\n');
+
+  const crashRes = shFails('chain-next.sh', [WCrash], { NAIA_REVIEW_CMD: crashReviewer, NAIA_Q_ATTEMPT: 'q1' });
+  assert.equal(crashRes.failed, true);
+  assert.equal(fs.existsSync(path.join(WCrash, '.review-verdict-fail.json')), false, 'transient reviewer crash must stay retryable');
+});
+
 // ---------------------------------------------------------------------------
 // tier2.sh: config-driven picks, worker_steps fail-closed, cross-family check
 // ---------------------------------------------------------------------------

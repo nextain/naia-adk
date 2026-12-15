@@ -559,9 +559,27 @@ test('fault 3: watcher-unit-health wakes role on failed or N consecutive failure
       execMainStatus: 1,
       nRestarts: 0,
     },
-    // Transient worker unit must be ignored by watcher-unit-health
+    // Transient worker & inbox-v2 pipeline units must be ignored by watcher-unit-health
     {
       unit: 'minho-worker-abc.service',
+      loadState: 'loaded',
+      activeState: 'failed',
+      subState: 'failed',
+      result: 'exit-code',
+      execMainStatus: 1,
+      nRestarts: 0,
+    },
+    {
+      unit: 'naia-pipeline-w-w-editor-abc.service',
+      loadState: 'loaded',
+      activeState: 'failed',
+      subState: 'failed',
+      result: 'exit-code',
+      execMainStatus: 1,
+      nRestarts: 0,
+    },
+    {
+      unit: 'naia-pipeline-q-w-editor-abc.service',
       loadState: 'loaded',
       activeState: 'failed',
       subState: 'failed',

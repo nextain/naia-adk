@@ -196,11 +196,45 @@ if [[ "$UI_CHANGED" == "true" || "$UI_CHANGED" == "1" ]]; then COMMON_ARGS+=(--u
 if [[ "$BROWSER_UT" == "true" || "$BROWSER_UT" == "1" ]]; then COMMON_ARGS+=(--browser-ut); fi
 if [[ -n "$BROWSER_UT_EVIDENCE" ]]; then COMMON_ARGS+=(--browser-ut-evidence "$BROWSER_UT_EVIDENCE"); fi
 
+handle_deterministic_spawn_fail() {
+  local stg="$1" rdir="$2"
+  local rcpt="$rdir/.receipt.json"
+  [[ -f "$rcpt" ]] || return 1
+  local raw_reason
+  raw_reason="$(R_PATH="$rcpt" node -e '
+    const fs = require("fs");
+    try {
+      const r = JSON.parse(fs.readFileSync(process.env.R_PATH, "utf8"));
+      if (Number(r.reviewer_exit) === 0 && typeof r.reason === "string") {
+        process.stdout.write(r.reason);
+      }
+    } catch {}
+  ')"
+  case "$raw_reason" in
+    BROWSER_UT_EVIDENCE_MISSING)
+      write_review_fail_marker "$stg" "browser_ut_evidence_missing" "$rdir"
+      echo "result: failed stage=$stg reason=BROWSER_UT_EVIDENCE_MISSING"
+      return 0
+      ;;
+    BROWSER_UT_GATE_FAILED)
+      write_review_fail_marker "$stg" "browser_ut_gate_failed" "$rdir"
+      echo "result: failed stage=$stg reason=BROWSER_UT_GATE_FAILED"
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+R1_DIR="$(dirname "$W")/rv-$SLUG-g$GEN-r1-a1"
+rm -f "$R1_DIR/.receipt.json"
 if ! "$SCRIPT_DIR/review-spawn.sh" "${COMMON_ARGS[@]}" --round 1 --reviewer-cmd "${RC_ARGS[@]}"; then
-  echo "result: failed stage=r1"
+  if ! handle_deterministic_spawn_fail "r1" "$R1_DIR"; then
+    echo "result: failed stage=r1"
+  fi
   exit 1
 fi
-R1_DIR="$(dirname "$W")/rv-$SLUG-g$GEN-r1-a1"
 R1_VERDICT="$(head -n1 "$R1_DIR/review.md" | sed -E 's/^verdict:[[:space:]]*//I;s/[[:space:]]*$//')"
 if [[ "$R1_VERDICT" != "PASS" ]]; then
   write_review_fail_marker "r1" "review_verdict_fail" "$R1_DIR"
@@ -215,11 +249,14 @@ elif [[ -f "$R1_DIR/.r1-findings.json" ]]; then
   R2_EXTRA+=(--r2-findings "$R1_DIR/.r1-findings.json")
 fi
 
+R2_DIR="$(dirname "$W")/rv-$SLUG-g$GEN-r2-a1"
+rm -f "$R2_DIR/.receipt.json"
 if ! "$SCRIPT_DIR/review-spawn.sh" "${COMMON_ARGS[@]}" --round 2 "${R2_EXTRA[@]}" --write-shared-receipt --reviewer-cmd "${RC_ARGS[@]}"; then
-  echo "result: failed stage=r2"
+  if ! handle_deterministic_spawn_fail "r2" "$R2_DIR"; then
+    echo "result: failed stage=r2"
+  fi
   exit 1
 fi
-R2_DIR="$(dirname "$W")/rv-$SLUG-g$GEN-r2-a1"
 R2_VERDICT="$(head -n1 "$R2_DIR/review.md" | sed -E 's/^verdict:[[:space:]]*//I;s/[[:space:]]*$//')"
 if [[ "$R2_VERDICT" != "PASS" ]]; then
   write_review_fail_marker "r2" "review_verdict_fail" "$R2_DIR"

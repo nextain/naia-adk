@@ -520,6 +520,7 @@ cmd_sweep() {
         sweep_bump_retry "$env_file" w "$workdir" "$ws"
         sweep_submit w "$workdir" "$w_unit" "w$((w_failures + 2))" "$role" || true
       else
+        reset_failed_unit "$w_unit"
         "$0" finalize --workdir "$workdir" --role "$role" --work-id "$work_id" --reason "w_retry_exhausted" || true
         finalized=$((finalized + 1))
       fi
@@ -527,7 +528,7 @@ cmd_sweep() {
     fi
     if [[ "$qs" == state=FAILED* ]]; then
       local q_reason="${qs#state=FAILED reason=}"
-      if [[ "$q_reason" == "review_verdict_fail" || "$q_reason" == "diff_policy_failed" || "$q_reason" == "design_loop_capped" ]]; then
+      if [[ "$q_reason" == "review_verdict_fail" || "$q_reason" == "diff_policy_failed" || "$q_reason" == "design_loop_capped" || "$q_reason" == "browser_ut_gate_failed" || "$q_reason" == "browser_ut_evidence_missing" ]]; then
         reset_failed_unit "$q_unit"
         "$0" finalize --workdir "$workdir" --role "$role" --work-id "$work_id" --reason "$q_reason" || true
         finalized=$((finalized + 1))
@@ -536,6 +537,7 @@ cmd_sweep() {
         sweep_bump_retry "$env_file" q "$workdir" "$qs"
         sweep_submit q "$workdir" "$q_unit" "q$((q_failures + 2))" "$role" || true
       else
+        reset_failed_unit "$q_unit"
         "$0" finalize --workdir "$workdir" --role "$role" --work-id "$work_id" --reason "q_retry_exhausted" || true
         finalized=$((finalized + 1))
       fi
