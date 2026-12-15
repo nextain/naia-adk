@@ -1272,6 +1272,58 @@ test('chain-next.sh wires diff policy, browser-ut-gate, and live r2-findings sco
   assert.equal(r2ScopeRcpt.reason, 'r2_locked');
 });
 
+test('chain-next verdict FAIL writes .review-verdict-fail.json and sweep finalizes immediately without q2 retry', () => {
+  const dir = tmp();
+  const ledgerDir = path.join(dir, 'ledger');
+  fs.mkdirSync(ledgerDir, { recursive: true });
+  const W = path.join(dir, 'w-editor-verdict-fail');
+  fs.mkdirSync(path.join(W, '.launch'), { recursive: true });
+  fs.writeFileSync(path.join(W, '.launch', 'meta.json'), JSON.stringify({
+    schema: 2, role: 'editor', card_id: 'card-vfail', attempt_id: 'w1', ledger_dir: ledgerDir, stage: 'impl',
+  }));
+  fs.writeFileSync(path.join(W, '.done'), 'exit 0 attempt=w1\n');
+  fs.writeFileSync(path.join(W, '.w-entered.json'), JSON.stringify({ attempt_id: 'w1' }));
+  fs.writeFileSync(path.join(W, 'out.log'), 'ok\n');
+
+  const failReviewer = path.join(dir, 'rev-fail.sh');
+  fs.writeFileSync(failReviewer, '#!/usr/bin/env bash\necho "verdict: FAIL"\necho "- [BLOCKER] real defect"\n');
+  fs.chmodSync(failReviewer, 0o755);
+
+  const res = shFails('chain-next.sh', [W, '--attempt', 'q1'], { NAIA_REVIEW_CMD: failReviewer });
+  assert.equal(res.failed, true);
+  assert.match(res.output, /result: failed stage=r1 verdict=FAIL/);
+  const marker = JSON.parse(fs.readFileSync(path.join(W, '.review-verdict-fail.json'), 'utf8'));
+  assert.equal(marker.attempt_id, 'q1');
+  assert.equal(marker.stage, 'r1');
+  assert.equal(marker.reason, 'review_verdict_fail');
+
+  // Sweep classify returns review_verdict_fail and sweep immediately finalizes with 0 retries (no q2)
+  const stub = stubEnv(dir, {
+    'naia-pipeline-w-w-editor-verdict-fail': 'not-found:inactive:',
+    'naia-pipeline-q-w-editor-verdict-fail': 'loaded:failed:naia-pipeline attempt_id=q1 role=editor kind=q',
+  });
+  const cls = sh('new-task-v2-sweep.sh', ['classify', '--workdir', W, '--attempt', 'q1', '--kind', 'q', '--unit', 'naia-pipeline-q-w-editor-verdict-fail'], { SYSTEMCTL_STUB_FILE: stub });
+  assert.equal(cls.trim(), 'state=FAILED reason=review_verdict_fail');
+
+  fs.mkdirSync(path.join(dir, 'inbox-v2', 'started'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'inbox-v2', 'started', 'w-editor-verdict-fail.json'), JSON.stringify({
+    schema: 2, work_id: 'w-editor-verdict-fail', role: 'editor', card_id: 'card-vfail',
+    ledger_dir: ledgerDir, stage: 'impl', work_dir: W, w_attempt: 'w1', q_attempt: 'q1', w_failures: 0, q_failures: 0,
+  }));
+  const swept = sh('new-task-v2-sweep.sh', ['sweep', '--work-root', dir, '--once'], {
+    SYSTEMCTL_STUB_FILE: stub,
+    NAIA_NO_SYSTEMD: '1',
+    NAIA_WAKE_ROOT: path.join(dir, 'wake'),
+  });
+  assert.match(swept, /finalized=1/);
+  const term = JSON.parse(fs.readFileSync(path.join(W, '.pipeline-terminal.json'), 'utf8'));
+  assert.equal(term.reason, 'review_verdict_fail');
+  assert.equal(fs.existsSync(path.join(dir, 'inbox-v2', 'failed', 'w-editor-verdict-fail.json')), true);
+  const envAfter = JSON.parse(fs.readFileSync(path.join(dir, 'inbox-v2', 'failed', 'w-editor-verdict-fail.json'), 'utf8'));
+  assert.equal(envAfter.q_failures, 0, 'verdict FAIL must NOT burn q retries');
+  assert.equal(envAfter.q_attempt, 'q1', 'must NOT bump to q2');
+});
+
 // ---------------------------------------------------------------------------
 // tier2.sh: config-driven picks, worker_steps fail-closed, cross-family check
 // ---------------------------------------------------------------------------

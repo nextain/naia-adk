@@ -119,6 +119,26 @@ if [[ -z "$REPO_DIR" && -d "$W/repo/.git" ]]; then
   REPO_DIR="$W/repo"
 fi
 
+rm -f "$W/.review-verdict-fail.json"
+
+write_review_fail_marker() {
+  local stg="$1" rsn="$2" rdir="$3"
+  local tmp_f="$W/.review-verdict-fail.json.tmp.$$"
+  RF_ATT="$ATTEMPT" RF_STG="$stg" RF_RSN="$rsn" RF_DIR="$rdir" RF_NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)" node -e '
+    const fs = require("fs");
+    const obj = {
+      schema: 2,
+      attempt_id: process.env.RF_ATT,
+      stage: process.env.RF_STG,
+      reason: process.env.RF_RSN,
+      review_dir: process.env.RF_DIR || null,
+      failed_at: process.env.RF_NOW,
+    };
+    fs.writeFileSync(process.argv[1], JSON.stringify(obj, null, 2) + "\n");
+  ' "$tmp_f"
+  mv -f "$tmp_f" "$W/.review-verdict-fail.json"
+}
+
 # Enforce deterministic diff/workspace policy (dirty workspace, --no-renames,
 # protected paths, fix <=3 files, impl >=8 upgrade) when a git repo or file list is present.
 if [[ -n "$REPO_DIR" || -n "${NAIA_DIFF_FILES:-}" ]]; then
@@ -130,6 +150,7 @@ if [[ -n "$REPO_DIR" || -n "${NAIA_DIFF_FILES:-}" ]]; then
   DIFF_JSON=""
   if ! DIFF_JSON="$(node "$SCRIPT_DIR/pipeline-core.mjs" "${DIFF_ARGS[@]}" 2>/dev/null)"; then
     DIFF_CODE="$(printf '%s' "$DIFF_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).code||"DIFF_POLICY_FAILED"));}catch{process.stdout.write("DIFF_POLICY_FAILED");}})')"
+    write_review_fail_marker "diff-policy" "diff_policy_failed" ""
     echo "result: failed stage=diff-policy code=$DIFF_CODE"
     exit 1
   fi
@@ -149,6 +170,7 @@ if [[ "$STAGE" == "design" ]]; then
     CAP_TMP="$W/.design-loop-capped.json.tmp.$$"
     printf '%s\n' "$LOOP_JSON" > "$CAP_TMP"
     mv -f "$CAP_TMP" "$W/.design-loop-capped.json"
+    write_review_fail_marker "design" "design_loop_capped" ""
     echo "result: blocked state=design_loop_capped gen=$GEN"
     exit 1
   fi
@@ -181,6 +203,7 @@ fi
 R1_DIR="$(dirname "$W")/rv-$SLUG-g$GEN-r1-a1"
 R1_VERDICT="$(head -n1 "$R1_DIR/review.md" | sed -E 's/^verdict:[[:space:]]*//I;s/[[:space:]]*$//')"
 if [[ "$R1_VERDICT" != "PASS" ]]; then
+  write_review_fail_marker "r1" "review_verdict_fail" "$R1_DIR"
   echo "result: failed stage=r1 verdict=$R1_VERDICT"
   exit 1
 fi
@@ -199,6 +222,7 @@ fi
 R2_DIR="$(dirname "$W")/rv-$SLUG-g$GEN-r2-a1"
 R2_VERDICT="$(head -n1 "$R2_DIR/review.md" | sed -E 's/^verdict:[[:space:]]*//I;s/[[:space:]]*$//')"
 if [[ "$R2_VERDICT" != "PASS" ]]; then
+  write_review_fail_marker "r2" "review_verdict_fail" "$R2_DIR"
   echo "result: failed stage=r2 verdict=$R2_VERDICT"
   exit 1
 fi

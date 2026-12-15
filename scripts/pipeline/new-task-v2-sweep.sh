@@ -155,6 +155,18 @@ cmd_classify() {
         exit 0
       fi
     fi
+    # Deterministic non-transient review failure (verdict=FAIL, diff_policy_failed, design_loop_capped):
+    # classify with explicit reason so sweep finalizes once instead of burning 3 redundant retries.
+    local rfail_file="$workdir/.review-verdict-fail.json"
+    if [[ -f "$rfail_file" ]]; then
+      local rfail_att rfail_reason
+      rfail_att="$(json_prop "$rfail_file" attempt_id)"
+      rfail_reason="$(json_prop "$rfail_file" reason)"
+      if [[ "$rfail_att" == "$attempt" ]]; then
+        echo "state=FAILED reason=${rfail_reason:-review_verdict_fail}"
+        exit 0
+      fi
+    fi
     if [[ "$load" == "not-found" && -f "$entered" && "$ent_attempt" == "$attempt" && ! -f "$chain" ]]; then
       echo "state=FAILED reason=unit_vanished_after_entry"; exit 0
     fi
@@ -514,7 +526,12 @@ cmd_sweep() {
       continue
     fi
     if [[ "$qs" == state=FAILED* ]]; then
-      if [[ "$q_failures" -lt 3 ]]; then
+      local q_reason="${qs#state=FAILED reason=}"
+      if [[ "$q_reason" == "review_verdict_fail" || "$q_reason" == "diff_policy_failed" || "$q_reason" == "design_loop_capped" ]]; then
+        reset_failed_unit "$q_unit"
+        "$0" finalize --workdir "$workdir" --role "$role" --work-id "$work_id" --reason "$q_reason" || true
+        finalized=$((finalized + 1))
+      elif [[ "$q_failures" -lt 3 ]]; then
         reset_failed_unit "$q_unit"
         sweep_bump_retry "$env_file" q "$workdir" "$qs"
         sweep_submit q "$workdir" "$q_unit" "q$((q_failures + 2))" "$role" || true
