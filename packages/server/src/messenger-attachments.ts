@@ -19,9 +19,17 @@ export class AttachmentError extends Error {
 }
 
 const MIME: Record<string, string> = {
-  png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif',
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif',
   pdf: 'application/pdf', txt: 'text/plain', md: 'text/markdown',
   csv: 'text/csv', json: 'application/json', zip: 'application/zip',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  xls: 'application/vnd.ms-excel',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  doc: 'application/msword',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  ppt: 'application/vnd.ms-powerpoint',
+  hwpx: 'application/hwp+zip',
+  hwp: 'application/x-hwp',
   webm: 'audio/webm', ogg: 'audio/ogg', m4a: 'audio/mp4', mp4: 'audio/mp4',
   mp3: 'audio/mpeg', wav: 'audio/wav',
 }
@@ -35,20 +43,34 @@ function starts(data: Buffer, signature: string | number[]): boolean {
 export function validateAttachment(name: string, data: Buffer): { mime: string; sha256: string } {
   if (data.length > MAX_ATTACHMENT_BYTES) throw new AttachmentError('Attachment exceeds 25 MB', 413)
   if (!name || name.length > 255 || /[/\\\x00-\x1f\x7f]/u.test(name) || name !== name.trim()
-    || !/^[^.]+\.[a-zA-Z0-9]+$/u.test(name) || /[:%]/u.test(name)) {
+    || /[:%]/u.test(name) || name.startsWith('.') || name.endsWith('.') || name.includes('..')) {
     throw new AttachmentError('Invalid attachment filename')
   }
-  const extension = name.slice(name.lastIndexOf('.') + 1).toLowerCase()
+  const parts = name.split('.')
+  if (parts.length < 2 || parts.some(part => part.length === 0)
+    || parts.slice(1, -1).some(part => /^(exe|bat|cmd|com|sh|ps1|js|mjs|cjs|msi|scr|vbs|jar|docm|xlsm|pptm|html|htm|svg)$/iu.test(part))) {
+    throw new AttachmentError('Invalid attachment filename')
+  }
+  const extension = parts[parts.length - 1].toLowerCase()
   const mime = MIME[extension]
   if (!mime) throw new AttachmentError('Attachment extension is not allowed')
   let valid = false
   switch (extension) {
     case 'png': valid = starts(data, [137, 80, 78, 71, 13, 10, 26, 10]); break
-    case 'jpg': valid = starts(data, [255, 216, 255]); break
+    case 'jpg':
+    case 'jpeg': valid = starts(data, [255, 216, 255]); break
     case 'gif': valid = starts(data, 'GIF87a') || starts(data, 'GIF89a'); break
     case 'webp': valid = starts(data, 'RIFF') && data.subarray(8, 12).toString('ascii') === 'WEBP'; break
     case 'pdf': valid = starts(data, '%PDF-'); break
     case 'zip': valid = starts(data, [80, 75, 3, 4]) || starts(data, [80, 75, 5, 6]) || starts(data, [80, 75, 7, 8]); break
+    case 'xlsx':
+    case 'docx':
+    case 'pptx':
+    case 'hwpx': valid = starts(data, [0x50, 0x4b, 0x03, 0x04]); break
+    case 'xls':
+    case 'doc':
+    case 'ppt': valid = starts(data, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]); break
+    case 'hwp': valid = starts(data, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]) || starts(data, 'HWP Document File'); break
     case 'webm': valid = starts(data, [0x1a, 0x45, 0xdf, 0xa3]); break
     case 'ogg': valid = starts(data, 'OggS'); break
     case 'm4a':

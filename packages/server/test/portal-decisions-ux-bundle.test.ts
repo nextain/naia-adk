@@ -123,7 +123,7 @@ describe("UX bundle: store.withdrawApproval (spec section 6)", () => {
 })
 
 describe("UX bundle: comment/withdraw portal endpoints (spec sections 4, 6)", () => {
-  const TEST_SECRET = "cafecafecafecafecafecafecafecafecafecafecafecafecafecafecafecafe"
+  const TEST_SECRET = hash("proxy fixture label")
   const READ_HEADERS = {
     host: "localhost:3141",
     "x-naia-proxy-secret": TEST_SECRET,

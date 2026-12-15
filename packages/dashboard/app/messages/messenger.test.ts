@@ -407,6 +407,18 @@ describe("입력창 규칙", () => {
     assert.ok(checkAttachment("매크로.docm", 10))
   })
 
+  it("accepts Office and HWP attachments and multi-dot business names", () => {
+    for (const name of ["budget.xlsx", "sheet.xls", "report.docx", "letter.doc", "slides.pptx", "deck.ppt", "plan.hwp", "plan.hwpx", "2026.12.15_예산표.xlsx", "1. 출장보고서_v1.2.hwpx"]) {
+      assert.equal(checkAttachment(name, 1024, "ko"), null, `expected ${name} to be allowed`)
+    }
+  })
+
+  it("rejects macro and executable double extensions for Office attachments", () => {
+    for (const name of ["a.docm", "b.xlsm", "c.pptm", "evil.exe.xlsx", "sheet.xlsm.xlsx", ".hidden.docx", "bad..name.xlsx"]) {
+      assert.ok(checkAttachment(name, 1024, "ko"), `expected ${name} to be rejected`)
+    }
+  })
+
   it("주소: /messages/<채널>/<글>", () => {
     assert.equal(messagesHref("업무-요청", "01J"), "/messages/%EC%97%85%EB%AC%B4-%EC%9A%94%EC%B2%AD/01J")
     assert.deepEqual(parseMessagesPath(["%EC%9E%90%EC%9C%A0", "m1"]), { channelId: "자유", messageId: "m1" })
