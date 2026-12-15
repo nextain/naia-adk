@@ -24,6 +24,12 @@ function parsePositiveInt(value: string | undefined, fallback: number): number {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback
 }
 
+function parseNonNegativeInt(value: string | undefined, fallback: number): number {
+  if (!value || !/^\d+$/.test(value.trim())) return fallback
+  const parsed = Number(value.trim())
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : fallback
+}
+
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value))
 }
@@ -38,7 +44,7 @@ function configuredPath(value: string | undefined, name: string): string | undef
 async function assertSafeTarget(filePath: string): Promise<void> {
   try {
     const stat = await lstat(filePath)
-    if (stat.isSymbolicLink() || !stat.isFile()) throw new Error(`Unsafe docs sync path: ${filePath}`)
+    if (stat.isSymbolicLink() || !stat.isFile()) throw new Error("Unsafe docs sync path")
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
   }
@@ -60,7 +66,7 @@ export function createDocSyncService(options: DocSyncOptions = {}): DocSyncServi
   const pollIntervalMs = clamp(options.pollIntervalMs ?? 100, 1, 60_000)
   const configuredTimeout = options.timeoutMs ?? parsePositiveInt(process.env.NAIA_DOCS_SYNC_TIMEOUT_MS, 15_000)
   const timeoutMs = options.timeoutMs === undefined ? clamp(configuredTimeout, 500, 60_000) : Math.max(1, configuredTimeout)
-  const rawCooldown = options.cooldownMs ?? parsePositiveInt(process.env.NAIA_DOCS_SYNC_COOLDOWN_MS, 3_000)
+  const rawCooldown = options.cooldownMs ?? parseNonNegativeInt(process.env.NAIA_DOCS_SYNC_COOLDOWN_MS, 3_000)
   const cooldownMs = clamp(rawCooldown, 0, 60_000)
 
   let inFlightPromise: Promise<DocSyncResult> | undefined
@@ -82,7 +88,8 @@ export function createDocSyncService(options: DocSyncOptions = {}): DocSyncServi
       await assertSafeTarget(resultPath)
       await atomicWrite(triggerFile, JSON.stringify({ nonce, requestedAt: new Date().toISOString() }))
     } catch (error) {
-      return { ok: false, status: "error", error: (error instanceof Error ? error.message : "Docs sync failed").slice(0, 200), head: null, syncedAt: null, durationMs: Date.now() - startedAt, cooldownRemainingMs: 0 }
+      const safeError = error instanceof Error && error.message === "Unsafe docs sync path" ? error.message : "Docs sync trigger failed"
+      return { ok: false, status: "error", error: safeError, head: null, syncedAt: null, durationMs: Date.now() - startedAt, cooldownRemainingMs: 0 }
     }
 
     const deadline = startedAt + timeoutMs
@@ -105,8 +112,8 @@ export function createDocSyncService(options: DocSyncOptions = {}): DocSyncServi
           }
         }
       } catch (error) {
-        if (error instanceof Error && error.message.includes("Unsafe docs sync path:")) {
-          return { ok: false, status: "error", error: error.message.slice(0, 200), head: null, syncedAt: null, durationMs: Date.now() - startedAt, cooldownRemainingMs: 0 }
+        if (error instanceof Error && error.message === "Unsafe docs sync path") {
+          return { ok: false, status: "error", error: error.message, head: null, syncedAt: null, durationMs: Date.now() - startedAt, cooldownRemainingMs: 0 }
         }
       }
       await new Promise((resolve) => setTimeout(resolve, Math.min(pollIntervalMs, Math.max(1, deadline - Date.now()))))
