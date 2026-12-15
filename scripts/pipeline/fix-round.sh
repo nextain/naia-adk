@@ -130,15 +130,18 @@ ENT_ATT="$ATTEMPT" ENT_UNIT="$UNIT" ENT_PID="$$" ENT_NOW="$NOW" node -e '
   fs.writeFileSync(process.argv[1], JSON.stringify(obj, null, 2) + "\n");
 ' "$ENT_TMP"
 mv -f "$ENT_TMP" "$W/.w-entered.json"
+ATT_LOG="$W/out.${ATTEMPT}.log"
+: > "$ATT_LOG"
 RC=0
 if [[ -n "${NAIA_WORKER_CMD:-}" ]]; then
   set +e
-  /bin/bash -c "$NAIA_WORKER_CMD" "$W" >> "$W/out.log" 2>&1
+  /bin/bash -c "$NAIA_WORKER_CMD" "$W" > "$ATT_LOG" 2>&1
   RC=$?
   set -e
 else
-  echo "worker-noop work_dir=$W attempt=$ATTEMPT" >> "$W/out.log"
+  echo "worker-noop work_dir=$W attempt=$ATTEMPT" > "$ATT_LOG"
 fi
+cat "$ATT_LOG" >> "$W/out.log" 2>/dev/null || true
 DONE_TMP="$W/.done.tmp.$$"
 printf 'exit %d attempt=%s\n' "$RC" "$ATTEMPT" > "$DONE_TMP"
 mv -f "$DONE_TMP" "$W/.done"

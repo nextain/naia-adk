@@ -80,6 +80,30 @@ test('r429.sh detects rate limits before any .done read', () => {
   sh('r429.sh', ['is', dir]);
 });
 
+test('r429.sh ignores timestamps, line numbers, filenames, OPFS errors, and stale prior attempts', () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, '.done'), 'exit 0 attempt=w2\n');
+  // Benign lines that used to false-positive on bare `429` / `rate-limit` / `quota exceeded`
+  fs.writeFileSync(path.join(dir, 'out.log'), [
+    'created_at: 1796453474297',
+    'packages/shell/src/components/ChatArea.tsx:2429: const deadline = Date.now();',
+    'packages/shell/src/lib/avatar/nva-gesture-rate-limiter.ts:24: // cooldown',
+    'packages/shell/src/lib/web-runtime/__tests__/agent-bridge.test.ts:954: new Error("OPFS quota exceeded")',
+    '2026-12-15T01:42:07.054429Z ERROR codex_core::tools::router: error=apply_patch verification failed',
+    'packages/api/src/rate-limit.ts:12: throw new Error("HTTP 429 Too Many Requests");',
+  ].join('\n') + '\n');
+  assert.throws(() => sh('r429.sh', ['is', dir]), 'benign timestamps/line numbers/filenames/code-grep hits must NOT trigger r429');
+
+  // Stale 429 in accumulated out.log must NOT poison clean retry attempt w2 when out.w2.log exists
+  fs.writeFileSync(path.join(dir, 'out.log'), 'HTTP 429 Too Many Requests\n');
+  fs.writeFileSync(path.join(dir, 'out.w2.log'), 'attempt w2 completed cleanly\n');
+  assert.throws(() => sh('r429.sh', ['is', dir]), 'clean out.w2.log must override stale 429 in out.log');
+
+  // Real 429 in current attempt out.w2.log MUST trigger
+  fs.writeFileSync(path.join(dir, 'out.w2.log'), 'status: 429\n');
+  assert.equal(sh('r429.sh', ['is', dir]).trim(), `rate_limited: ${dir}`);
+});
+
 // ---------------------------------------------------------------------------
 // new-task.sh: submit, --inbox, sanitized rejection, full meta, run.sh, ledger
 // ---------------------------------------------------------------------------
