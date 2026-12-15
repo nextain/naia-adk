@@ -5,7 +5,7 @@ import { ArrowLeft, ChevronDown, ChevronRight, ClipboardList, Download, External
 import { DocMarkdown } from "../docs/DocMarkdown"
 import { saveDocument } from "../docs/DocEditor"
 import { docHashFromResponse } from "../docs/doc-hash"
-import { isExpectedDocResponse } from "../docs/doc-reload"
+import { isExpectedDocResponse, shouldSkipPollTick } from "../docs/doc-reload"
 import { createBreadcrumbs, inferKindFromPath, isBinaryMediaKind, type FileKind } from "../docs/kinds"
 import { docHref, inferTab } from "../docs/tabs"
 import { appendTeamQuery, useTeamSlug } from "../team/TeamSlugContext.tsx"
@@ -292,9 +292,11 @@ export function DocPreview({
   }, [])
 
   // 문서를 바꾸면 새 판·실패 표시를 버리고, 날아가던 새로고침 응답은 무시한다.
+  // 날아가던 새로고침이 끝나지 않은 채로 문서를 옮겨도 단추가 눌린 채로 굳지 않게 reloading도 푼다.
   useEffect(() => {
     activeDocKeyRef.current = activeDocKey
     reloadReqIdRef.current += 1
+    setReloading(false)
     setHasNewVersion(false)
     setReloadError(null)
     setReloadNonce(0)
@@ -578,6 +580,12 @@ export function DocPreview({
     const watchedKey = activeDocKey
     let cancelled = false
     const check = async () => {
+      // 숨은 탭·새로고침 중에는 15초 틱을 쉬게 한다.
+      if (
+        typeof document !== "undefined" &&
+        shouldSkipPollTick({ visibilityState: document.visibilityState, docReloading: reloading })
+      )
+        return
       try {
         const res = await impl(
           `/api/portal/doc?source=${encodeURIComponent(source)}&path=${encodeURIComponent(docPath)}`,
@@ -585,8 +593,8 @@ export function DocPreview({
         )
         if (cancelled) return
         if (activeDocKeyRef.current !== watchedKey) return
-        // 로그인 넘김 HTML이면 거짓 새 판을 올리지 않는다.
-        if (!isExpectedDocResponse(res)) return
+        // 실패 답·로그인 넘김 HTML이면 거짓 새 판을 올리지 않는다.
+        if (!res.ok || !isExpectedDocResponse(res)) return
         const remote = docHashFromResponse(res)
         if (remote && remote !== baseHash) setHasNewVersion(true)
       } catch {
@@ -608,7 +616,7 @@ export function DocPreview({
       window.removeEventListener("focus", onFocus)
       document.removeEventListener("visibilitychange", onVisibility)
     }
-  }, [state, editing, isBinaryReady, activeDocKey, fetchFn, pollIntervalMs])
+  }, [state, editing, isBinaryReady, activeDocKey, fetchFn, pollIntervalMs, reloading])
 
   return (
     <section data-testid="doc-preview" aria-label={S.docPreview} className="flex h-full min-h-0 flex-col bg-neutral-950">

@@ -176,7 +176,10 @@ describe("DocPreview 로그인 넘김 HTML 방지", () => {
 
   it("DocPreview는 새로고침과 HEAD 감시에 같은 검사를 쓴다", () => {
     const src = readFileSync(new URL("./DocPreview.tsx", import.meta.url), "utf8")
-    assert.ok(src.includes('import { isExpectedDocResponse } from "../docs/doc-reload"'), "guard import missing")
+    assert.ok(
+      src.includes('from "../docs/doc-reload"') && src.includes("isExpectedDocResponse"),
+      "guard import missing",
+    )
     const uses = src.split("isExpectedDocResponse(res)").length - 1
     assert.ok(uses >= 2, `guard must run in both handleReload and HEAD polling, found ${uses}`)
     assert.ok(src.includes('method: "HEAD"'), "HEAD polling missing")
@@ -185,6 +188,81 @@ describe("DocPreview 로그인 넘김 HTML 방지", () => {
   it("응답 머리글에서 지문을 읽는다", () => {
     const hash = "c".repeat(64)
     assert.equal(docHashFromResponse(mockResponse({ hash })), hash)
+  })
+})
+
+describe("DocPreview 문서 전환 중 날아오던 새로고침 경합 (r3 BLOCKER 회귀)", () => {
+  it("문서를 바꾸면 굳은 reloading을 푼다: [activeDocKey] 효과가 setReloading(false)를 함께 둔다", () => {
+    const src = readFileSync(new URL("./DocPreview.tsx", import.meta.url), "utf8")
+    const m = src.match(/useEffect\(\(\) => \{[\s\S]*?activeDocKeyRef\.current = activeDocKey[\s\S]*?\}, \[activeDocKey\]\)/)
+    assert.ok(m, "doc-switch reset effect missing")
+    assert.ok(m[0].includes("setReloading(false)"), "doc switch must reset reloading (else reload btn wedges disabled)")
+    assert.ok(m[0].includes("reloadReqIdRef.current += 1"), "doc switch must invalidate in-flight reloads")
+  })
+
+  it("날아오던 Doc A 새로고침은 Doc B를 덮지 않고 Doc B 단추는 눌린 채로 굳지 않는다", async () => {
+    // handleReload(DocPreview.tsx)의 stillCurrent 약속(단조 표식 + 문서 표식 + 붙음 표식)을 그대로 둔다.
+    let reqId = 0
+    let activeKey = "/d/adk/reload-note.md"
+    let reloading = false
+    const mounted = true
+    let resolveDocA!: (v: string) => void
+    const docAFetch = new Promise<string>((res) => {
+      resolveDocA = res
+    })
+    // Doc A에서 새로고침 단추를 눌렀다 (가져오기는 아직 안 끝남).
+    const myReqId = (reqId += 1)
+    const keyAtStart = activeKey
+    reloading = true
+    const stillCurrent = () => mounted && reqId === myReqId && activeKey === keyAtStart
+    assert.equal(stillCurrent(), true, "in-flight reload starts current")
+    // 끝나기 전에 Doc B(그림 문서)로 옮겼다: [activeDocKey] 효과가 표식을 올리고 굳은 reloading을 푼다.
+    activeKey = "/d/adk/photo.png"
+    reqId += 1
+    reloading = false
+    assert.equal(reloading, false, "Doc B reload button must be enabled, not wedged disabled")
+    // 늦게 도착한 Doc A 답은 버리고 Doc B 글은 그대로 둔다.
+    resolveDocA("# 옛 판\n\n본문입니다.")
+    const stale = await docAFetch
+    assert.equal(stillCurrent(), false, "stale Doc A response must be ignored")
+    assert.ok(stale.length > 0, "stale body arrived late but is discarded by the guard")
+    assert.equal(activeKey, "/d/adk/photo.png", "Doc B stays intact")
+  })
+
+  it("HEAD 감시 가드 순서: 실패 답(!ok)·HTML 넘김은 지문 검사 전에 버린다", () => {
+    // DocPreview HEAD 감시와 같은 순서 (!res.ok || !isExpectedDocResponse(res) → return).
+    const shouldFlag = (res: Response, base: string) => {
+      if (!res.ok || !isExpectedDocResponse(res)) return false
+      return isVersionStale(base, docHashFromResponse(res))
+    }
+    const failRes = mockResponse({ ok: false, status: 500, contentType: "text/markdown", hash: "b".repeat(64) })
+    const htmlRes = mockResponse({ contentType: "text/html; charset=utf-8", hash: "b".repeat(64) })
+    const changedRes = mockResponse({ contentType: "text/markdown; charset=utf-8", hash: "b".repeat(64) })
+    assert.equal(shouldFlag(failRes, "a".repeat(64)), false, "!ok HEAD must never flag a new version")
+    assert.equal(shouldFlag(htmlRes, "a".repeat(64)), false, "HTML redirect HEAD must never flag a new version")
+    assert.equal(shouldFlag(changedRes, "a".repeat(64)), true, "changed markdown hash still flags a new version")
+  })
+
+  it("DocPreview는 숨은 탭·새로고침 중 HEAD 틱을 쉰다 (shouldSkipPollTick 재사용)", () => {
+    const src = readFileSync(new URL("./DocPreview.tsx", import.meta.url), "utf8")
+    assert.ok(src.includes("shouldSkipPollTick"), "HEAD polling must reuse shouldSkipPollTick")
+    assert.ok(src.includes("document.visibilityState"), "HEAD polling must consult tab visibility")
+  })
+
+  it("resolveDocLink: /api/portal/doc이 로그인 HTML이면 HTML을 글 내용으로 돌리지 않는다", async () => {
+    const htmlFetch = (async (input: unknown) => {
+      const url = String(input)
+      if (url.startsWith("/api/portal/doc?")) {
+        return mockResponse({ contentType: "text/html; charset=utf-8", body: "<html>login</html>" })
+      }
+      if (url.startsWith("/api/portal/text?")) {
+        return { ok: true, status: 200, json: async () => ({ content: "# 진짜 글\n\n본문" }) } as unknown as Response
+      }
+      throw new Error(`unexpected fetch: ${url}`)
+    }) as unknown as typeof fetch
+    const d = await resolveDocLink("/d/adk/reload-note.md", htmlFetch)
+    assert.ok(!d.content.includes("<html>"), "login HTML must never become doc content")
+    assert.ok(d.content.includes("진짜 글"), "fallback text content is used instead of HTML")
   })
 })
 

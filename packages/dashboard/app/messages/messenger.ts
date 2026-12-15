@@ -1835,6 +1835,7 @@ export function parseDocTargetFromUrl(url: string): { source: string; path: stri
 }
 
 import { docHashFromResponse } from "../docs/doc-hash"
+import { isExpectedDocResponse } from "../docs/doc-reload"
 import { inferKindFromPath, isBinaryMediaKind, type FileKind } from "../docs/kinds"
 
 // 문서 미리보기(DocPreview) 새로고침용: 서버 즉시 동기화를 되도록이면 요청한다.
@@ -1874,7 +1875,8 @@ export async function resolveDocLink(
         `/api/portal/doc?source=${encodeURIComponent(target.source)}&path=${encodeURIComponent(target.path)}`,
         { cache: "no-store" },
       )
-      if (docRes && docRes.ok && typeof docRes.text === "function") {
+      // 로그인 넘김 HTML(200 text/html)이 글 내용을 덮지 않게 기대한 문서 답인지 먼저 가린다.
+      if (docRes && docRes.ok && typeof docRes.text === "function" && isExpectedDocResponse(docRes)) {
         const content = await docRes.text()
         const baseHash = docHashFromResponse(docRes)
         return baseHash ? { ...target, content, baseHash } : { ...target, content }
