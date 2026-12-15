@@ -209,7 +209,7 @@ describe("세 겹(개인 일정 · 그룹 작업 일정 · 마일스톤) 켜고 
   it("네 겹(개인 · 그룹 작업 문서 · 마일스톤 · 실행 대기열)을 각각 켜고 끌 때 선택된 겹만 달력 칸에 나타난다", () => {
     const extracted = extractBoardSchedule(sampleSnapshot, "2026-10-22")
 
-    // 0) 기본 층(queue: false)에서는 큐 항목(w1)이 달력에 배치되지 않는다
+    // 0) 기본 층(personal+milestone ON, work/company/queue OFF)에서는 작업·큐 항목이 달력에 배치되지 않는다
     const defaultPlaced = placeScheduleOnCalendar(baseCells, {
       layers: DEFAULT_SCHEDULE_LAYERS,
       personalItems: samplePersonal,
@@ -270,20 +270,20 @@ describe("세 겹(개인 일정 · 그룹 작업 일정 · 마일스톤) 켜고 
     writeStoredCalendarUnit("week", store)
     assert.equal(readStoredCalendarUnit(store), "week")
 
-    // 저장값이 비어 있으면 company 기본값은 true, queue 기본값은 false
+    // 저장값이 비어 있으면 personal/milestone 만 켜진 기본값(company/work 끔, queue 끔)으로 시작한다
     assert.deepEqual(readStoredScheduleLayers(store), {
       personal: true,
-      company: true,
-      work: true,
+      company: false,
+      work: false,
       milestone: true,
       queue: false,
     })
 
-    // 예전 저장값(company/queue 키 없음)을 읽으면 company: true, queue: false 로 시작한다
+    // 예전 저장값(company/queue 키 없음)을 읽으면 company: false, work: false, queue: false 로 시작한다
     store.setItem(SCHEDULE_LAYERS_STORAGE_KEY, JSON.stringify({ personal: true, work: false, milestone: true }))
     assert.deepEqual(readStoredScheduleLayers(store), {
       personal: true,
-      company: true,
+      company: false,
       work: false,
       milestone: true,
       queue: false,
@@ -316,8 +316,8 @@ describe("세 겹(개인 일정 · 그룹 작업 일정 · 마일스톤) 켜고 
     assert.doesNotThrow(() => writeStoredScheduleLayers({ personal: false, company: true, work: false, milestone: false, queue: true }, throwingStore))
     assert.deepEqual(readStoredScheduleLayers(throwingStore), {
       personal: true,
-      company: true,
-      work: true,
+      company: false,
+      work: false,
       milestone: true,
       queue: false,
     })
@@ -422,9 +422,9 @@ describe("세 겹(개인 일정 · 그룹 작업 일정 · 마일스톤) 켜고 
       },
     ]
 
-    // includeRegular=false면 schedule.md 일정만 배치됨
+    // includeRegular=false면 schedule.md 일정만 배치됨 (company 층 명시적 ON)
     const mdOnly = placeScheduleOnCalendar(novCells, {
-      layers: DEFAULT_SCHEDULE_LAYERS,
+      layers: { ...DEFAULT_SCHEDULE_LAYERS, company: true },
       includeRegular: false,
       companyItems,
     })
@@ -433,9 +433,9 @@ describe("세 겹(개인 일정 · 그룹 작업 일정 · 마일스톤) 켜고 
     assert.equal(nov18MdOnly[0].spanPosition, "end")
     assert.equal(nov18MdOnly[0].timeLabel, "~12:00")
 
-    // includeRegular=true면 정기 반복도 배치됨
+    // includeRegular=true면 정기 반복도 배치됨 (company 층 명시적 ON)
     const withRegular = placeScheduleOnCalendar(novCells, {
-      layers: DEFAULT_SCHEDULE_LAYERS,
+      layers: { ...DEFAULT_SCHEDULE_LAYERS, company: true },
       includeRegular: true,
       companyItems,
     })
@@ -445,9 +445,9 @@ describe("세 겹(개인 일정 · 그룹 작업 일정 · 마일스톤) 켜고 
       "company:reg:retro-daily:2026-11-18",
     ])
 
-    // company=false면 모두 숨겨짐
+    // 기본값(company=false)에서는 회사 일정이 모두 숨겨짐
     const companyOff = placeScheduleOnCalendar(novCells, {
-      layers: { ...DEFAULT_SCHEDULE_LAYERS, company: false },
+      layers: DEFAULT_SCHEDULE_LAYERS,
       includeRegular: true,
       companyItems,
     })

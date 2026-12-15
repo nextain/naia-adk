@@ -230,7 +230,7 @@ describe("업무 장부(work-ledger) → 통합 일정(/schedule) 투영 및 딥
     const defaultCells = placeScheduleOnCalendar(
       buildCalendarCells("2026-11-18", "month", "2026-11-18"),
       {
-        layers: DEFAULT_SCHEDULE_LAYERS,
+        layers: { ...DEFAULT_SCHEDULE_LAYERS, work: true },
         workFilter: "open",
         personalItems: [],
         workItems: projection.workItems,
@@ -239,7 +239,7 @@ describe("업무 장부(work-ledger) → 통합 일정(/schedule) 투영 및 딥
     )
 
     const found = findLinkedEvent(defaultCells, parsed!)
-    assert.ok(found, "기본 work 층에서 work:<id> 딥링크 이벤트를 찾아야 한다")
+    assert.ok(found, "work 층 ON 상태에서 work:<id> 딥링크 이벤트를 찾아야 한다")
     assert.equal(found.id, "ledger-task-1")
     assert.equal(found.layer, "work")
 
@@ -260,7 +260,7 @@ describe("업무 장부(work-ledger) → 통합 일정(/schedule) 투영 및 딥
     const allCells = placeScheduleOnCalendar(
       buildCalendarCells("2026-11-18", "month", "2026-11-18"),
       {
-        layers: DEFAULT_SCHEDULE_LAYERS,
+        layers: { ...DEFAULT_SCHEDULE_LAYERS, work: true },
         workFilter: "all",
         personalItems: [],
         workItems: projection.workItems,
@@ -279,11 +279,12 @@ describe("업무 장부(work-ledger) → 통합 일정(/schedule) 투영 및 딥
       "found",
     )
 
-    // ScheduleView + ScheduleDetailDialog SSR 호환 검증
+    // ScheduleView + ScheduleDetailDialog SSR 호환 검증 (장부 층 명시적 ON: 기본값은 개인+마일스톤만 표시)
     const viewHtml = renderToStaticMarkup(
       React.createElement(ScheduleView, {
         hasBoard: false,
         initialAnchorDate: "2026-11-18",
+        initialLayers: { personal: false, company: false, work: true, milestone: false, queue: false },
         initialPersonalItems: [],
         initialCompanyItems: [],
         initialBoardSchedule: projection,

@@ -32,15 +32,15 @@ export interface ScheduleLayers {
 
 export const DEFAULT_SCHEDULE_LAYERS: ScheduleLayers = {
   personal: true,
-  company: true,
-  work: true,
+  company: false,
+  work: false,
   milestone: true,
   queue: false,
 }
 
 export const SCHEDULE_MODE_STORAGE_KEY = "portal.schedule.mode.v1"
 export const SCHEDULE_UNIT_STORAGE_KEY = "portal.schedule.unit.v1"
-export const SCHEDULE_LAYERS_STORAGE_KEY = "portal.schedule.layers.v1"
+export const SCHEDULE_LAYERS_STORAGE_KEY = "portal.schedule.layers.v2"
 export const SCHEDULE_WORK_FILTER_STORAGE_KEY = "portal.schedule.workFilter.v1"
 export const SCHEDULE_REGULAR_STORAGE_KEY = "portal.schedule.regular.v1"
 
@@ -97,8 +97,8 @@ export function normalizeScheduleLayers(value: unknown): ScheduleLayers {
   const v = value as Record<string, unknown>
   return {
     personal: typeof v.personal === "boolean" ? v.personal : true,
-    company: typeof v.company === "boolean" ? v.company : true,
-    work: typeof v.work === "boolean" ? v.work : true,
+    company: typeof v.company === "boolean" ? v.company : false,
+    work: typeof v.work === "boolean" ? v.work : false,
     milestone: typeof v.milestone === "boolean" ? v.milestone : true,
     queue: typeof v.queue === "boolean" ? v.queue : false,
   }

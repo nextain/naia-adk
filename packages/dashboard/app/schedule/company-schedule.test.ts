@@ -72,6 +72,7 @@ describe("회사·정기 일정 UI 및 딥링크 렌더 검증", () => {
         hasBoard: false,
         initialMode: "calendar",
         initialAnchorDate: "2026-11-18",
+        initialLayers: { personal: true, company: true, work: true, milestone: true, queue: false },
         initialPersonalItems: [],
         initialCompanyItems: sampleCompanyItems,
         initialShowRegular: false,
@@ -90,6 +91,7 @@ describe("회사·정기 일정 UI 및 딥링크 렌더 검증", () => {
         hasBoard: false,
         initialMode: "calendar",
         initialAnchorDate: "2026-11-18",
+        initialLayers: { personal: true, company: true, work: true, milestone: true, queue: false },
         initialPersonalItems: [],
         initialCompanyItems: sampleCompanyItems,
         initialShowRegular: true,
@@ -104,6 +106,7 @@ describe("회사·정기 일정 UI 및 딥링크 렌더 검증", () => {
         hasBoard: false,
         initialMode: "list",
         initialAnchorDate: "2026-11-18",
+        initialLayers: { personal: true, company: true, work: true, milestone: true, queue: false },
         initialPersonalItems: [],
         initialCompanyItems: sampleCompanyItems,
         initialShowRegular: true,
@@ -116,7 +119,7 @@ describe("회사·정기 일정 UI 및 딥링크 렌더 검증", () => {
 
   it("ScheduleDetailDialog 와 ScheduleDayListDialog 는 담당·상태·시각 및 /docs?source=adk&path=... 원본 문서 링크를 표시한다", () => {
     const cells = placeScheduleOnCalendar(buildCalendarCells("2026-11-18", "month", "2026-11-18"), {
-      layers: DEFAULT_SCHEDULE_LAYERS,
+      layers: { ...DEFAULT_SCHEDULE_LAYERS, company: true },
       includeRegular: true,
       companyItems: sampleCompanyItems,
     })

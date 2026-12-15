@@ -75,6 +75,56 @@ export type WorkspaceScheduleLayer = "personal" | "agent" | "group" | "company"
 export type WorkspaceScheduleFilter = "all" | "personal" | "agent" | "group" | "company"
 export type WorkspaceScheduleKind = "personal" | "agent" | "milestone" | "company"
 
+export interface WorkspaceScheduleLayers {
+  personal: boolean
+  milestone: boolean
+  agent: boolean
+  group: boolean
+}
+
+export const DEFAULT_WORKSPACE_SCHEDULE_LAYERS: WorkspaceScheduleLayers = {
+  personal: true,
+  milestone: true,
+  agent: false,
+  group: false,
+}
+
+export const WORKSPACE_SCHEDULE_LAYERS_STORAGE_KEY = "portal.workspace.scheduleLayers.v1"
+
+export function normalizeWorkspaceScheduleLayers(value: unknown): WorkspaceScheduleLayers {
+  if (!value || typeof value !== "object") return { ...DEFAULT_WORKSPACE_SCHEDULE_LAYERS }
+  const v = value as Record<string, unknown>
+  return {
+    personal: typeof v.personal === "boolean" ? v.personal : true,
+    milestone: typeof v.milestone === "boolean" ? v.milestone : true,
+    agent: typeof v.agent === "boolean" ? v.agent : false,
+    group: typeof v.group === "boolean" ? v.group : false,
+  }
+}
+
+export function readStoredWorkspaceScheduleLayers(
+  storage?: Pick<Storage, "getItem"> | null,
+): WorkspaceScheduleLayers {
+  try {
+    const store = storage ?? (typeof window !== "undefined" ? window.localStorage : null)
+    const raw = store?.getItem(WORKSPACE_SCHEDULE_LAYERS_STORAGE_KEY)
+    if (!raw) return { ...DEFAULT_WORKSPACE_SCHEDULE_LAYERS }
+    return normalizeWorkspaceScheduleLayers(JSON.parse(raw))
+  } catch {
+    return { ...DEFAULT_WORKSPACE_SCHEDULE_LAYERS }
+  }
+}
+
+export function writeStoredWorkspaceScheduleLayers(
+  layers: WorkspaceScheduleLayers,
+  storage?: Pick<Storage, "setItem"> | null,
+): void {
+  try {
+    const store = storage ?? (typeof window !== "undefined" ? window.localStorage : null)
+    store?.setItem(WORKSPACE_SCHEDULE_LAYERS_STORAGE_KEY, JSON.stringify(normalizeWorkspaceScheduleLayers(layers)))
+  } catch {}
+}
+
 export interface WorkspaceScheduleItem {
   id: string
   title: string
@@ -1175,6 +1225,21 @@ export function mergeWorkspaceScheduleSources(
   return [...personalItems, ...ledgerScheduleItems, ...filteredCompany]
 }
 
+export function filterWorkspaceScheduleByLayers(
+  items: readonly WorkspaceScheduleItem[],
+  layers: Partial<WorkspaceScheduleLayers> | null | undefined = DEFAULT_WORKSPACE_SCHEDULE_LAYERS,
+): WorkspaceScheduleItem[] {
+  const active = normalizeWorkspaceScheduleLayers(layers ?? DEFAULT_WORKSPACE_SCHEDULE_LAYERS)
+  const filtered = items.filter((item) => {
+    const kind = classifyWorkspaceScheduleKind(item)
+    if (kind === "personal") return active.personal
+    if (kind === "milestone") return active.milestone
+    if (kind === "agent") return active.agent
+    return active.group
+  })
+  return sortWorkspaceScheduleItems(filtered)
+}
+
 export function filterAndSortWorkspaceSchedule(
   items: readonly WorkspaceScheduleItem[],
   filter: WorkspaceScheduleFilter = "all",
@@ -1271,6 +1336,7 @@ export function WorkspaceDrawer({
   initialDocTab,
   initialScheduleViewMode = "calendar",
   initialSelectedCalDate,
+  initialScheduleLayers,
   expanded = false,
   onToggleExpand,
   pendingDecisionsCount = 0,
@@ -1288,6 +1354,7 @@ export function WorkspaceDrawer({
   initialDocTab?: string
   initialScheduleViewMode?: "calendar" | "list"
   initialSelectedCalDate?: string
+  initialScheduleLayers?: Partial<WorkspaceScheduleLayers> | null
   expanded?: boolean
   onToggleExpand?: () => void
   pendingDecisionsCount?: number
@@ -1333,7 +1400,29 @@ export function WorkspaceDrawer({
   const [docsStatus, setDocsStatus] = useState<"idle" | "loading" | "ready" | "error">(initialData?.docs ? "ready" : "idle")
 
   const [scheduleItems, setScheduleItems] = useState<WorkspaceScheduleItem[]>(initialData?.schedule ?? [])
-  const [scheduleFilter, setScheduleFilter] = useState<WorkspaceScheduleFilter>("all")
+  const [scheduleLayers, setScheduleLayers] = useState<WorkspaceScheduleLayers>(() => ({
+    ...readStoredWorkspaceScheduleLayers(),
+    ...(initialScheduleLayers ?? {}),
+  }))
+  const toggleWorkspaceScheduleLayer = (key: keyof WorkspaceScheduleLayers) => {
+    setScheduleLayers((prev) => {
+      const next = normalizeWorkspaceScheduleLayers({ ...prev, [key]: !prev[key] })
+      writeStoredWorkspaceScheduleLayers(next)
+      return next
+    })
+  }
+  const toggleAllWorkspaceScheduleLayers = () => {
+    setScheduleLayers((prev) => {
+      const allOn = prev.personal && prev.milestone && prev.agent && prev.group
+      const next = allOn
+        ? { ...DEFAULT_WORKSPACE_SCHEDULE_LAYERS }
+        : { personal: true, milestone: true, agent: true, group: true }
+      writeStoredWorkspaceScheduleLayers(next)
+      return next
+    })
+  }
+  const allWorkspaceLayersOn =
+    scheduleLayers.personal && scheduleLayers.milestone && scheduleLayers.agent && scheduleLayers.group
   const [scheduleStatus, setScheduleStatus] = useState<"idle" | "loading" | "ready" | "error">(
     initialData?.schedule ? "ready" : "idle",
   )
@@ -2540,7 +2629,7 @@ export function WorkspaceDrawer({
           docsExplorerPane
         ) : tab === "schedule" ? (
           (() => {
-            const visibleScheduleItems = filterAndSortWorkspaceSchedule(scheduleItems, scheduleFilter)
+            const visibleScheduleItems = filterWorkspaceScheduleByLayers(scheduleItems, scheduleLayers)
             const grid = buildCalendarMonthGrid(calMonth.year, calMonth.monthIndex0)
             const gridFrom = grid[0]?.dateStr
             const gridTo = grid[grid.length - 1]?.dateStr
@@ -2677,36 +2766,41 @@ export function WorkspaceDrawer({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div
                     data-testid="workspace-schedule-filter"
-                    className="inline-flex rounded-md border border-neutral-800 bg-neutral-900/60 p-0.5"
+                    className="inline-flex flex-wrap rounded-md border border-neutral-800 bg-neutral-900/60 p-0.5"
                   >
                     {(
                       [
-                        ["all", "workspace-schedule-filter-all", locale === "en" ? "All" : "전체"],
-                        ["personal", "workspace-schedule-filter-personal", locale === "en" ? "Personal" : "개인"],
-                        ["agent", "workspace-schedule-filter-agent", locale === "en" ? "Agent" : "에이전트"],
-                        ["group", "workspace-schedule-filter-group", locale === "en" ? "Group" : "그룹"],
+                        ["personal", "workspace-schedule-filter-personal", locale === "en" ? "Personal" : "개인", "bg-emerald-700/80 text-white"],
+                        ["milestone", "workspace-schedule-filter-milestone", t("msg.wsScheduleKindMilestone"), "bg-amber-700/80 text-white"],
+                        ["agent", "workspace-schedule-filter-agent", locale === "en" ? "Agent" : "에이전트", "bg-violet-700/80 text-white"],
+                        ["group", "workspace-schedule-filter-group", locale === "en" ? "Group" : "그룹", "bg-blue-700/80 text-white"],
                       ] as const
-                    ).map(([key, testId, label]) => (
+                    ).map(([key, testId, label, activeClass]) => (
                       <button
                         key={key}
                         type="button"
                         data-testid={testId}
-                        onClick={() => setScheduleFilter(key)}
+                        aria-pressed={Boolean(scheduleLayers[key])}
+                        onClick={() => toggleWorkspaceScheduleLayer(key)}
                         className={`rounded px-2 py-0.5 text-xs font-medium ${
-                          scheduleFilter === key || (key === "group" && scheduleFilter === "company")
-                            ? key === "personal"
-                              ? "bg-emerald-700/80 text-white"
-                              : key === "agent"
-                                ? "bg-violet-700/80 text-white"
-                                : key === "group"
-                                  ? "bg-blue-700/80 text-white"
-                                  : "bg-neutral-800 text-white"
-                            : "text-neutral-400 hover:text-neutral-200"
+                          scheduleLayers[key] ? activeClass : "text-neutral-400 hover:text-neutral-200"
                         }`}
                       >
                         {label}
                       </button>
                     ))}
+                    <button
+                      key="all"
+                      type="button"
+                      data-testid="workspace-schedule-filter-all"
+                      aria-pressed={allWorkspaceLayersOn}
+                      onClick={toggleAllWorkspaceScheduleLayers}
+                      className={`rounded px-2 py-0.5 text-xs font-medium ${
+                        allWorkspaceLayersOn ? "bg-neutral-800 text-white" : "text-neutral-400 hover:text-neutral-200"
+                      }`}
+                    >
+                      {locale === "en" ? "All" : "전체"}
+                    </button>
                   </div>
                   <button
                     type="button"

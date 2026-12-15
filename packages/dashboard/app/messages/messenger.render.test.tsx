@@ -1148,6 +1148,7 @@ describe("대화 화면 (메신저 1차)", () => {
         onTabChange={() => {}}
         onClose={() => {}}
         onCiteToChat={() => {}}
+        initialScheduleLayers={{ personal: true, milestone: true, agent: true, group: true }}
         initialData={{
           schedule: [{ id: "s1", title: "주간 회의", startDate: "2026-12-05", endDate: "2026-12-05" }],
         }}
@@ -3256,6 +3257,7 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
           onTabChange={() => {}}
           onClose={() => {}}
           onCiteToChat={() => {}}
+          initialScheduleLayers={{ personal: true, milestone: true, agent: true, group: true }}
           initialData={{ schedule: sampleSchedule }}
         />
       </I18nProvider>,
@@ -3274,6 +3276,7 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
           tab="schedule"
           onTabChange={() => {}}
           onClose={() => {}}
+          initialScheduleLayers={{ personal: true, milestone: true, agent: true, group: true }}
           initialData={{ schedule: sampleSchedule }}
         />
       </I18nProvider>,
@@ -3991,6 +3994,7 @@ describe("WorkspaceDrawer schedule legend, spanning cells, milestone highlight, 
           onTabChange={() => {}}
           onClose={() => {}}
           initialSelectedCalDate="2026-12-06"
+          initialScheduleLayers={{ personal: true, milestone: true, agent: true, group: true }}
           initialData={{ schedule: items }}
         />
       </I18nProvider>,
@@ -4024,6 +4028,7 @@ describe("WorkspaceDrawer schedule legend, spanning cells, milestone highlight, 
           onTabChange={() => {}}
           onClose={() => {}}
           initialScheduleViewMode="list"
+          initialScheduleLayers={{ personal: true, milestone: true, agent: true, group: true }}
           initialData={{ schedule: items }}
         />
       </I18nProvider>,
@@ -4179,6 +4184,7 @@ describe("WorkspaceDrawer calendar week-row continuous span bars", () => {
           onTabChange={() => {}}
           onClose={() => {}}
           initialSelectedCalDate="2026-12-07"
+          initialScheduleLayers={{ personal: true, milestone: true, agent: true, group: true }}
           initialData={{ schedule: items }}
         />
       </I18nProvider>,

@@ -96,6 +96,7 @@ describe("fx2 finding S3: ledger work status localizes in en mode", () => {
         <ScheduleView
           hasBoard={false}
           initialAnchorDate="2026-11-18"
+          initialLayers={{ personal: false, company: false, work: true, milestone: false, queue: false }}
           initialPersonalItems={[]}
           initialCompanyItems={[]}
           initialBoardSchedule={result.data}
