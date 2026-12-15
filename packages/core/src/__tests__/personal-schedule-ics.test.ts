@@ -14,10 +14,12 @@ describe("personal schedule iCalendar", () => {
     const longTitle = ["comma, semicolon; slash\\", "line one", "line two", "긴 문장🙂".repeat(20)].join("\n")
     const doc: PersonalScheduleDocument = { user: "reader", updatedAt: null, warnings: [], items: [
       { id: "whole-day", title: "Day", start: "2026-12-15", end: "2026-12-16", allDay: true, memo: "memo" },
+      { id: "single-day", title: "Single", start: "2026-12-20", end: "", allDay: true, memo: "" },
       { id: "timed", title: longTitle, start: "2026-12-15 09:30", end: "", allDay: false, memo: "line1\r\nline2", beforeMinutes: 15 },
     ] }
     const ics = serializePersonalScheduleIcs(doc, { now: new Date("2026-12-15T01:02:03Z") })
-    expect(ics).toContain("DTEND;VALUE=DATE:20261217")
+    expect(ics).toContain("DTSTART;VALUE=DATE:20261215\r\nDTEND;VALUE=DATE:20261217")
+    expect(ics).toContain("DTSTART;VALUE=DATE:20261220\r\nDTEND;VALUE=DATE:20261221")
     expect(ics).toContain("DTSTART;TZID=Asia/Seoul:20261215T093000")
     expect(ics).toContain("DTEND;TZID=Asia/Seoul:20261215T103000")
     expect(ics).toContain("BEGIN:VTIMEZONE\r\nTZID:Asia/Seoul")

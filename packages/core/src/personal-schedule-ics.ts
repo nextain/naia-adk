@@ -98,7 +98,7 @@ export function serializePersonalScheduleIcs(doc: PersonalScheduleDocument, opti
     lines.push("BEGIN:VEVENT", `UID:${safeUid(item.id)}@naia-adk.local`, `DTSTAMP:${stamp}`, `SUMMARY:${escapeText(item.title)}`)
     if (item.memo) lines.push(`DESCRIPTION:${escapeText(item.memo)}`)
     if (allDay && dateStart) {
-      const end = dateEnd && dateEnd.getTime() >= dateStart.getTime() ? dateEnd : dateStart
+      const end = new Date((dateEnd && dateEnd.getTime() >= dateStart.getTime() ? dateEnd : dateStart).getTime())
       end.setUTCDate(end.getUTCDate() + 1)
       lines.push(`DTSTART;VALUE=DATE:${formatDate(dateStart)}`, `DTEND;VALUE=DATE:${formatDate(end)}`)
     } else {
