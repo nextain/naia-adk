@@ -59,7 +59,7 @@ if [[ -n "$LOCK_SRC" ]]; then
   cp -p "$LOCK_SRC" "$DEST/vendor/ledger-lock.mjs"
 fi
 if [[ -f "$DEST/pipeline-core.mjs" ]]; then
-  if ! /usr/bin/env node -e 'import(process.argv[1]).then(() => process.exit(0))' "$DEST/pipeline-core.mjs" >/dev/null 2>&1; then
+  if ! TARGET_CORE="$DEST/pipeline-core.mjs" /usr/bin/env node -e 'import("node:url").then((u) => import(u.pathToFileURL(process.env.TARGET_CORE).href)).then(() => process.exit(0))' >/dev/null 2>&1; then
     echo "result: failed code=RELEASE_IMPORT_VERIFY_FAILED dest=$DEST" >&2
     rm -rf "$DEST"
     exit 1
