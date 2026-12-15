@@ -3,8 +3,11 @@ import { createHash } from 'node:crypto'
 import { MAX_ATTACHMENT_BYTES, parseMultipartAttachment, validateAttachment } from '../src/messenger-attachments.js'
 
 describe('messenger attachment validation', () => {
-  it.each(['payload.exe', 'a.pdf.exe', 'document.docm', '../safe.txt', '..\\safe.txt', '/safe.txt', 'a%2ftxt.txt'])('rejects unsafe name %s', name => {
+  it.each(['payload.exe', 'a.pdf.exe', 'document.docm', '../safe.txt', '..\\safe.txt', '/safe.txt', 'a%2ftxt.txt', 'evil.constructor', 'evil.toString'])('rejects unsafe name %s', name => {
     expect(() => validateAttachment(name, Buffer.from('hello'))).toThrow()
+  })
+  it.each(['a.docm', 'b.xlsm', 'c.pptm', 'report.exe.docx', 'report.exe .xlsx', 'sheet.xlsm.xlsx', '..report.xlsx', '.hidden.docx', 'trailing..dot.xlsx'])('rejects unsafe office name %s', name => {
+    expect(() => validateAttachment(name, Buffer.from([0x50, 0x4b, 0x03, 0x04]))).toThrow()
   })
   it('rejects size above 25 MB', () => {
     expect(() => validateAttachment('big.txt', Buffer.alloc(MAX_ATTACHMENT_BYTES + 1))).toThrow('25 MB')
@@ -27,6 +30,39 @@ describe('messenger attachment validation', () => {
     ['sample.zip', Buffer.from([80, 75, 5, 6]), 'application/zip'],
   ] as const)('accepts allowlisted %s and hashes bytes', (name, data, mime) => {
     expect(validateAttachment(name, data)).toEqual({ mime, sha256: createHash('sha256').update(data).digest('hex') })
+  })
+  it.each([
+    ['sample.jpeg', Buffer.from([255, 216, 255, 224]), 'image/jpeg'],
+    ['sample.xlsx', Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00]), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+    ['sample.xls', Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), 'application/vnd.ms-excel'],
+    ['sample.docx', Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00]), 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+    ['sample.doc', Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), 'application/msword'],
+    ['sample.pptx', Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00]), 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
+    ['sample.ppt', Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), 'application/vnd.ms-powerpoint'],
+    ['sample.hwpx', Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00]), 'application/hwp+zip'],
+    ['sample.hwp', Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), 'application/x-hwp'],
+    ['sample-hwp3.hwp', Buffer.from('HWP Document File 3.0'), 'application/x-hwp'],
+    ['2026.12.15_예산표.xlsx', Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00]), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+    ['1. 출장보고서_v1.2.hwpx', Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00]), 'application/hwp+zip'],
+  ] as const)('accepts document %s with signature, MIME and hash', (name, data, mime) => {
+    expect(validateAttachment(name, data)).toEqual({ mime, sha256: createHash('sha256').update(data).digest('hex') })
+  })
+  it.each([
+    ['bad.jpeg', Buffer.from('plain text')],
+    ['bad.xlsx', Buffer.from('plain text')],
+    ['bad.xlsx', Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])],
+    ['bad.xlsx', Buffer.from([80, 75, 5, 6])],
+    ['bad.docx', Buffer.from('plain text')],
+    ['bad.docx', Buffer.from('MZ executable')],
+    ['bad.pptx', Buffer.from('%PDF-1.7')],
+    ['bad.hwpx', Buffer.from('plain text')],
+    ['bad.hwpx', Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])],
+    ['bad.xls', Buffer.from([0x50, 0x4b, 0x03, 0x04])],
+    ['bad.doc', Buffer.from('plain text')],
+    ['bad.ppt', Buffer.from('MZ executable')],
+    ['bad.hwp', Buffer.from('MZ executable')],
+  ] as const)('rejects spoofed document %s', (name, data) => {
+    expect(() => validateAttachment(name, data)).toThrow('does not match')
   })
   it('accepts the exact size boundary', () => {
     expect(validateAttachment('limit.txt', Buffer.alloc(MAX_ATTACHMENT_BYTES, 65)).mime).toBe('text/plain')

@@ -124,6 +124,22 @@ describe('messenger REST',()=>{
   const downloaded=await app.inject({url:uploaded.json().url,headers})
   expect(downloaded.body).toBe('hello');expect(downloaded.headers['x-content-type-options']).toBe('nosniff');expect(downloaded.headers['content-disposition']).toContain('attachment')
  })
+ it('downloads Office attachments as UTF-8 attachments with nosniff',async()=>{
+  const {app,url,headers}=await fixture()
+  const data=Buffer.from([0x50,0x4b,0x03,0x04,0x14,0x00])
+  const payload=Buffer.concat([
+   Buffer.from('--office\r\nContent-Disposition: form-data; name="file"; filename="출장보고서_v1.2.hwpx"\r\nContent-Type: application/octet-stream\r\n\r\n'),
+   data,
+   Buffer.from('\r\n--office--\r\n'),
+  ])
+  const uploaded=await app.inject({method:'POST',url:url+'/attachments',headers:{...headers,'content-type':'multipart/form-data; boundary=office'},payload})
+  expect(uploaded.statusCode).toBe(200)
+  const downloaded=await app.inject({url:uploaded.json().url,headers})
+  expect(downloaded.body).toBe(data.toString())
+  expect(downloaded.headers['x-content-type-options']).toBe('nosniff')
+  expect(downloaded.headers['content-disposition']).toBe("attachment; filename*=UTF-8''%EC%B6%9C%EC%9E%A5%EB%B3%B4%EA%B3%A0%EC%84%9C_v1.2.hwpx")
+  expect(downloaded.headers['content-type']).toContain('application/hwp+zip')
+ })
  it('opens an empty SSE stream before the first keepalive',async()=>{
   const {app,headers,url}=await fixture()
   const address=await app.listen({port:0,host:'127.0.0.1'})

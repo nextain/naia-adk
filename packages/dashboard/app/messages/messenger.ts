@@ -261,7 +261,7 @@ export function setMentionRoles(roles: unknown): readonly MentionRole[] {
 
 export const CODE_FOLD_LINES = 30
 export const ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024
-export const ATTACHMENT_EXTS = ["png", "jpg", "jpeg", "webp", "gif", "pdf", "txt", "md", "csv", "json", "zip", "webm", "ogg", "m4a", "mp4", "mp3", "wav"]
+export const ATTACHMENT_EXTS = ["png", "jpg", "jpeg", "webp", "gif", "pdf", "txt", "md", "csv", "json", "zip", "xlsx", "xls", "docx", "doc", "pptx", "ppt", "hwp", "hwpx", "webm", "ogg", "m4a", "mp4", "mp3", "wav"]
 
 export const MSG = {
   title: "대화",
@@ -277,7 +277,7 @@ export const MSG = {
   sendFailed: "보내지 못했습니다. 다시 시도해 주세요.",
   attach: "파일 첨부",
   attachTooBig: "25MB 보다 큰 파일은 올릴 수 없습니다.",
-  attachBadType: "올릴 수 없는 파일 종류입니다. (사진·PDF·글·표·zip 만)",
+  attachBadType: "올릴 수 없는 파일 종류입니다. (사진·PDF·Office·한글(HWP/HWPX)·글·표·zip)",
   reply: "답글",
   replies: (n: number) => `답글 ${n}개`,
   replyingTo: "답글 쓰는 중",
@@ -1437,11 +1437,12 @@ export function checkAttachment(name: string, size: number, locale: Locale = "ko
   const dict = getDict(locale)
   if (size > ATTACHMENT_MAX_BYTES) return dict["msg.attachTooBig"]
   const parts = name.toLowerCase().split(".")
-  if (parts.length < 2) return dict["msg.attachBadType"]
+  if (parts.length < 2 || parts[0] === "" || parts[parts.length - 1] === "" || name.includes("..")) return dict["msg.attachBadType"]
   const ext = parts[parts.length - 1]
   if (!ATTACHMENT_EXTS.includes(ext)) return dict["msg.attachBadType"]
+  if (name.startsWith(".")) return dict["msg.attachBadType"]
   // 이중 확장자(보고서.pdf.exe 같은 것) 앞 조각이 실행형이면 거절
-  if (parts.slice(1, -1).some((p) => /^(exe|bat|cmd|com|sh|ps1|js|msi|scr|vbs|jar|docm|xlsm|pptm)$/.test(p))) return dict["msg.attachBadType"]
+  if (parts.slice(1, -1).some((p) => /^(exe|bat|cmd|com|sh|ps1|js|mjs|cjs|msi|scr|vbs|jar|docm|xlsm|pptm|html|htm|svg)$/.test(p.trim()))) return dict["msg.attachBadType"]
   return null
 }
 

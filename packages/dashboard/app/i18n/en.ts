@@ -522,7 +522,7 @@ export const en = {
   "msg.sendFailed": "Could not send. Please try again.",
   "msg.attach": "Attach file",
   "msg.attachTooBig": "Files over 25MB cannot be uploaded.",
-  "msg.attachBadType": "Unsupported file type. (photos, PDF, text, sheets, zip only)",
+  "msg.attachBadType": "Unsupported file type. (photos, PDF, Office, Hangul HWP/HWPX, text, sheets, zip only)",
   "msg.reply": "Reply",
   "msg.replies": "{count} replies",
   "msg.replying": "Replying",

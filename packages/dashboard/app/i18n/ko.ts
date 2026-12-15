@@ -521,7 +521,7 @@ export const ko = {
   "msg.sendFailed": "보내지 못했습니다. 다시 시도해 주세요.",
   "msg.attach": "파일 첨부",
   "msg.attachTooBig": "25MB 보다 큰 파일은 올릴 수 없습니다.",
-  "msg.attachBadType": "올릴 수 없는 파일 종류입니다. (사진·PDF·글·표·zip 만)",
+  "msg.attachBadType": "올릴 수 없는 파일 종류입니다. (사진·PDF·Office·한글(HWP/HWPX)·글·표·zip)",
   "msg.reply": "답글",
   "msg.replies": "답글 {count}개",
   "msg.replying": "답글 쓰는 중",
