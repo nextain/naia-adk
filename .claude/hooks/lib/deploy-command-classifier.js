@@ -3435,10 +3435,11 @@ function classifyUnresolvedScriptTargets(command, cwd) {
 		return true;
 	};
 
-	const validateTargetFile = (raw, baseDir, dirKnown, clause, depth, { isShell = false, isInterp = false, isDirectScript = false, pathExec = false } = {}) => {
+	const validateTargetFile = (raw, baseDir, dirKnown, clause, depth, { isShell = false, isInterp = false, isDirectScript = false, pathExec = false, spawned = false } = {}) => {
 		if (!raw) return false;
-		const isDynamic = /\$|\$\{/.test(raw);
-		if (depth > 0 && isDynamic) return false;
+		const isDynamic = /\$|\$\{|`/.test(raw);
+		const effectiveDepth = spawned ? Math.max(depth, 1) : depth;
+		if (effectiveDepth > 0 && isDynamic) return false;
 		const resolved = resolvePathWord(raw, baseDir, baseDir, dirKnown);
 		if (!resolved) {
 			if (isShell || isDirectScript) {
@@ -3487,6 +3488,154 @@ function classifyUnresolvedScriptTargets(command, cwd) {
 		return false;
 	};
 
+	const isBenignPathLookupSegment = (seg) => {
+		const s = String(seg || "").trim();
+		if (!s) return false;
+		if (/^pwd(?:\s+-[LP])*\s*$/.test(s)) return true;
+		if (/^git\s+rev-parse\s+--show-toplevel\s*$/.test(s)) return true;
+		// Strip already-validated nested $(...) spans to a placeholder token so we can validate flags/arity strictly
+		let masked = "";
+		for (let i = 0; i < s.length; i++) {
+			if (s[i] === "$" && s[i + 1] === "(") {
+				let d = 1;
+				let qs = false;
+				let qd = false;
+				let j = i + 2;
+				for (; j < s.length && d > 0; j++) {
+					const c = s[j];
+					if (!qs && c === "\\" && j + 1 < s.length) { j++; continue; }
+					if (!qd && c === "'") { qs = !qs; continue; }
+					if (!qs && c === '"') { qd = !qd; continue; }
+					if (qs) continue;
+					if (c === "$" && s[j + 1] === "(") { d++; j++; }
+					else if (c === ")") d--;
+				}
+				if (d !== 0) return false;
+				masked += "__SUB__";
+				i = j - 1;
+			} else {
+				masked += s[i];
+			}
+		}
+		// Tokenize respecting single/double quotes (simple shell words)
+		const toks = [];
+		let cur = "";
+		let inWord = false;
+		let qs = false;
+		let qd = false;
+		for (let i = 0; i < masked.length; i++) {
+			const c = masked[i];
+			if (!qs && c === "\\" && i + 1 < masked.length) { cur += masked[++i]; inWord = true; continue; }
+			if (!qd && c === "'") { qs = !qs; inWord = true; continue; }
+			if (!qs && c === '"') { qd = !qd; inWord = true; continue; }
+			if (!qs && !qd && /\s/.test(c)) {
+				if (inWord) { toks.push(cur); cur = ""; inWord = false; }
+				continue;
+			}
+			cur += c;
+			inWord = true;
+		}
+		if (qs || qd) return false;
+		if (inWord) toks.push(cur);
+		if (toks.length < 2) return false;
+		const cmd = toks[0];
+		const allowedShortFlags = {
+			dirname: null,
+			basename: null,
+			cd: /^-[LP]+$/,
+			realpath: /^-[emLPq]+$/,
+			readlink: /^-[femqn]+$/,
+		};
+		if (!(cmd in allowedShortFlags)) return false;
+		const flagRe = allowedShortFlags[cmd];
+		let idx = 1;
+		while (idx < toks.length && toks[idx].startsWith("-")) {
+			if (toks[idx] === "--") { idx++; break; }
+			if (!flagRe || !flagRe.test(toks[idx])) return false;
+			idx++;
+		}
+		// Exactly 1 path operand (basename may optionally take a 2nd suffix literal)
+		const operands = toks.slice(idx);
+		const maxOperands = cmd === "basename" ? 2 : 1;
+		if (operands.length < 1 || operands.length > maxOperands) return false;
+		return operands.every((op) => op.length > 0 && !op.startsWith("-"));
+	};
+
+	const extractAllSubstBodies = (str) => {
+		const bodies = [];
+		// Extract every $(...) and `...` span with quote-aware paren tracking; reject $(( arithmetic and subshells
+		let inSingle = false;
+		let inDouble = false;
+		for (let i = 0; i < str.length; i++) {
+			const ch = str[i];
+			if (!inSingle && ch === "\\" && i + 1 < str.length) { i++; continue; }
+			if (!inDouble && ch === "'") { inSingle = !inSingle; continue; }
+			if (!inSingle && ch === '"') { inDouble = !inDouble; continue; }
+			if (inSingle) continue;
+			if (ch === "$" && str[i + 1] === "(") {
+				if (str[i + 2] === "(") return null; // arithmetic expansion $((...))
+				let depth = 1;
+				let qSingle = false;
+				let qDouble = false;
+				let j = i + 2;
+				for (; j < str.length && depth > 0; j++) {
+					const c = str[j];
+					if (!qSingle && c === "\\" && j + 1 < str.length) { j++; continue; }
+					if (!qDouble && c === "'") { qSingle = !qSingle; continue; }
+					if (!qSingle && c === '"') { qDouble = !qDouble; continue; }
+					if (qSingle) continue;
+					if (c === "`") return null; // mixed backtick inside $(...)
+					if (c === "$" && str[j + 1] === "(") {
+						if (str[j + 2] === "(") return null;
+						depth++;
+						j++;
+					} else if (c === "(") {
+						return null; // bare subshell inside $(...)
+					} else if (c === ")") {
+						depth--;
+					}
+				}
+				if (depth !== 0 || qSingle || qDouble) return null;
+				const body = str.slice(i + 2, j - 1);
+				bodies.push(body);
+				// Recursively verify nested $(...) inside body
+				const nested = extractAllSubstBodies(body);
+				if (nested === null) return null;
+				for (const nb of nested) bodies.push(nb);
+				i = j - 1;
+			} else if (ch === "`") {
+				let j = i + 1;
+				for (; j < str.length && str[j] !== "`"; j++) {
+					if (str[j] === "\\" && j + 1 < str.length) j++;
+				}
+				if (j >= str.length) return null;
+				const body = str.slice(i + 1, j);
+				if (/\$\(/.test(body)) return null;
+				bodies.push(body);
+				i = j;
+			}
+		}
+		return bodies;
+	};
+
+	const isBenignNestedDynamicTarget = (target, opaqueText, stdinSourceFiles) => {
+		if (!target) return false;
+		if (/<\(/.test(opaqueText) || /<\(/.test(target)) return false;
+		if (Array.isArray(stdinSourceFiles) && stdinSourceFiles.length > 0) return false;
+		const hasCmdSubst = /\$\(|`/.test(target);
+		if (!hasCmdSubst) {
+			// Pure variable/positional expansion inside a nested script (e.g. "$workspace_dir/paths.sh", "$@")
+			return true;
+		}
+		const subs = extractAllSubstBodies(target);
+		if (!subs || subs.length === 0) return false;
+		return subs.every((inner) => {
+			if (/[;|\n\r<>]/.test(inner)) return false;
+			if (/(^|[^&])&([^&]|$)/.test(inner)) return false;
+			return inner.split("&&").every((seg) => isBenignPathLookupSegment(seg));
+		});
+	};
+
 	const visit = (text, baseDir, depth) => {
 		if (depth > 3 || !String(text || "").trim()) return;
 		let entries = [];
@@ -3496,13 +3645,18 @@ function classifyUnresolvedScriptTargets(command, cwd) {
 			const dirKnown = e.dirKnown !== false;
 			if (e.opaque) {
 				const headOpaque = Array.isArray(e.argv) ? e.argv[0] : "";
-				const isStdinOpaque = headOpaque === "<shell-stdin>" || (headOpaque === "<dynamic-program>" && (Boolean(e.stdinTarget) || /<\(/.test(String(e.opaque || ""))));
+				const target = e.stdinTarget && String(e.stdinTarget);
+				const opaqueText = String(e.opaque || "");
+				const isNestedBenignDynamic = (depth > 0 || Boolean(e.spawned))
+					&& headOpaque === "<dynamic-program>"
+					&& isBenignNestedDynamicTarget(target, opaqueText, e.stdinSourceFiles);
+				const isStdinOpaque = headOpaque === "<shell-stdin>"
+					|| (headOpaque === "<dynamic-program>" && !isNestedBenignDynamic && (Boolean(e.stdinTarget) || /<\(/.test(opaqueText)));
 				if (isStdinOpaque) {
 					const clause = Array.isArray(e.clause) && e.clause.length ? clauseText(e.clause) : String(e.opaque || headOpaque);
-					const target = e.stdinTarget && String(e.stdinTarget);
 					const isSpecTarget = !target || target === "-s" || fdStdinSpec(target, cDir, cDir, dirKnown) || /^(?:\$\(|\`|<\()/.test(target);
 					let flagged = false;
-					if (!isSpecTarget) flagged = validateTargetFile(target, cDir, dirKnown, clause, depth, { isShell: true });
+					if (!isSpecTarget) flagged = validateTargetFile(target, cDir, dirKnown, clause, depth, { isShell: true, spawned: Boolean(e.spawned) });
 					if (!flagged) {
 						pushUniqueHit(`stdin-opaque:${clause}:${target || ""}`, {
 							service: "unclassified:script-unreadable",
@@ -3522,18 +3676,19 @@ function classifyUnresolvedScriptTargets(command, cwd) {
 				const raw = execWord.target;
 				if (fdStdinSpec(raw, cDir, cDir, dirKnown)) {
 					if (Array.isArray(e.stdinSourceFiles)) {
-						for (const sf of e.stdinSourceFiles) validateTargetFile(sf, cDir, true, clause, depth, { isShell: true });
+						for (const sf of e.stdinSourceFiles) validateTargetFile(sf, cDir, true, clause, depth, { isShell: true, spawned: Boolean(e.spawned) });
 					}
 				} else {
 					const sub = extractReadSubFile(raw);
 					if (sub) {
-						validateTargetFile(sub.file, cDir, dirKnown, clause, depth, { isShell: true });
+						validateTargetFile(sub.file, cDir, dirKnown, clause, depth, { isShell: true, spawned: Boolean(e.spawned) });
 					} else {
 						validateTargetFile(raw, cDir, dirKnown, clause, depth, {
 							isShell: execWord.kind === "shell",
 							isInterp: execWord.kind === "interpreter",
 							isDirectScript: /\.(?:sh|bash|mjs|js|py)$/i.test(raw),
 							pathExec: (tokens[0] || "").includes("/"),
+							spawned: Boolean(e.spawned),
 						});
 					}
 				}
@@ -3543,9 +3698,10 @@ function classifyUnresolvedScriptTargets(command, cwd) {
 					isInterp: true,
 					isDirectScript: true,
 					pathExec: false,
+					spawned: Boolean(e.spawned),
 				});
 			} else if (Array.isArray(e.stdinSourceFiles) && e.stdinSourceFiles.length) {
-				for (const sf of e.stdinSourceFiles) validateTargetFile(sf, cDir, true, clause, depth, { isShell: true });
+				for (const sf of e.stdinSourceFiles) validateTargetFile(sf, cDir, true, clause, depth, { isShell: true, spawned: Boolean(e.spawned) });
 			}
 			const sf = executedShellFile(tokens, cDir, dirKnown, String(text || ""), false);
 			if (sf && !visitedScripts.has(sf)) {
