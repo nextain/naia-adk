@@ -590,6 +590,19 @@ export function renderAuditMarkdown(report) {
  */
 export function collectInputFiles(inputs) {
   const files = [];
+  const seenDirs = new Set();
+  const seenFiles = new Set();
+  const addFile = (filePath) => {
+    let canonical;
+    try {
+      canonical = fs.realpathSync(filePath);
+    } catch {
+      return;
+    }
+    if (seenFiles.has(canonical)) return;
+    seenFiles.add(canonical);
+    files.push(filePath);
+  };
   const visit = (target) => {
     const resolved = path.resolve(target);
     if (!fs.existsSync(resolved)) {
@@ -597,19 +610,40 @@ export function collectInputFiles(inputs) {
     }
     const stat = fs.statSync(resolved);
     if (stat.isFile()) {
-      files.push(resolved);
+      addFile(resolved);
       return;
     }
     if (stat.isDirectory()) {
+      let canonicalDir;
+      try {
+        canonicalDir = fs.realpathSync(resolved);
+      } catch {
+        return;
+      }
+      if (seenDirs.has(canonicalDir)) return;
+      seenDirs.add(canonicalDir);
+
       const entries = fs.readdirSync(resolved, { withFileTypes: true }).sort((a, b) =>
         a.name.localeCompare(b.name),
       );
       for (const entry of entries) {
         const child = path.join(resolved, entry.name);
-        if (entry.isDirectory()) {
+        if (entry.isSymbolicLink()) {
+          let linkStat;
+          try {
+            linkStat = fs.statSync(child);
+          } catch {
+            continue;
+          }
+          if (linkStat.isDirectory()) {
+            visit(child);
+          } else if (linkStat.isFile() && entry.name.endsWith('.jsonl')) {
+            addFile(child);
+          }
+        } else if (entry.isDirectory()) {
           visit(child);
         } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
-          files.push(child);
+          addFile(child);
         }
       }
     }

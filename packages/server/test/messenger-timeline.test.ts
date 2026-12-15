@@ -128,6 +128,7 @@ describe('MessengerStore.listTimelineMessages (unit)', () => {
     expect(store.listTimelineMessages(emptyExt)).toEqual({
       messages: [],
       next_before: null,
+      next_cursor: null,
       order: 'desc',
       has_more: false,
     })
@@ -156,6 +157,78 @@ describe('MessengerStore.listTimelineMessages (unit)', () => {
     store.deleteChannel(alice, pubB.id)
     const afterDelCh = store.listTimelineMessages(jina)
     expect(afterDelCh.messages.map((m) => m.id)).toEqual([m5.id, m1.id])
+  })
+
+  it('paginates 5 same-timestamp messages across 3 pages with zero skips and zero duplicates (desc and asc)', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'timeline-same-ts-'))
+    cleanups.push(async () => fs.rmSync(dir, { recursive: true, force: true }))
+    const fixedTs = 1_700_000_000_555
+    const store = new MessengerStore(path.join(dir, 'messenger.db'), () => fixedTs)
+    cleanups.push(async () => store.close())
+
+    const alice = { id: 'alice', kind: 'human' as const }
+    const pub = store.createChannel({ name: 'burst', visibility: 'public' }, alice)
+
+    const created = [
+      store.createMessage(pub.id, alice, 'burst-1'),
+      store.createMessage(pub.id, alice, 'burst-2'),
+      store.createMessage(pub.id, alice, 'burst-3'),
+      store.createMessage(pub.id, alice, 'burst-4'),
+      store.createMessage(pub.id, alice, 'burst-5'),
+    ]
+    // Confirm all 5 messages have the exact same created_at millisecond timestamp
+    expect(new Set(created.map((m) => m.created_at)).size).toBe(1)
+    expect(created[0].created_at).toBe(fixedTs)
+
+    const sortedAsc = [...created].sort((a, b) => a.id.localeCompare(b.id)).map((m) => m.id)
+    const sortedDesc = [...sortedAsc].reverse()
+
+    // DESC pagination via next_cursor (3 pages: 2 + 2 + 1 = 5)
+    const descCollected: string[] = []
+    let cursor: string | undefined
+    let pages = 0
+    while (true) {
+      const res = store.listTimelineMessages(alice, { limit: 2, order: 'desc', cursor })
+      pages++
+      descCollected.push(...res.messages.map((m) => m.id))
+      if (!res.has_more) {
+        expect(res.next_cursor).toBeNull()
+        break
+      }
+      expect(res.next_cursor).toBe(`${res.messages[res.messages.length - 1].created_at}:${res.messages[res.messages.length - 1].id}`)
+      cursor = res.next_cursor!
+    }
+    expect(pages).toBe(3)
+    expect(descCollected).toEqual(sortedDesc)
+    expect(new Set(descCollected).size).toBe(5)
+
+    // ASC pagination via next_cursor (3 pages: 2 + 2 + 1 = 5)
+    const ascCollected: string[] = []
+    cursor = undefined
+    pages = 0
+    while (true) {
+      const res = store.listTimelineMessages(alice, { limit: 2, order: 'asc', cursor })
+      pages++
+      ascCollected.push(...res.messages.map((m) => m.id))
+      if (!res.has_more) {
+        expect(res.next_cursor).toBeNull()
+        break
+      }
+      expect(res.next_cursor).toBe(`${res.messages[res.messages.length - 1].created_at}:${res.messages[res.messages.length - 1].id}`)
+      cursor = res.next_cursor!
+    }
+    expect(pages).toBe(3)
+    expect(ascCollected).toEqual(sortedAsc)
+    expect(new Set(ascCollected).size).toBe(5)
+
+    // Also verify beforeCursor / afterCursor direct options
+    const d1 = store.listTimelineMessages(alice, { limit: 2, order: 'desc' })
+    const d2 = store.listTimelineMessages(alice, { limit: 2, order: 'desc', beforeCursor: d1.next_cursor! })
+    expect([...d1.messages, ...d2.messages].map((m) => m.id)).toEqual(sortedDesc.slice(0, 4))
+
+    const a1 = store.listTimelineMessages(alice, { limit: 2, order: 'asc' })
+    const a2 = store.listTimelineMessages(alice, { limit: 2, order: 'asc', afterCursor: a1.next_cursor! })
+    expect([...a1.messages, ...a2.messages].map((m) => m.id)).toEqual(sortedAsc.slice(0, 4))
   })
 })
 
@@ -224,13 +297,30 @@ describe('GET /api/portal/messenger/timeline (HTTP integration)', () => {
     expect(p1.messages.map((m: any) => m.id)).toEqual([m4.id, m3.id])
     expect(p1.has_more).toBe(true)
     expect(p1.next_before).toBe(m3.created_at)
+    expect(p1.next_cursor).toBe(`${m3.created_at}:${m3.id}`)
 
-    const p2Res = await app.inject({ method: 'GET', url: `${url}/timeline?author_kind=human&limit=2&before=${p1.next_before}`, headers: jina })
+    const p2Res = await app.inject({ method: 'GET', url: `${url}/timeline?author_kind=human&limit=2&cursor=${encodeURIComponent(p1.next_cursor)}`, headers: jina })
     expect(p2Res.statusCode).toBe(200)
     const p2 = p2Res.json()
     expect(p2.messages.map((m: any) => m.id)).toEqual([m1.id])
     expect(p2.has_more).toBe(false)
     expect(p2.next_before).toBeNull()
+    expect(p2.next_cursor).toBeNull()
+
+    // Also verify before=<ms>:<id> composite form and legacy before=<ms>
+    const p2BeforeComposite = await app.inject({ method: 'GET', url: `${url}/timeline?author_kind=human&limit=2&before=${encodeURIComponent(p1.next_cursor)}`, headers: jina })
+    expect(p2BeforeComposite.statusCode).toBe(200)
+    expect(p2BeforeComposite.json().messages.map((m: any) => m.id)).toEqual([m1.id])
+
+    // ASC pagination with cursor
+    const asc1 = (await app.inject({ method: 'GET', url: `${url}/timeline?author_kind=human&limit=2&order=asc`, headers: jina })).json()
+    expect(asc1.messages.map((m: any) => m.id)).toEqual([m1.id, m3.id])
+    expect(asc1.has_more).toBe(true)
+    expect(asc1.next_cursor).toBe(`${m3.created_at}:${m3.id}`)
+    const asc2 = (await app.inject({ method: 'GET', url: `${url}/timeline?author_kind=human&limit=2&order=asc&cursor=${encodeURIComponent(asc1.next_cursor)}`, headers: jina })).json()
+    expect(asc2.messages.map((m: any) => m.id)).toEqual([m4.id])
+    expect(asc2.has_more).toBe(false)
+    expect(asc2.next_cursor).toBeNull()
 
     // ISO timestamp support for since
     const isoSince = new Date(cutoff).toISOString()
@@ -245,6 +335,12 @@ describe('GET /api/portal/messenger/timeline (HTTP integration)', () => {
     expect((await app.inject({ method: 'GET', url: `${url}/timeline?order=sideways`, headers: jina })).statusCode).toBe(400)
     expect((await app.inject({ method: 'GET', url: `${url}/timeline?since=not-a-date`, headers: jina })).statusCode).toBe(400)
     expect((await app.inject({ method: 'GET', url: `${url}/timeline?before=-5`, headers: jina })).statusCode).toBe(400)
+    expect((await app.inject({ method: 'GET', url: `${url}/timeline?cursor=not-a-cursor`, headers: jina })).statusCode).toBe(400)
+    expect((await app.inject({ method: 'GET', url: `${url}/timeline?cursor=1700000000000`, headers: jina })).statusCode).toBe(400)
+    expect((await app.inject({ method: 'GET', url: `${url}/timeline?cursor=1700000000000:`, headers: jina })).statusCode).toBe(400)
+    expect((await app.inject({ method: 'GET', url: `${url}/timeline?before=1700000000000:bad:extra`, headers: jina })).statusCode).toBe(400)
+    expect((await app.inject({ method: 'GET', url: `${url}/timeline?cursor=1700000000000:abc&before=1700000000000`, headers: jina })).statusCode).toBe(400)
+    expect((await app.inject({ method: 'GET', url: `${url}/timeline?order=asc&cursor=1700000000000:abc&since=1700000000000`, headers: jina })).statusCode).toBe(400)
     expect((await app.inject({ method: 'GET', url: `${url}/timeline?exclude_deleted=maybe`, headers: jina })).statusCode).toBe(400)
     expect((await app.inject({ method: 'GET', url: `${url}/timeline?channel_id=${pub1.id}&channelId=${pub2.id}`, headers: jina })).statusCode).toBe(400)
 

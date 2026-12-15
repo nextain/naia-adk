@@ -386,7 +386,7 @@ test('CLI --kind ax fetches target via getMessage first and paginates thread via
       '--out-dir', outDir,
     ], {
       encoding: 'utf8',
-      env: { ...process.env, NAIA_MESSENGER_URL: `http://127.0.0.1:${port}`, NAIA_MESSENGER_TOKEN: 'live-tok' },
+      env: { ...process.env, NAIA_ORIGIN_API_BASE: '', NAIA_MESSENGER_URL: `http://127.0.0.1:${port}`, NAIA_MESSENGER_TOKEN: 'live-tok' },
     });
     assert.match(out, /result: done kind=ax messages=3/);
     const full = fs.readFileSync(path.join(outDir, 'ORIGIN-FULL.md'), 'utf8');

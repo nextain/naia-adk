@@ -883,13 +883,59 @@ test('spec-back writes sanitized failures/ archive and valid stage: design brief
   const customDir = path.join(root, 'custom-failures');
   const direct = createSpecBack({
     workDir,
-    reason: 'Ambiguous pagination cursor contract',
+    reason: 'Ambiguous cursor contract; apiKey=val-api-1 access_key=val-acc-2 privateKey=val-priv-3',
     failuresDir: customDir,
     workId: 'w-custom-1',
     stage: 'fix',
+    metadata: {
+      apiKey: 'secret-apiKey-111',
+      access_key: 'secret-access-222',
+      privateKey: 'secret-private-333',
+      signing_key: 'secret-signing-444',
+      webhookSecret: 'secret-webhook-555',
+      clientSecret: 'secret-client-666',
+      refreshToken: 'secret-refresh-777',
+      authToken: 'secret-auth-888',
+      secretKey: 'secret-key-999',
+      bearerToken: 'secret-bearer-000',
+      nested: {
+        accessKey: 'nested-access-aaa',
+        private_key: 'nested-priv-bbb',
+        safeField: 'keep-me-visible',
+      },
+    },
   });
   assert.equal(direct.ok, true);
   assert.equal(direct.record.work_id, 'w-custom-1');
   assert.equal(direct.record.stage, 'fix');
   assert.equal(fs.existsSync(path.join(customDir, 'spec-back-brief.md')), true);
+  assert.equal(direct.record.metadata.apiKey, '[REDACTED]');
+  assert.equal(direct.record.metadata.access_key, '[REDACTED]');
+  assert.equal(direct.record.metadata.privateKey, '[REDACTED]');
+  assert.equal(direct.record.metadata.signing_key, '[REDACTED]');
+  assert.equal(direct.record.metadata.webhookSecret, '[REDACTED]');
+  assert.equal(direct.record.metadata.clientSecret, '[REDACTED]');
+  assert.equal(direct.record.metadata.refreshToken, '[REDACTED]');
+  assert.equal(direct.record.metadata.authToken, '[REDACTED]');
+  assert.equal(direct.record.metadata.secretKey, '[REDACTED]');
+  assert.equal(direct.record.metadata.bearerToken, '[REDACTED]');
+  assert.equal(direct.record.metadata.nested.accessKey, '[REDACTED]');
+  assert.equal(direct.record.metadata.nested.private_key, '[REDACTED]');
+  assert.equal(direct.record.metadata.nested.safeField, 'keep-me-visible');
+
+  const directJson = fs.readFileSync(direct.paths.json, 'utf8');
+  const directMd = fs.readFileSync(direct.paths.md, 'utf8');
+  for (const leaked of [
+    'val-api-1',
+    'val-acc-2',
+    'val-priv-3',
+    'secret-apiKey-111',
+    'secret-access-222',
+    'secret-private-333',
+    'nested-access-aaa',
+    'nested-priv-bbb',
+  ]) {
+    assert.equal(directJson.includes(leaked), false, `json must redact ${leaked}`);
+    assert.equal(directMd.includes(leaked), false, `md must redact ${leaked}`);
+  }
 });

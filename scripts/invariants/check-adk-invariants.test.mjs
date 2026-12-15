@@ -38,7 +38,7 @@ function createCleanFixture() {
   writeRel(
     root,
     '.agents/hooks/policies/bash-external.cjs',
-    'const { classifyMailCommand } = require("./mail-command-classifier.cjs");\nmodule.exports = { classifyMailCommand };\n'
+    'const { classifyMailCommand } = require("./mail-command-classifier.cjs");\nfunction run(cmd) { return classifyMailCommand(cmd); }\nmodule.exports = { run };\n'
   );
   writeRel(
     root,
@@ -104,9 +104,11 @@ test('Tier 1 OSS_PRIVATE_LEAK fires on private home paths, internal hostnames, a
         `const s = "${fakeSk}";`,
         `const x = "${fakeSlack}";`,
         `const h = "${fakeTail}";`,
-        // Allowlisted lines must NOT trigger
+        // Allowlisted token span must NOT trigger
         `const ok1 = "TEST_PLACEHOLDER_${fakeGh}";`,
-        `const ok2 = "http://192.0.2.10/docs ${fakeHome}";`,
+        // Mixed placeholder + real leak on the SAME line MUST STILL trigger
+        `const badMixed1 = "TEST_PLACEHOLDER_X ${fakeHome}";`,
+        `const badMixed2 = "http://192.0.2.10/docs ${fakeGh}";`,
       ].join('\n')
     );
     // Test files must NOT trigger OSS_PRIVATE_LEAK
@@ -115,7 +117,7 @@ test('Tier 1 OSS_PRIVATE_LEAK fires on private home paths, internal hostnames, a
     const res = runInvariants(root);
     assert.equal(res.passed, false);
     const leaks = res.tier1.filter((f) => f.id === 'OSS_PRIVATE_LEAK');
-    assert.equal(leaks.length, 5, `Expected 5 leaks, got ${JSON.stringify(leaks)}`);
+    assert.equal(leaks.length, 7, `Expected 7 leaks (5 direct + 2 mixed), got ${JSON.stringify(leaks)}`);
 
     const cli = runCli(['--root', root], root);
     assert.equal(cli.status, 1);
@@ -165,6 +167,29 @@ test('Tier 1 HOOK_MAIL_BYPASS fires on missing classifyMailCommand or forbidden 
     assert.equal(res.passed, false);
     const hits = res.tier1.filter((f) => f.id === 'HOOK_MAIL_BYPASS');
     assert.equal(hits.length, 2);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Tier 1 HOOK_MAIL_BYPASS catches commented classifyMailCommand and dynamically constructed --session in APPROVAL_FLAGS', () => {
+  const root = createCleanFixture();
+  try {
+    writeRel(
+      root,
+      '.agents/hooks/policies/bash-external.cjs',
+      '// classifyMailCommand(cmd)\n/* classifyMailCommand(cmd) */\nmodule.exports = {};\n'
+    );
+    writeRel(
+      root,
+      '.agents/hooks/policies/mail-command-classifier.cjs',
+      'const flags = new Set(["--ax"]);\nflags.add("--" + "session");\nmodule.exports = { APPROVAL_FLAGS: [...flags] };\n'
+    );
+
+    const res = runInvariants(root);
+    assert.equal(res.passed, false);
+    const hits = res.tier1.filter((f) => f.id === 'HOOK_MAIL_BYPASS');
+    assert.equal(hits.length, 2, `Expected 2 HOOK_MAIL_BYPASS findings, got ${JSON.stringify(hits)}`);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

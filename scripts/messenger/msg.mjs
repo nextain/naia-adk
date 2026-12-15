@@ -185,6 +185,7 @@ export function createClient({ url, token, fetchImpl = fetch, env = process.env,
         ...(opts.authorKind ? { author_kind: opts.authorKind } : {}),
         ...(opts.since !== undefined ? { since: String(opts.since) } : {}),
         ...(opts.before !== undefined ? { before: String(opts.before) } : {}),
+        ...(opts.cursor !== undefined ? { cursor: String(opts.cursor) } : {}),
         ...(opts.limit !== undefined ? { limit: String(opts.limit) } : {}),
         ...(opts.order ? { order: opts.order } : {}),
       });
@@ -236,11 +237,18 @@ export function parseTimelineTimestamp(raw, flagName) {
   if (raw === undefined) return undefined;
   const trimmed = String(raw).trim();
   if (/^\d{1,15}$/.test(trimmed)) return Number(trimmed);
+  if (/^\d{1,15}:[A-Za-z0-9_-]{1,64}$/.test(trimmed)) return trimmed;
   if (/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.test(trimmed)) {
     const parsed = Date.parse(trimmed);
     if (Number.isFinite(parsed) && parsed >= 0) return parsed;
   }
-  throw new Error(`${flagName} 값은 밀리초 epoch 또는 ISO 시각이어야 합니다`);
+  throw new Error(`${flagName} 값은 밀리초 epoch, <ms>:<id> 커서, 또는 ISO 시각이어야 합니다`);
+}
+export function parseTimelineCursor(raw, flagName = '--cursor') {
+  if (raw === undefined) return undefined;
+  const trimmed = String(raw).trim();
+  if (/^\d{1,15}:[A-Za-z0-9_-]{1,64}$/.test(trimmed)) return trimmed;
+  throw new Error(`${flagName} 값은 <ms>:<id> 형식이어야 합니다`);
 }
 export function formatTimelinePretty(res) {
   const lines = (res?.messages ?? []).map((m) => {
@@ -254,12 +262,15 @@ export function formatTimelinePretty(res) {
   if (res?.next_before !== null && res?.next_before !== undefined) {
     lines.push(`-- next_before=${res.next_before}`);
   }
+  if (res?.next_cursor) {
+    lines.push(`-- next_cursor=${res.next_cursor}`);
+  }
   return lines.join('\n');
 }
 export async function main(args = process.argv.slice(2), env = process.env) {
   function option(name) { const index = args.indexOf(name); if (index < 0) return undefined; if (!args[index+1] || args[index+1].startsWith('--')) throw new Error(`${name} 값이 필요합니다`); return args.splice(index,2)[1]; }
   function flag(name) { const index = args.indexOf(name); if (index < 0) return false; args.splice(index, 1); return true; }
-  const tokenFile = option('--token-file'), role = option('--role') ?? env.NAIA_MESSENGER_ROLE, since = option('--since'), before = option('--before');
+  const tokenFile = option('--token-file'), role = option('--role') ?? env.NAIA_MESSENGER_ROLE, since = option('--since'), before = option('--before'), cursor = option('--cursor');
   const flagHumans = flag('--humans');
   const flagHumanOnly = flag('--human-only');
   const humansOnly = flagHumans || flagHumanOnly;
@@ -285,7 +296,7 @@ export async function main(args = process.argv.slice(2), env = process.env) {
     if (!Number.isInteger(parsed) || parsed < 1 || parsed > maxLimit) throw new Error(`--limit 값은 1~${maxLimit} 정수여야 합니다`);
     limit = parsed;
   }
-  const hasTimelineOnlyOpt = Boolean(pretty || order !== undefined);
+  const hasTimelineOnlyOpt = Boolean(pretty || order !== undefined || cursor !== undefined);
   const hasFilterOpt = Boolean(authorKind || authorId || mentions || before || limit !== undefined || channelOpt || hasTimelineOnlyOpt);
   const client = createClient({url:env.NAIA_MESSENGER_URL, token:env.NAIA_MESSENGER_TOKEN || (tokenFile ? readFileSync(tokenFile,'utf8').trim() : ''), env});
   if (command === 'watch' && !rest.length && !since && !hasFilterOpt) { const controller = new AbortController(); const stop = () => controller.abort(); process.once('SIGINT',stop); process.once('SIGTERM',stop); try { await watch(client,{role,signal:controller.signal}); } finally { process.removeListener('SIGINT',stop); process.removeListener('SIGTERM',stop); } return; }
@@ -297,12 +308,13 @@ export async function main(args = process.argv.slice(2), env = process.env) {
   else if (command === 'timeline' && !rest.length && !authorId && !mentions) {
     const sinceMs = parseTimelineTimestamp(since, '--since');
     const beforeMs = parseTimelineTimestamp(before, '--before');
-    result = await client.timeline({ channel: channelOpt, authorKind, since: sinceMs, before: beforeMs, limit, order });
+    const cursorVal = parseTimelineCursor(cursor, '--cursor');
+    result = await client.timeline({ channel: channelOpt, authorKind, since: sinceMs, before: beforeMs, cursor: cursorVal, limit, order });
     if (pretty) { console.log(formatTimelinePretty(result)); return; }
   }
   else if (command === 'react' && rest.length === 2 && !since && !hasFilterOpt) result = await client.react(...rest);
   else if (command === 'channels' && !rest.length && !since && !hasFilterOpt) result = await client.channels();
-  else throw new Error('msg.mjs post <채널> <답글id|-> <본문파일> [첨부] | read <채널> [--since id] [--humans] [--author id] [--mentions id] [--limit N] | humans [...] | messages [...] | timeline [--limit N] [--since <ms|ISO>] [--before <ms|ISO>] [--human-only] [--order asc|desc] [--pretty] | react <글id> <이모지> | channels | watch --role <역할>');
+  else throw new Error('msg.mjs post <채널> <답글id|-> <본문파일> [첨부] | read <채널> [--since id] [--humans] [--author id] [--mentions id] [--limit N] | humans [...] | messages [...] | timeline [--limit N] [--since <ms|ISO|ms:id>] [--before <ms|ISO|ms:id>] [--cursor <ms:id>] [--human-only] [--order asc|desc] [--pretty] | react <글id> <이모지> | channels | watch --role <역할>');
   console.log(JSON.stringify(result));
 }
 function isDirectExecution() {

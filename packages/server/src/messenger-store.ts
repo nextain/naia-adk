@@ -225,7 +225,12 @@ export interface FilteredMessengerMessage extends MessengerMessage {
 export interface TimelineMessagesOptions {
   limit?: number;
   since?: number;
+  sinceId?: string;
+  afterCursor?: string;
   before?: number;
+  beforeId?: string;
+  beforeCursor?: string;
+  cursor?: string;
   authorKind?: 'human' | 'agent';
   channelId?: string;
   excludeDeleted?: boolean;
@@ -235,6 +240,7 @@ export interface TimelineMessagesOptions {
 export interface TimelineMessagesResult {
   messages: FilteredMessengerMessage[];
   next_before: number | null;
+  next_cursor: string | null;
   order: 'asc' | 'desc';
   has_more: boolean;
 }
@@ -1722,6 +1728,58 @@ export class MessengerStore {
     if (opts.before !== undefined && (typeof opts.before !== 'number' || !Number.isFinite(opts.before) || opts.before < 0)) {
       fail('Invalid before', 400);
     }
+    const CURSOR_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+    const parseCompositeCursor = (raw: string, label: string, allowNumericOnly: boolean): { ts: number; id?: string } => {
+      if (typeof raw !== 'string') fail(`Invalid ${label}`, 400);
+      const trimmed = raw.trim();
+      if (allowNumericOnly && /^\d{1,15}$/.test(trimmed)) {
+        return { ts: Number(trimmed) };
+      }
+      const m = /^(\d{1,15}):([A-Za-z0-9_-]{1,64})$/.exec(trimmed);
+      if (!m) fail(`Invalid ${label}`, 400);
+      return { ts: Number(m[1]), id: m[2] };
+    };
+
+    let sinceTs = opts.since;
+    let sinceId = opts.sinceId;
+    let beforeTs = opts.before;
+    let beforeId = opts.beforeId;
+
+    if (sinceId !== undefined) {
+      if (typeof sinceId !== 'string' || !CURSOR_ID_RE.test(sinceId) || sinceTs === undefined) {
+        fail('Invalid sinceId', 400);
+      }
+    }
+    if (beforeId !== undefined) {
+      if (typeof beforeId !== 'string' || !CURSOR_ID_RE.test(beforeId) || beforeTs === undefined) {
+        fail('Invalid beforeId', 400);
+      }
+    }
+    if (opts.beforeCursor !== undefined) {
+      if (beforeTs !== undefined || beforeId !== undefined) fail('Conflicting before and beforeCursor', 400);
+      const parsed = parseCompositeCursor(opts.beforeCursor, 'beforeCursor', true);
+      beforeTs = parsed.ts;
+      beforeId = parsed.id;
+    }
+    if (opts.afterCursor !== undefined) {
+      if (sinceTs !== undefined || sinceId !== undefined) fail('Conflicting since and afterCursor', 400);
+      const parsed = parseCompositeCursor(opts.afterCursor, 'afterCursor', true);
+      sinceTs = parsed.ts;
+      sinceId = parsed.id;
+    }
+    if (opts.cursor !== undefined) {
+      const parsed = parseCompositeCursor(opts.cursor, 'cursor', false);
+      if (order === 'desc') {
+        if (beforeTs !== undefined || beforeId !== undefined) fail('Conflicting cursor and before', 400);
+        beforeTs = parsed.ts;
+        beforeId = parsed.id;
+      } else {
+        if (sinceTs !== undefined || sinceId !== undefined) fail('Conflicting cursor and since', 400);
+        sinceTs = parsed.ts;
+        sinceId = parsed.id;
+      }
+    }
+
     const excludeDeleted = opts.excludeDeleted !== false;
     const scopeSlug = opts.teamSlug ?? null;
     const channelId = typeof opts.channelId === 'string' && opts.channelId.trim() ? opts.channelId.trim() : undefined;
@@ -1752,7 +1810,7 @@ export class MessengerStore {
       params.push(reader.id, reader.kind);
       if (allowed) {
         if (allowed.size === 0) {
-          return { messages: [], next_before: null, order, has_more: false };
+          return { messages: [], next_before: null, next_cursor: null, order, has_more: false };
         }
         where.push(`m.channel_id IN (${[...allowed].map(() => '?').join(',')})`);
         params.push(...allowed);
@@ -1766,13 +1824,23 @@ export class MessengerStore {
       where.push('m.author_kind = ?');
       params.push(opts.authorKind);
     }
-    if (opts.since !== undefined) {
-      where.push('m.created_at > ?');
-      params.push(opts.since);
+    if (sinceTs !== undefined) {
+      if (sinceId !== undefined) {
+        where.push('(m.created_at > ? OR (m.created_at = ? AND m.id > ?))');
+        params.push(sinceTs, sinceTs, sinceId);
+      } else {
+        where.push('m.created_at > ?');
+        params.push(sinceTs);
+      }
     }
-    if (opts.before !== undefined) {
-      where.push('m.created_at < ?');
-      params.push(opts.before);
+    if (beforeTs !== undefined) {
+      if (beforeId !== undefined) {
+        where.push('(m.created_at < ? OR (m.created_at = ? AND m.id < ?))');
+        params.push(beforeTs, beforeTs, beforeId);
+      } else {
+        where.push('m.created_at < ?');
+        params.push(beforeTs);
+      }
     }
     params.push(rawLimit + 1);
 
@@ -1787,10 +1855,14 @@ export class MessengerStore {
       const msg = this.message(String(r.id), reader);
       if (msg) messages.push({ ...msg, channel_name: String(r.channel_name) });
     }
-    const next_before = order === 'desc' && hasMore && messages.length > 0
-      ? messages[messages.length - 1].created_at
+    const last = messages.length > 0 ? messages[messages.length - 1] : null;
+    const next_before = order === 'desc' && hasMore && last
+      ? last.created_at
       : null;
-    return { messages, next_before, order, has_more: hasMore };
+    const next_cursor = hasMore && last
+      ? `${last.created_at}:${last.id}`
+      : null;
+    return { messages, next_before, next_cursor, order, has_more: hasMore };
   }
   findMessageByTxn(channelId: string, author: MessengerAuthor, txnId: string): MessengerMessage | undefined {
     const row = this.db.prepare('SELECT id FROM messages WHERE channel_id=? AND author_id=? AND author_kind=? AND txn_id=?').get(channelId, author.id, author.kind, txnId);

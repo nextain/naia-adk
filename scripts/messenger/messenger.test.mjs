@@ -318,6 +318,7 @@ test('CLI timeline passes query params, formats --pretty, and validates flags', 
     {id:'m2',channel_id:'ch-1',channel_name:'ax사업',author_id:'luke.yang',author_kind:'human',body:'두번째 메시지',created_at:1734220800000,reply_to_id:null,thread_root_id:null,explicit_thread_reply_count:0},
    ],
    next_before:1734220700000,
+   next_cursor:'1734220700000:01JABCDEFGHJKMNPQRSTVWXYZ0',
    order:'desc',
    has_more:true,
   }));
@@ -332,16 +333,29 @@ test('CLI timeline passes query params, formats --pretty, and validates flags', 
  const body1=JSON.parse(r1.stdout);
  assert.equal(body1.messages[0].id,'m2');
  assert.equal(body1.next_before,1734220700000);
+ assert.equal(body1.next_cursor,'1734220700000:01JABCDEFGHJKMNPQRSTVWXYZ0');
  assert.match(seen.at(-1), new RegExp(`/api/portal/messenger/timeline\\?author_kind=human&since=${sinceMs}&before=1797379200000&limit=25&order=asc$`));
+
+ const rCursor=await invoke(['timeline','--cursor','1734220700000:01JABCDEFGHJKMNPQRSTVWXYZ0','--limit','10']);
+ assert.equal(rCursor.code,0,rCursor.stderr);
+ assert.match(seen.at(-1), /\/api\/portal\/messenger\/timeline\?cursor=1734220700000%3A01JABCDEFGHJKMNPQRSTVWXYZ0&limit=10$/);
+
+ const rBeforeComp=await invoke(['timeline','--before','1734220700000:01JABCDEFGHJKMNPQRSTVWXYZ0','--limit','10']);
+ assert.equal(rBeforeComp.code,0,rBeforeComp.stderr);
+ assert.match(seen.at(-1), /\/api\/portal\/messenger\/timeline\?before=1734220700000%3A01JABCDEFGHJKMNPQRSTVWXYZ0&limit=10$/);
 
  const r2=await invoke(['timeline','--limit','200','--pretty']);
  assert.equal(r2.code,0,r2.stderr);
  assert.match(r2.stdout, /#ax사업 @luke\.yang \(human\): 두번째 메시지/);
  assert.match(r2.stdout, /next_before=1734220700000/);
+ assert.match(r2.stdout, /next_cursor=1734220700000:01JABCDEFGHJKMNPQRSTVWXYZ0/);
 
  assert.equal((await invoke(['timeline','--limit','201'])).code,1);
  assert.equal((await invoke(['timeline','--order','invalid'])).code,1);
  assert.equal((await invoke(['timeline','--since','not-a-timestamp'])).code,1);
+ assert.equal((await invoke(['timeline','--cursor','not-a-cursor'])).code,1);
+ assert.equal((await invoke(['timeline','--cursor','1734220700000'])).code,1);
  assert.equal((await invoke(['messages','--pretty'])).code,1);
  assert.equal((await invoke(['messages','--order','asc'])).code,1);
+ assert.equal((await invoke(['messages','--cursor','1734220700000:abc'])).code,1);
 });

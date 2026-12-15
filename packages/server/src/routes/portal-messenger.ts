@@ -521,21 +521,30 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     }
   })
   const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/
-  const parseEpochMsParam = (q: any, key: string): number | undefined => {
+  const parseEpochMsParam = (q: any, key: string): { ts: number; id?: string } | undefined => {
     const val = q?.[key]
     if (val === undefined) return undefined
     if (typeof val === 'number') {
       if (!Number.isFinite(val) || val < 0) throw failure(400, `Invalid ${key}`)
-      return Math.trunc(val)
+      return { ts: Math.trunc(val) }
     }
-    const raw = singleStringParam(q, key, 64)
+    const raw = singleStringParam(q, key, 128)
     if (raw === undefined) return undefined
-    if (/^\d{1,15}$/.test(raw)) return Number(raw)
+    if (/^\d{1,15}$/.test(raw)) return { ts: Number(raw) }
+    const composite = /^(\d{1,15}):([A-Za-z0-9_-]{1,64})$/.exec(raw)
+    if (composite) return { ts: Number(composite[1]), id: composite[2] }
     if (ISO_TIMESTAMP_RE.test(raw)) {
       const parsed = Date.parse(raw)
-      if (Number.isFinite(parsed) && parsed >= 0) return parsed
+      if (Number.isFinite(parsed) && parsed >= 0) return { ts: parsed }
     }
     throw failure(400, `Invalid ${key}`)
+  }
+  const parseCompositeCursorParam = (q: any, key: string): { ts: number; id: string } | undefined => {
+    const raw = singleStringParam(q, key, 128)
+    if (raw === undefined) return undefined
+    const m = /^(\d{1,15}):([A-Za-z0-9_-]{1,64})$/.exec(raw)
+    if (!m) throw failure(400, `Invalid ${key}`)
+    return { ts: Number(m[1]), id: m[2] }
   }
   app.get('/timeline', async req => {
     const q = req.query as any
@@ -546,8 +555,9 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     if (!Number.isInteger(limit) || limit < 1 || limit > MAX_TIMELINE_LIMIT) {
       throw failure(400, 'Invalid limit')
     }
-    const since = parseEpochMsParam(q, 'since')
-    const before = parseEpochMsParam(q, 'before')
+    const sinceParsed = parseEpochMsParam(q, 'since')
+    const beforeParsed = parseEpochMsParam(q, 'before')
+    const cursorParsed = parseCompositeCursorParam(q, 'cursor')
     const rawKind = singleStringParam(q, 'author_kind', 32)
     if (rawKind !== undefined && rawKind !== 'human' && rawKind !== 'agent') {
       throw failure(400, 'Invalid author_kind')
@@ -556,6 +566,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     if (rawOrder !== undefined && rawOrder !== 'asc' && rawOrder !== 'desc') {
       throw failure(400, 'Invalid order')
     }
+    const order = (rawOrder as 'asc' | 'desc' | undefined) ?? 'desc'
     const rawExcludeDeleted = singleStringParam(q, 'exclude_deleted', 16)
     let excludeDeleted = true
     if (rawExcludeDeleted !== undefined) {
@@ -567,14 +578,33 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     const chCamel = singleStringParam(q, 'channelId', 128)
     if (chSnake && chCamel && chSnake !== chCamel) throw failure(400, 'Conflicting channel_id and channelId')
     const rawChannelId = chSnake ?? chCamel
+
+    let since = sinceParsed?.ts
+    let sinceId = sinceParsed?.id
+    let before = beforeParsed?.ts
+    let beforeId = beforeParsed?.id
+    if (cursorParsed) {
+      if (order === 'desc') {
+        if (before !== undefined) throw failure(400, 'Conflicting cursor and before')
+        before = cursorParsed.ts
+        beforeId = cursorParsed.id
+      } else {
+        if (since !== undefined) throw failure(400, 'Conflicting cursor and since')
+        since = cursorParsed.ts
+        sinceId = cursorParsed.id
+      }
+    }
+
     return store.listTimelineMessages(actor(req), {
       limit,
       since,
+      sinceId,
       before,
+      beforeId,
       authorKind: rawKind as 'human' | 'agent' | undefined,
       channelId: rawChannelId,
       excludeDeleted,
-      order: (rawOrder as 'asc' | 'desc' | undefined) ?? 'desc',
+      order,
       teamSlug: teamSlugOf(req),
     })
   })

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   analyzeSessions,
+  collectInputFiles,
   parseUsageRecord,
   recommendPlacement,
   renderAuditMarkdown,
@@ -318,6 +319,27 @@ test('CLI: supports --json, --out-md, multiple inputs, malformed lines, and zero
     assert.equal(stdout.includes(dummyBodyText), false);
     assert.equal(mdContent.includes(dummySecretText), false);
     assert.equal(mdContent.includes(dummyBodyText), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('collectInputFiles: terminates safely on cyclic directory symlinks without duplicates', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cache-ttl-cycle-'));
+  try {
+    const dirA = path.join(tmpDir, 'a');
+    const dirB = path.join(dirA, 'b');
+    fs.mkdirSync(dirB, { recursive: true });
+    const logFile = path.join(dirB, 'trace.jsonl');
+    fs.writeFileSync(logFile, `${JSON.stringify({ timestamp: '2026-12-15T05:00:00Z' })}\n`, 'utf8');
+
+    // Create a cyclic symlink b/loop -> a and a broken symlink b/dangling
+    fs.symlinkSync(dirA, path.join(dirB, 'loop'));
+    fs.symlinkSync(path.join(tmpDir, 'nonexistent'), path.join(dirB, 'dangling'));
+
+    const collected = collectInputFiles([tmpDir]);
+    assert.equal(collected.length, 1);
+    assert.equal(fs.realpathSync(collected[0]), fs.realpathSync(logFile));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

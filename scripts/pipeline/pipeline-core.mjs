@@ -1220,9 +1220,9 @@ export function validateDeployRequest({
 // Secret redaction (two layers)
 // ---------------------------------------------------------------------------
 
-const SECRET_KEY_RE = /x-naia-proxy-secret|x-ax-agent-token|api[_-]?key|client[_-]?secret|secret|token|passwd|password|bearer|authorization|cookie|set-cookie/i;
+const SECRET_KEY_RE = /x-naia-proxy-secret|x-ax-agent-token|(?:api|access|private|signing|secret|encryption|master)[_-]?key|(?:webhook|client)[_-]?secret|(?:refresh|auth|bearer)[_-]?token|secret|token|passwd|password|credential|bearer|authorization|cookie|set-cookie/i;
 const COOKIE_HEADER_RE = /((?:set-cookie|cookie)\s*:\s*)[^\r\n]+/gi;
-const INLINE_SECRET_RE = /((?:x-naia-proxy-secret|x-ax-agent-token|api[_-]?key|client[_-]?secret|authorization|password|passwd|secret|token)\s*[:=]\s*)(?:(?:bearer|basic|token)\s+)?[^\s,;'"`]+/gi;
+const INLINE_SECRET_RE = /((?:x-naia-proxy-secret|x-ax-agent-token|(?:api|access|private|signing|secret|encryption|master)[_-]?key|(?:webhook|client)[_-]?secret|(?:refresh|auth|bearer)[_-]?token|authorization|password|passwd|secret|token)\s*[:=]\s*)(?:(?:bearer|basic|token)\s+)?[^\s,;'"`]+/gi;
 const BEARER_VALUE_RE = /(?<=(?:bearer|token)\s+)(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{8,}/gi;
 
 /** Redact one string: precise known-secret replacement + inline/header/bearer scrub. */
@@ -1365,6 +1365,7 @@ export function createSpecBack({
   failuresDir = null,
   workId = null,
   stage = null,
+  metadata = null,
 } = {}) {
   if (!workDir || !String(workDir).trim()) {
     throw new Error('spec-back requires --work-dir <dir>');
@@ -1428,6 +1429,7 @@ export function createSpecBack({
     reason: String(reason).trim(),
     created_at: createdAt,
     brief_file: 'spec-back-brief.md',
+    ...(metadata && typeof metadata === 'object' ? { metadata } : {}),
   });
 
   const mdRecord = sanitizeString([

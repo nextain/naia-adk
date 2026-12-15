@@ -18,9 +18,12 @@
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkDocDrift } from '../context/doc-drift.mjs';
+
+const requireModule = createRequire(import.meta.url);
 
 const REQUIRED_PIPELINE_SCRIPTS = [
   'new-task.sh',
@@ -154,6 +157,16 @@ function listCandidateFiles(rootDir) {
   return walked;
 }
 
+const TOKEN_DELIM_RE = /[\s"'`()[\]{},;]/;
+
+function extractTokenSpan(line, start, end) {
+  let lo = start;
+  while (lo > 0 && !TOKEN_DELIM_RE.test(line[lo - 1])) lo -= 1;
+  let hi = end;
+  while (hi < line.length && !TOKEN_DELIM_RE.test(line[hi])) hi += 1;
+  return line.slice(lo, hi);
+}
+
 function checkOssPrivateLeak(rootDir) {
   const findings = [];
   const files = listCandidateFiles(rootDir);
@@ -178,10 +191,12 @@ function checkOssPrivateLeak(rootDir) {
     const lines = content.split(/\r?\n/);
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
-      if (ALLOWLIST_RE.test(line)) continue;
+      let reported = false;
       for (const { kind, regex } of LEAK_PATTERNS) {
-        const m = line.match(regex);
-        if (m) {
+        const globalRe = new RegExp(regex.source, regex.flags.includes('g') ? regex.flags : `${regex.flags}g`);
+        for (const m of line.matchAll(globalRe)) {
+          const span = extractTokenSpan(line, m.index ?? 0, (m.index ?? 0) + m[0].length);
+          if (ALLOWLIST_RE.test(span)) continue;
           findings.push({
             id: 'OSS_PRIVATE_LEAK',
             tier: 1,
@@ -190,8 +205,10 @@ function checkOssPrivateLeak(rootDir) {
             kind,
             message: `Potential private leak (${kind}) matched "${m[0].slice(0, 32)}"`,
           });
+          reported = true;
           break;
         }
+        if (reported) break;
       }
     }
   }
@@ -261,6 +278,84 @@ function checkPipelineHardcodedModel(rootDir) {
   return findings;
 }
 
+function stripJsComments(source) {
+  let out = '';
+  let inSingle = false;
+  let inDouble = false;
+  let inTemplate = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i];
+    const next = source[i + 1];
+
+    if (inLineComment) {
+      if (ch === '\n') {
+        inLineComment = false;
+        out += '\n';
+      }
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        out += ' ';
+        i += 1;
+      } else if (ch === '\n') {
+        out += '\n';
+      }
+      continue;
+    }
+    if (inSingle) {
+      out += ch;
+      if (ch === '\\' && next !== undefined) {
+        out += next;
+        i += 1;
+      } else if (ch === "'") {
+        inSingle = false;
+      }
+      continue;
+    }
+    if (inDouble) {
+      out += ch;
+      if (ch === '\\' && next !== undefined) {
+        out += next;
+        i += 1;
+      } else if (ch === '"') {
+        inDouble = false;
+      }
+      continue;
+    }
+    if (inTemplate) {
+      out += ch;
+      if (ch === '\\' && next !== undefined) {
+        out += next;
+        i += 1;
+      } else if (ch === '`') {
+        inTemplate = false;
+      }
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      inLineComment = true;
+      out += ' ';
+      i += 1;
+    } else if (ch === '/' && next === '*') {
+      inBlockComment = true;
+      out += ' ';
+      i += 1;
+    } else {
+      if (ch === "'") inSingle = true;
+      else if (ch === '"') inDouble = true;
+      else if (ch === '`') inTemplate = true;
+      out += ch;
+    }
+  }
+  return out;
+}
+
 function checkHookMailBypass(rootDir) {
   const findings = [];
   const policiesDir = path.join(rootDir, '.agents', 'hooks', 'policies');
@@ -271,13 +366,14 @@ function checkHookMailBypass(rootDir) {
   const bashExternalPath = path.join(policiesDir, 'bash-external.cjs');
   if (fs.existsSync(bashExternalPath)) {
     const content = fs.readFileSync(bashExternalPath, 'utf8');
-    if (!/\bclassifyMailCommand\b/.test(content)) {
+    const stripped = stripJsComments(content);
+    if (!/\bclassifyMailCommand\s*\(/.test(stripped)) {
       findings.push({
         id: 'HOOK_MAIL_BYPASS',
         tier: 1,
         file: '.agents/hooks/policies/bash-external.cjs',
         line: 0,
-        message: 'Missing classifyMailCommand wiring in bash-external.cjs',
+        message: 'Missing active classifyMailCommand(...) call in bash-external.cjs',
       });
     }
   }
@@ -285,8 +381,30 @@ function checkHookMailBypass(rootDir) {
   const classifierPath = path.join(policiesDir, 'mail-command-classifier.cjs');
   if (fs.existsSync(classifierPath)) {
     const content = fs.readFileSync(classifierPath, 'utf8');
-    const match = content.match(/\bAPPROVAL_FLAGS\s*=\s*(?:new\s+Set\s*\(\s*)?\[([\s\S]*?)\]/);
-    if (match && /['"]--session['"]/.test(match[1])) {
+    const stripped = stripJsComments(content);
+    const match = stripped.match(/\bAPPROVAL_FLAGS\s*=\s*(?:new\s+Set\s*\(\s*)?\[([\s\S]*?)\]/);
+    let hasSessionFlag = Boolean(match && /['"]--session['"]/.test(match[1]));
+
+    if (!hasSessionFlag) {
+      try {
+        const resolved = requireModule.resolve(classifierPath);
+        delete requireModule.cache[resolved];
+        const mod = requireModule(resolved);
+        const exported = mod?.APPROVAL_FLAGS;
+        if (exported && (Array.isArray(exported) || exported instanceof Set)) {
+          for (const flag of exported) {
+            if (flag === '--session') {
+              hasSessionFlag = true;
+              break;
+            }
+          }
+        }
+      } catch {
+        // Fallback to static check when module cannot be loaded in isolation
+      }
+    }
+
+    if (hasSessionFlag) {
       findings.push({
         id: 'HOOK_MAIL_BYPASS',
         tier: 1,
