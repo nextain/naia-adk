@@ -33,7 +33,6 @@ export const CODE_PATH_PREFIXES = [
 ];
 
 export const DEFAULT_LEDGER_DIR = "/var/lib/nextain-ax-portal/work-ledger";
-const EMPTY_TREE_SHA = "4b825dc642cb6df9a280e9b88b692f302e";
 const ZERO_SHA_RE = /^0+$/;
 const MAX_REV_LIST = 200;
 
@@ -84,9 +83,22 @@ export function pushedShas({ cwd, oldSha, newSha }) {
 export function changedFiles({ cwd, oldSha, newSha }) {
   const localNew = String(newSha || "");
   if (!localNew || ZERO_SHA_RE.test(localNew)) return [];
+  const old = String(oldSha || "");
+  if (!old || ZERO_SHA_RE.test(old)) {
+    // New branch (or unresolvable upstream, as in --command mode without a
+    // tracking ref): every file in the tip counts as changed. `git ls-tree`
+    // lists the tip tree directly, unlike `git diff` against the empty tree,
+    // which needs an empty-tree object that fresh clones often lack (that
+    // made --command mode fail closed even with a valid PASS receipt).
+    try {
+      return git(["ls-tree", "-r", "--name-only", localNew], cwd)
+        .split("\n").map((s) => s.trim()).filter(Boolean);
+    } catch {
+      return null;
+    }
+  }
   try {
-    const base = !oldSha || ZERO_SHA_RE.test(String(oldSha)) ? EMPTY_TREE_SHA : String(oldSha);
-    return git(["diff", "--name-only", base, localNew], cwd)
+    return git(["diff", "--name-only", old, localNew], cwd)
       .split("\n").map((s) => s.trim()).filter(Boolean);
   } catch {
     return null;

@@ -3,9 +3,10 @@
  *
  * 누가 3층인가는 환경 변수로 정하지 않는다. 3층이 명령 앞에 `NAIA_ROLE=worker` 를 붙여도 훅의 환경은 바뀌지 않지만,
  * 처음부터 환경 변수가 답을 정하는 구조면 "변수만 바꾸면 풀리는" 구멍이 된다. 그래서 두 사실만 본다.
- *   1. 세션을 띄운 폴더(조상 claude 프로세스의 실제 cwd인 `/proc/<pid>/cwd`)에서 위로 올라가며 찾은
+ *   1. 세션을 띄운 폴더(조상 에이전트 프로세스-claude·agy 계열-의 실제 cwd인 `/proc/<pid>/cwd`)에서 위로 올라가며 찾은
  *      `.naia-role.json` 이 `lead_guard.enabled: true` 를 갖는다. (환경 변수 CLAUDE_PROJECT_DIR 에 의존하지 않는다.)
- *   2. 그 claude 프로세스가 `-p/--print`(헤드리스 일꾼)가 아니고, 훅 입력에 agent_id(서브에이전트)가 없다.
+ *   2. 그 에이전트 프로세스가 `-p/--print`(헤드리스 일꾼)가 아니고, 훅 입력에 agent_id(서브에이전트)가 없다.
+ *      `--prompt-interactive` 가 있으면 대화형 3층 세션이므로 헤드리스가 아니다.
  */
 "use strict";
 
@@ -33,8 +34,12 @@ function parentOf(pid) {
 	const rest = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
 	return Number(rest[1]) || 0;
 }
+const AGENT_BIN_RE = /(^|\/)(claude(\.exe)?|claude-code|agy(\.exe)?|antigravity(-cli)?(\.exe)?)$/;
+function looksLikeAgent(argv) {
+	return Array.isArray(argv) && argv.slice(0, 3).some((a) => typeof a === "string" && (AGENT_BIN_RE.test(a) || /claude-code/.test(a)));
+}
 function looksLikeClaude(argv) {
-	return argv.slice(0, 3).some((a) => /(^|\/)claude(\.exe)?$/.test(a) || /claude-code/.test(a));
+	return looksLikeAgent(argv);
 }
 const CLAUDE_VALUE_OPTS = new Set([
 	"-n", "--name", "--file", "--append-system-prompt", "--system-prompt", "--system-prompt-snapshot",
@@ -48,7 +53,10 @@ const CLAUDE_VALUE_OPTS = new Set([
 const CLAUDE_OPT_VALUE_OPTS = new Set(["-r", "--resume", "-d", "--debug"]);
 
 function isPrintMode(argv) {
-	let i = argv.findIndex((a) => /(^|\/)claude(\.exe)?$/.test(a) || /claude-code/.test(a));
+	if (!Array.isArray(argv)) return false;
+	// --prompt-interactive 는 대화형 3층 세션이다. -p/--print 와 같이 와도 헤드리스가 아니다.
+	if (argv.some((a) => a === "--prompt-interactive" || (typeof a === "string" && a.startsWith("--prompt-interactive=")))) return false;
+	let i = argv.findIndex((a) => typeof a === "string" && (AGENT_BIN_RE.test(a) || /claude-code/.test(a)));
 	i = i >= 0 ? i + 1 : 1;
 	for (; i < argv.length; i++) {
 		const a = argv[i];
@@ -61,7 +69,7 @@ function isPrintMode(argv) {
 	return false;
 }
 
-/** 조상 중 모든 claude(가장 가까운 것부터). 3층이 일꾼을 띄워 예외를 열게 하는 길을 막는 데 쓴다. */
+/** 조상 중 모든 에이전트(claude·agy 계열, 가장 가까운 것부터). 3층이 일꾼을 띄워 예외를 열게 하는 길을 막는 데 쓴다. */
 function claudeAncestors(startPid = process.ppid, maxHops = 30, limit = Infinity) {
 	const out = [];
 	let pid = startPid;
@@ -84,7 +92,7 @@ function claudeAncestors(startPid = process.ppid, maxHops = 30, limit = Infinity
 	return out;
 }
 
-/** 이 프로세스의 조상 중 가장 가까운 claude. { pid, headless, cwd, projectDir } | null. */
+/** 이 프로세스의 조상 중 가장 가까운 에이전트(claude·agy 계열). { pid, headless, cwd, projectDir } | null. */
 function claudeAncestor(startPid = process.ppid) {
 	return claudeAncestors(startPid, 20, 1)[0] || null;
 }
@@ -107,12 +115,13 @@ function roleConfigFrom(startDir) {
 
 /**
  * 이 훅 호출이 3층 세션의 것인가. { lead: true, role, dir, cfg } | { lead: false, why }.
- * 일꾼(헤드리스 claude -p, 서브에이전트)은 3층이 아니다. codex·agy·muse 는 이 훅이 아예 돌지 않는다.
+ * 일꾼(헤드리스 -p/--print, 서브에이전트)은 3층이 아니다. codex·muse 는 이 훅이 아예 돌지 않는다.
+ * agy 세션은 agy-pretooluse-adapter 가 이 모듈로 같은 판정을 내려 Tier 3 차단을 적용한다.
  */
 function leadSession(input, env = process.env) {
 	if (input && (input.agent_id || input.agent_type)) return { lead: false, why: "서브에이전트" };
 	const anc = claudeAncestor();
-	if (anc && anc.headless) return { lead: false, why: "헤드리스 일꾼(claude -p)" };
+	if (anc && anc.headless) return { lead: false, why: "헤드리스 일꾼(-p/--print)" };
 	const starts = anc ? [anc.cwd || anc.projectDir].filter(Boolean) : [env.CLAUDE_PROJECT_DIR, input && input.cwd].filter(Boolean);
 	for (const s of starts) {
 		const role = roleConfigFrom(s);
@@ -272,4 +281,4 @@ function classify(target, role, opts = {}) {
 	return { ok: false, rule: "repo-write", repo, rel };
 }
 
-module.exports = { claudeAncestors, ROLE_FILE, TIER_PROFILE_REL, ADK_ROOT, STATE_DIR, EXCEPTION_FILE, AUDIT_FILE, MAX_EXCEPTION_MS, claudeAncestor, leadSession, classify, activeException, audit, realPathLoose, roleConfigFrom, guardMeta, tierProfilePath, loadTierProfile, renderTier2Command, readProcLink };
+module.exports = { claudeAncestors, ROLE_FILE, TIER_PROFILE_REL, ADK_ROOT, STATE_DIR, EXCEPTION_FILE, AUDIT_FILE, MAX_EXCEPTION_MS, claudeAncestor, leadSession, detectLead: leadSession, looksLikeAgent, looksLikeClaude, isPrintMode, AGENT_BIN_RE, classify, activeException, audit, realPathLoose, roleConfigFrom, guardMeta, tierProfilePath, loadTierProfile, renderTier2Command, readProcLink };
