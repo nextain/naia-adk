@@ -202,7 +202,20 @@ const SUBAGENT_BYPASS_RES = [/\br1\b/i, /\br2\b/i, /adversarial/i, /적대/i, /c
 const SUBAGENT_BYPASS_ROLE_RE = /\b(review|reviewer|implement|implementation|impl|editor|worker)\b/i;
 const SUBAGENT_BYPASS_ROLE_KO_RE = /(검수|리뷰|구현)/;
 function subagentField(input, names) {
-	return firstString(input, names);
+	const direct = firstString(input, names);
+	if (direct) return direct;
+	if (!input || typeof input !== "object") return "";
+	const keys = Object.keys(input);
+	for (const n of names) {
+		const want = String(n).toLowerCase();
+		for (const k of keys) {
+			if (k.toLowerCase() === want) {
+				const v = input[k];
+				if (typeof v === "string" && v.trim()) return v;
+			}
+		}
+	}
+	return "";
 }
 /**
  * 3층 서브에이전트 우회 차단. { isLead } 가 거짓이면 null(읽기 전용 탐색 포함 전부 통과).
