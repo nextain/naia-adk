@@ -35,6 +35,8 @@ export interface ServerConfig {
   messenger?: MessengerOptions
   docSync?: DocSyncService
   docSyncOptions?: DocSyncOptions
+  /** Shared personal schedule directory for calendar feeds and the messenger alarm watcher. */
+  personalScheduleDir?: string
 }
 
 export function getExpectedPort(app: FastifyInstance, configPort: number): number {
@@ -55,7 +57,9 @@ export async function createServer(config: ServerConfig) {
       serializers: {
         req(request) {
           const rawUrl = typeof request.url === "string" ? request.url : ""
-          const safeUrl = rawUrl.replace(/(\/api\/ext\/pair\/)[^/?#]+/i, "$1[REDACTED]")
+          const safeUrl = rawUrl
+            .replace(/(\/api\/ext\/pair\/)[^/?#]+/i, "$1[REDACTED]")
+            .replace(/([?&]token=)[^&#]*/i, "$1[REDACTED]")
           return {
             method: request.method,
             url: safeUrl,
@@ -140,6 +144,7 @@ export async function createServer(config: ServerConfig) {
   app.register(watchRoutes, { prefix: "/api/ws" })
   // Shared with the messenger plugin, which turns it off when its DB or spool cannot be created.
   const messengerStatus = { enabled: messengerEnabled() }
+  const personalScheduleDir = config.personalScheduleDir ?? config.messenger?.personalScheduleDir
   // Effective messenger DB path, resolved once: explicit `messenger.dbPath`
   // wins, otherwise the env/default resolver. Both portal route trees and
   // `collectDecisions` healing read this same path, so a custom dbPath is
@@ -156,6 +161,7 @@ export async function createServer(config: ServerConfig) {
     messengerStatus,
     messengerDbPath: resolvedMessengerDbPath,
     messengerTokensFile: config.messenger?.tokensFile,
+    personalScheduleDir,
     postGuard: config.messenger?.postGuard,
     docSync: config.docSync,
     docSyncOptions: config.docSyncOptions,
@@ -177,6 +183,7 @@ export async function createServer(config: ServerConfig) {
     app.register(portalMessengerRoutes, {
       prefix: "/api/portal/messenger",
       ...config.messenger,
+      personalScheduleDir,
       adkRoot: config.root,
       dbPath: resolvedMessengerDbPath,
       status: messengerStatus,
