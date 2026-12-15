@@ -785,6 +785,8 @@ export type TranslationKey =
   | "msg.pwaPushPromptLater"
   | "msg.unreadJumpPrev"
   | "msg.unreadJumpNext"
+  | "msg.unreadJumpCountLabel"
+  | "msg.unreadJumpNextChannel"
   | "settings.skills.title"
   | "settings.skills.description"
   | "settings.skills.open"

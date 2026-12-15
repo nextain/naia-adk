@@ -359,6 +359,7 @@ export function ChannelList({
   viewerId,
   onStartDm,
   onTogglePinAssistantDm,
+  highlightedUnreadKey,
 }: {
   channels: Channel[]
   activeId: string | null
@@ -375,6 +376,7 @@ export function ChannelList({
   viewerId?: string | null
   onStartDm?: (peerId: string) => void
   onTogglePinAssistantDm?: (channelId: string) => void
+  highlightedUnreadKey?: string | null
 }) {
   const S = getMessengerStrings(useLocale())
   const t = useT()
@@ -415,6 +417,7 @@ export function ChannelList({
 
   const renderChannelItem = (c: Channel) => {
     const active = c.id === activeId
+    const isChannelHighlighted = highlightedUnreadKey === `channel:${c.id}`
     const isNonDm = c.kind !== "dm"
     const Icon = c.kind === "dm" ? User : c.visibility === "private" ? Lock : Hash
     const isDropTarget = isNonDm && dragOverId === c.id && draggedId !== null && draggedId !== c.id
@@ -427,6 +430,7 @@ export function ChannelList({
             href={messagesHref(c.id)}
             data-testid="channel-item"
             data-channel-id={c.id}
+            data-unread-highlighted={isChannelHighlighted ? "true" : undefined}
             draggable={isNonDm}
             aria-current={active ? "page" : undefined}
             onDragStart={isNonDm ? (e) => {
@@ -469,11 +473,13 @@ export function ChannelList({
             className={`flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-[0.9375rem] sm:text-sm transition-colors ${
               isDropTarget ? "border-t-2 border-blue-500" : ""
             } ${
-              active
-                ? "dashboard-selected bg-neutral-800 text-white"
-                : c.unread > 0
-                  ? "text-neutral-100 font-semibold hover:bg-neutral-900"
-                  : "text-neutral-400 hover:bg-neutral-900 hover:text-white"
+              isChannelHighlighted
+                ? "ring-2 ring-blue-400 bg-blue-950/80 text-white"
+                : active
+                  ? "dashboard-selected bg-neutral-800 text-white"
+                  : c.unread > 0
+                    ? "text-neutral-100 font-semibold hover:bg-neutral-900"
+                    : "text-neutral-400 hover:bg-neutral-900 hover:text-white"
             }`}
           >
             {c.kind === "dm" && avatars ? (() => {
@@ -526,18 +532,22 @@ export function ChannelList({
               {chThreads.map((th) => {
                 const threadActive = activeThreadId === th.id
                 const threadUnread = threadUnreadByRoot?.[th.id] ?? 0
+                const isThreadHighlighted = highlightedUnreadKey === `thread:${th.id}`
                 return (
                   <li key={th.id}>
                     <button
                       type="button"
                       data-testid={`sidebar-thread-item-${th.id}`}
+                      data-unread-highlighted={isThreadHighlighted ? "true" : undefined}
                       onClick={() => onSelectThread?.(th)}
                       className={`flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[0.9375rem] sm:text-sm transition-colors ${
-                        threadActive
-                          ? "bg-neutral-800 text-white font-medium"
-                          : threadUnread > 0
-                            ? "text-neutral-100 font-semibold hover:bg-neutral-900"
-                            : "text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200"
+                        isThreadHighlighted
+                          ? "ring-2 ring-blue-400 bg-blue-950/80 text-white"
+                          : threadActive
+                            ? "bg-neutral-800 text-white font-medium"
+                            : threadUnread > 0
+                              ? "text-neutral-100 font-semibold hover:bg-neutral-900"
+                              : "text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200"
                       }`}
                     >
                       <span className="shrink-0 text-neutral-500" aria-hidden="true">↳</span>
@@ -1166,6 +1176,8 @@ export interface ThreadMainViewProps extends Omit<ThreadPanelProps, "onClose"> {
   onToggleWorkspace?: () => void
   pendingDecisionsCount?: number
   onOpenDecisionsPopup?: () => void
+  otherUnreadCount?: number
+  onJumpNextUnread?: () => void
   mentionsOpen?: boolean
   totalUnreadMentions?: number
   onOpenMentions?: () => void
@@ -1205,6 +1217,8 @@ export function ThreadMainView({
   onToggleWorkspace,
   pendingDecisionsCount = 0,
   onOpenDecisionsPopup,
+  otherUnreadCount = 0,
+  onJumpNextUnread,
   mentionsOpen = false,
   totalUnreadMentions = 0,
   onOpenMentions,
@@ -1391,6 +1405,22 @@ export function ThreadMainView({
           )}
 
           <div className="relative ml-auto flex items-center gap-1.5 shrink-0">
+            {otherUnreadCount > 0 && onJumpNextUnread && (
+              <button
+                type="button"
+                data-testid="mobile-next-unread-btn"
+                aria-label={t("msg.unreadJumpNextChannel", { count: otherUnreadCount > 99 ? "99+" : otherUnreadCount })}
+                title={t("msg.unreadJumpNextChannel", { count: otherUnreadCount > 99 ? "99+" : otherUnreadCount })}
+                onClick={() => {
+                  onJumpNextUnread()
+                  setMobileMoreOpen(false)
+                }}
+                className="inline-flex sm:hidden items-center gap-1 h-8 px-2 rounded-full bg-blue-600 text-white text-[0.75rem] font-semibold hover:bg-blue-500 active:bg-blue-700 shrink-0 whitespace-nowrap"
+              >
+                {t("msg.unreadJumpNextChannel", { count: otherUnreadCount > 99 ? "99+" : otherUnreadCount })}
+                <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+              </button>
+            )}
             {pendingDecisionsCount > 0 && onOpenDecisionsPopup && (
               <button
                 type="button"
@@ -2316,6 +2346,16 @@ export function MessengerView({
   const [backExitToastOpen, setBackExitToastOpen] = useState(false)
   const [exitConfirmOpen, setExitConfirmOpen] = useState(initialExitConfirmOpen)
   const [unreadJumpIdx, setUnreadJumpIdx] = useState(-1)
+  const [highlightedUnreadTargetKey, setHighlightedUnreadTargetKey] = useState<string | null>(null)
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        clearTimeout(highlightTimerRef.current)
+        highlightTimerRef.current = null
+      }
+    }
+  }, [])
   const sidebarScrollRef = useRef<HTMLDivElement>(null)
   const backGuardStateRef = useRef({
     hasOpenPanel: false,
@@ -3066,6 +3106,31 @@ export function MessengerView({
     clearThreadUnread(th.id)
     writeUrl(messagesHref(th.channel_id, null))
   }
+
+  const otherUnreadTargets = useMemo(
+    () =>
+      collectUnreadSidebarTargets(state.channels, threads, {}, state.threadUnreadByRoot, {
+        excludeChannelId: activeThreadId ? null : activeId,
+        excludeThreadId: activeThreadId,
+      }),
+    [state.channels, threads, state.threadUnreadByRoot, activeId, activeThreadId],
+  )
+
+  const jumpToNextUnread = useCallback(() => {
+    const target = otherUnreadTargets[0]
+    if (!target) return
+    setMobileMoreOpen(false)
+    if (target.kind === "thread") {
+      const th = threads.find((x) => x.id === target.id)
+      if (th) {
+        selectSidebarThread(th)
+        return
+      }
+      selectChannel(target.channelId)
+      return
+    }
+    selectChannel(target.channelId)
+  }, [otherUnreadTargets, threads])
 
   useEffect(() => {
     if (!activeId || !activeThreadId) return
@@ -3874,6 +3939,7 @@ export function MessengerView({
               roles={state.roles?.length ? state.roles : getMentionRoles()}
               activeThreadId={activeThreadId}
               threadUnreadByRoot={state.threadUnreadByRoot}
+              highlightedUnreadKey={highlightedUnreadTargetKey}
               onSelectThread={selectSidebarThread}
               onReorder={(nextChannels, order) => {
                 setState((s) => ({ ...s, channels: nextChannels }))
@@ -3925,6 +3991,16 @@ export function MessengerView({
               setUnreadJumpIdx(nextIdx)
               const target = unreadTargets[nextIdx]
               if (!target || typeof document === "undefined") return
+              if (highlightTimerRef.current !== null) {
+                clearTimeout(highlightTimerRef.current)
+                highlightTimerRef.current = null
+              }
+              const highlightKey = `${target.kind}:${target.id}`
+              setHighlightedUnreadTargetKey(highlightKey)
+              highlightTimerRef.current = setTimeout(() => {
+                setHighlightedUnreadTargetKey(null)
+                highlightTimerRef.current = null
+              }, 2000)
               const selector = unreadTargetSelector(target)
               const focusTarget = () => {
                 const el = sidebarScrollRef.current?.querySelector(selector) as HTMLElement | null
@@ -3952,15 +4028,22 @@ export function MessengerView({
             return (
               <div
                 data-testid="unread-jump-controls"
-                className="pointer-events-auto absolute bottom-3 right-3 z-20 flex flex-col gap-1 rounded-full border border-neutral-700/90 bg-neutral-900/95 p-1 shadow-lg"
+                className={`pointer-events-auto absolute ${installPrompt ? "bottom-28" : "bottom-14"} right-3 z-20 flex flex-col items-center gap-1 rounded-full border border-blue-500/70 bg-neutral-900/95 p-1 shadow-lg shadow-black/40`}
               >
+                <span
+                  data-testid="unread-jump-count"
+                  aria-label={t("msg.unreadJumpCountLabel", { count: unreadTargets.length > 99 ? "99+" : unreadTargets.length })}
+                  className="inline-flex min-w-6 items-center justify-center rounded-full bg-blue-600 px-1.5 py-0.5 text-center text-[0.6875rem] font-bold leading-4 text-white"
+                >
+                  {unreadTargets.length > 99 ? "99+" : unreadTargets.length}
+                </span>
                 <button
                   type="button"
                   data-testid="unread-jump-prev"
                   title={t("msg.unreadJumpPrev")}
                   aria-label={t("msg.unreadJumpPrev")}
                   onClick={() => jumpTo("prev")}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-full text-neutral-200 hover:bg-neutral-800 hover:text-white"
+                  className="inline-flex h-11 w-11 min-h-[44px] min-w-[44px] sm:h-8 sm:w-8 sm:min-h-[32px] sm:min-w-[32px] items-center justify-center rounded-full text-blue-100 hover:bg-blue-900/60 hover:text-white active:bg-blue-800/70"
                 >
                   <ChevronUp className="h-4 w-4" />
                 </button>
@@ -3970,7 +4053,7 @@ export function MessengerView({
                   title={t("msg.unreadJumpNext")}
                   aria-label={t("msg.unreadJumpNext")}
                   onClick={() => jumpTo("next")}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-full text-neutral-200 hover:bg-neutral-800 hover:text-white"
+                  className="inline-flex h-11 w-11 min-h-[44px] min-w-[44px] sm:h-8 sm:w-8 sm:min-h-[32px] sm:min-w-[32px] items-center justify-center rounded-full text-blue-100 hover:bg-blue-900/60 hover:text-white active:bg-blue-800/70"
                 >
                   <ChevronDown className="h-4 w-4" />
                 </button>
@@ -4128,6 +4211,8 @@ export function MessengerView({
               onToggleWorkspace={() => setPanel((prev) => (prev?.kind === "workspace" ? null : { kind: "workspace", tab: "docs" }))}
               pendingDecisionsCount={pendingDecisionsCount}
               onOpenDecisionsPopup={() => setDecisionsPopupOpen(true)}
+              otherUnreadCount={otherUnreadTargets.length}
+              onJumpNextUnread={jumpToNextUnread}
               mentionsOpen={mentionsOpen}
               totalUnreadMentions={totalUnreadMentions}
               onOpenMentions={() => void handleToggleMentions()}
@@ -4171,6 +4256,19 @@ export function MessengerView({
               )
             })()}
             <div className="relative ml-auto flex items-center gap-1.5 shrink-0">
+              {otherUnreadTargets.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="mobile-next-unread-btn"
+                  aria-label={t("msg.unreadJumpNextChannel", { count: otherUnreadTargets.length > 99 ? "99+" : otherUnreadTargets.length })}
+                  title={t("msg.unreadJumpNextChannel", { count: otherUnreadTargets.length > 99 ? "99+" : otherUnreadTargets.length })}
+                  onClick={jumpToNextUnread}
+                  className="inline-flex sm:hidden items-center gap-1 h-8 px-2 rounded-full bg-blue-600 text-white text-[0.75rem] font-semibold hover:bg-blue-500 active:bg-blue-700 shrink-0 whitespace-nowrap"
+                >
+                  {t("msg.unreadJumpNextChannel", { count: otherUnreadTargets.length > 99 ? "99+" : otherUnreadTargets.length })}
+                  <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                </button>
+              )}
               {pendingDecisionsCount > 0 && (
                 <button
                   type="button"

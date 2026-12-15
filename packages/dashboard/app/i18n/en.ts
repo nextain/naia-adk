@@ -784,6 +784,8 @@ export const en = {
   "msg.pwaPushPromptLater": "Later",
   "msg.unreadJumpPrev": "Jump to previous unread",
   "msg.unreadJumpNext": "Jump to next unread",
+  "msg.unreadJumpCountLabel": "{count} unread badges",
+  "msg.unreadJumpNextChannel": "Next ({count})",
   "settings.skills.title": "Agent Skills",
   "settings.skills.description": "Browse internal agent skill definitions and prompts.",
   "settings.skills.open": "Open Skills",
