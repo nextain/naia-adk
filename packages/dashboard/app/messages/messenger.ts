@@ -1442,7 +1442,7 @@ export function checkAttachment(name: string, size: number, locale: Locale = "ko
   if (!ATTACHMENT_EXTS.includes(ext)) return dict["msg.attachBadType"]
   if (name.startsWith(".")) return dict["msg.attachBadType"]
   // 이중 확장자(보고서.pdf.exe 같은 것) 앞 조각이 실행형이면 거절
-  if (parts.slice(1, -1).some((p) => /^(exe|bat|cmd|com|sh|ps1|js|mjs|cjs|msi|scr|vbs|jar|docm|xlsm|pptm|html|htm|svg)$/.test(p))) return dict["msg.attachBadType"]
+  if (parts.slice(1, -1).some((p) => /^(exe|bat|cmd|com|sh|ps1|js|mjs|cjs|msi|scr|vbs|jar|docm|xlsm|pptm|html|htm|svg)$/.test(p.trim()))) return dict["msg.attachBadType"]
   return null
 }
 

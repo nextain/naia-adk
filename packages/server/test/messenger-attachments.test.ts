@@ -3,10 +3,10 @@ import { createHash } from 'node:crypto'
 import { MAX_ATTACHMENT_BYTES, parseMultipartAttachment, validateAttachment } from '../src/messenger-attachments.js'
 
 describe('messenger attachment validation', () => {
-  it.each(['payload.exe', 'a.pdf.exe', 'document.docm', '../safe.txt', '..\\safe.txt', '/safe.txt', 'a%2ftxt.txt'])('rejects unsafe name %s', name => {
+  it.each(['payload.exe', 'a.pdf.exe', 'document.docm', '../safe.txt', '..\\safe.txt', '/safe.txt', 'a%2ftxt.txt', 'evil.constructor', 'evil.toString'])('rejects unsafe name %s', name => {
     expect(() => validateAttachment(name, Buffer.from('hello'))).toThrow()
   })
-  it.each(['a.docm', 'b.xlsm', 'c.pptm', 'report.exe.docx', 'sheet.xlsm.xlsx', '..report.xlsx', '.hidden.docx', 'trailing..dot.xlsx'])('rejects unsafe office name %s', name => {
+  it.each(['a.docm', 'b.xlsm', 'c.pptm', 'report.exe.docx', 'report.exe .xlsx', 'sheet.xlsm.xlsx', '..report.xlsx', '.hidden.docx', 'trailing..dot.xlsx'])('rejects unsafe office name %s', name => {
     expect(() => validateAttachment(name, Buffer.from([0x50, 0x4b, 0x03, 0x04]))).toThrow()
   })
   it('rejects size above 25 MB', () => {

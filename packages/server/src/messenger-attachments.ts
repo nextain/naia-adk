@@ -48,11 +48,11 @@ export function validateAttachment(name: string, data: Buffer): { mime: string; 
   }
   const parts = name.split('.')
   if (parts.length < 2 || parts.some(part => part.length === 0)
-    || parts.slice(1, -1).some(part => /^(exe|bat|cmd|com|sh|ps1|js|mjs|cjs|msi|scr|vbs|jar|docm|xlsm|pptm|html|htm|svg)$/iu.test(part))) {
+    || parts.slice(1, -1).some(part => /^(exe|bat|cmd|com|sh|ps1|js|mjs|cjs|msi|scr|vbs|jar|docm|xlsm|pptm|html|htm|svg)$/iu.test(part.trim()))) {
     throw new AttachmentError('Invalid attachment filename')
   }
   const extension = parts[parts.length - 1].toLowerCase()
-  const mime = MIME[extension]
+  const mime = Object.hasOwn(MIME, extension) ? MIME[extension] : undefined
   if (!mime) throw new AttachmentError('Attachment extension is not allowed')
   let valid = false
   switch (extension) {
