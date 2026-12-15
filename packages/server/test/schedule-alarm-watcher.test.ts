@@ -95,6 +95,30 @@ describe("schedule alarm watcher", () => {
     expect(sent2).toHaveLength(0)
   })
 
+  it("leaves the alarm due (no firedAt stamp) when nobody is subscribed yet", async () => {
+    const dir = ensurePersonalScheduleDir(path.join(tempDir(), "sched"))
+    const now = new Date(2026, 11, 20, 9, 0, 0).getTime()
+    const start = toLocalInput(now + 5 * 60_000)
+    fs.writeFileSync(
+      path.join(dir, "luke.yaml"),
+      serializePersonalScheduleYaml("luke", [
+        { id: "ps-late-sub", title: "공항 출발", start, end: start, allDay: false, memo: "", alarm: { enabled: true, beforeMinutes: 10, sound: true, vibrate: true, speakTitle: false } },
+      ]),
+      { mode: 0o600 },
+    )
+    const before = fs.readFileSync(path.join(dir, "luke.yaml"), "utf8")
+    const sent: unknown[] = []
+    const sender = { sendNotification: async () => { sent.push(1) } }
+    // No subscriptions yet (e.g. server booted before device pairing): no send, no stamp.
+    expect(await runScheduleAlarmPass({ dir, store: { listRawPushSubscriptionsForActors: () => [] }, sender, nowMs: () => now })).toBe(0)
+    expect(sent).toHaveLength(0)
+    expect(fs.readFileSync(path.join(dir, "luke.yaml"), "utf8")).toBe(before)
+    // After pairing, the next pass notifies and stamps exactly once.
+    const store = { listRawPushSubscriptionsForActors: () => [{ endpoint: "https://push.test/e1", p256dh: "p", auth: "a" }] }
+    expect(await runScheduleAlarmPass({ dir, store, sender, nowMs: () => now + 60_000 })).toBe(1)
+    expect(sent).toHaveLength(1)
+  })
+
   it("uses a dedicated per-alarm push topic that never collides with the messenger collapse topic", async () => {
     const dir = ensurePersonalScheduleDir(path.join(tempDir(), "sched"))
     const now = new Date(2026, 11, 20, 9, 0, 0).getTime()

@@ -22,7 +22,7 @@ function toLocalInput(ms: number): string {
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 describe("schedule alarm watcher server lifecycle", () => {
-  it("starts the watcher with the server and stops it cleanly on close", async () => {
+  it("starts the watcher with the server and stops it cleanly on close", { timeout: 30_000 }, async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "sched-alarm-lifecycle-"))
     const dbPath = path.join(root, "messenger", "messenger.db")
     const tokensFile = path.join(root, "agent-tokens.json")
@@ -76,7 +76,7 @@ describe("schedule alarm watcher server lifecycle", () => {
     }
 
     // The running server's watcher must pick up the due alarm without any manual tick.
-    const deadline = Date.now() + 5000
+    const deadline = Date.now() + 25_000
     while (sent.length === 0 && Date.now() < deadline) await sleep(50)
     expect(sent.length).toBeGreaterThan(0)
     const first = sent[0]

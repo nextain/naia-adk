@@ -148,6 +148,11 @@ export async function runScheduleAlarmPass(opts: ScheduleAlarmWatcherOptions): P
       } catch {
         subs = []
       }
+      // Nobody subscribed yet (e.g. server booted before the owner paired a
+      // device): leave the alarm due so a later pass notifies after pairing.
+      // Stamping firedAt here would silently swallow the alarm before anyone
+      // could receive it.
+      if (subs.length === 0) continue
       await Promise.allSettled(
         subs.map(async (sub) => {
           try {
