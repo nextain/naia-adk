@@ -1332,7 +1332,7 @@ function safeStat(filePath) {
 		if (stat.isDirectory()) return { status: "dir", stat };
 		return { status: "other", stat };
 	} catch (err) {
-		if (err && (err.code === "ENOENT" || err.code === "ENOTDIR")) {
+		if (err && (err.code === "ENOENT" || err.code === "ENOTDIR" || err.code === "ENAMETOOLONG")) {
 			return { status: "missing" };
 		}
 		return { status: "error", code: err ? err.code : "UNKNOWN" };
@@ -2807,6 +2807,8 @@ function detectMailSend(command, cwd = process.cwd(), seen = new Set(), depth = 
 				candidates = extractSourceOperand(tokens);
 			} else if (INTERPRETER.test(executable)) {
 				candidates = extractSourceOperand(tokens);
+			} else if (tokens.every((t) => /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(String(t || "")))) {
+				candidates = [];
 			} else {
 				candidates = [tokens[0]];
 			}

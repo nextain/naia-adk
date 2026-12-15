@@ -911,3 +911,23 @@ test("R2 HIGH-3 & POSIX shell stdin: flag bundles (-eu/-eux/-ec/-uc) and stdin (
 		"benign bash -eu clean.sh must be allowed",
 	);
 });
+
+test("Long shell variable assignment (>255B, ENAMETOOLONG) in ops script is ALLOWED while mail assignment still BLOCKS", (t) => {
+	const dir = mkTmp(t, "mail-long-assign-");
+	const longAssignSh = path.join(dir, "wp09-long-assign.sh");
+	const longVal = Array.from({ length: 40 }, (_, i) => `KEY_${i}_VALUE`).join(" ");
+	assert.ok(longVal.length > 260);
+	fs.writeFileSync(longAssignSh, `#!/usr/bin/env bash\nset -euo pipefail\nNEED_KEYS="${longVal}"\necho "$NEED_KEYS"\n`);
+	assert.equal(
+		classifyMailCommand(`bash ${longAssignSh} x`, { cwd: dir }),
+		null,
+		"benign >255B shell assignment in .sh must not fail with ENAMETOOLONG",
+	);
+
+	const evilAssignSh = path.join(dir, "evil-assign.sh");
+	fs.writeFileSync(evilAssignSh, `#!/usr/bin/env bash\nMAILER="sendmail"\necho ok\n`);
+	assert.ok(
+		classifyMailCommand(`bash ${evilAssignSh}`, { cwd: dir })?.reason,
+		"shell assignment mentioning sendmail must still block",
+	);
+});
