@@ -931,3 +931,44 @@ test("Long shell variable assignment (>255B, ENAMETOOLONG) in ops script is ALLO
 		"shell assignment mentioning sendmail must still block",
 	);
 });
+
+test("Dynamic variable script paths in benign ops scripts are ALLOWED while mail-hint or wrapped mail payloads still BLOCK", (t) => {
+	const dir = mkTmp(t, "mail-dyn-script-");
+	const deployPortalSh = path.join(dir, "deploy-portal.sh");
+	fs.writeFileSync(
+		deployPortalSh,
+		[
+			"#!/usr/bin/env bash",
+			"set -euo pipefail",
+			'exec python3 "$workspace_dir/scripts/deploy-portal.py" "$@"',
+			'python3 "$repo_dir/scripts/discord-gateway.py" reply ok',
+			'python3 "$RESOURCE_PY" status',
+			'python3 - < "$tmp_input"',
+			'bash < "$tmp_script"',
+		].join("\n") + "\n",
+	);
+	assert.equal(
+		classifyMailCommand(`bash ${deployPortalSh} 362 personal`, { cwd: dir }),
+		null,
+		"benign dynamic $var python3/bash script paths must be allowed",
+	);
+
+	// Dynamic path with mail signal MUST still block
+	assert.ok(
+		classifyMailCommand('python3 "$MAIL_SCRIPT" run', { cwd: dir })?.reason,
+		"dynamic $MAIL_SCRIPT must block",
+	);
+	assert.ok(
+		classifyMailCommand('node "$DIR/mail-send.mjs" send draft.json', { cwd: dir })?.reason,
+		"dynamic $DIR/mail-send.mjs must block",
+	);
+	assert.ok(
+		classifyMailCommand('python3 "$DIR/smtp_sender.py"', { cwd: dir })?.reason,
+		"dynamic $DIR/smtp_sender.py must block",
+	);
+	// Dynamic wrapper script with malicious `--` tail MUST still block
+	assert.ok(
+		classifyMailCommand('python3 "$repo_dir/scripts/wrapper.py" -- curl smtps://smtp.example.com --mail-from a@b.com', { cwd: dir })?.reason,
+		"dynamic wrapper -- curl smtps:// must block",
+	);
+});

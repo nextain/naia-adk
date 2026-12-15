@@ -43,7 +43,7 @@ const SHELL_SHEBANG_RE = /^#!.*\b(?:sh|bash|zsh|dash|ksh)\b/i;
 const NON_SHELL_EXT_RE = /\.(?:php\d*|rb|pl|pm|ps1|psm1|psd1|py|pyw|[cm]?js|[cm]?ts|json|ya?ml|xml|html?|css|md|txt|sql|ini|conf|cfg|env)$/i;
 const DIRECT_SCRIPT_EXT_RE = /\.(?:sh|bash|zsh|dash|ksh|py|pyw|[cm]?js|[cm]?ts|php\d*|rb|pl|ps1)$/i;
 const WRAPPER_SUBCOMMAND_RE = /^(?:bash|sh|zsh|dash|ksh|node|nodejs|tsx|bun|deno|ts-node|python(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|perl|ruby|pwsh|powershell|curl|az|gcloud|sendmail|msmtp|ssmtp|swaks|nodemailer|env|timeout|sudo|nohup|setsid|flock|xargs|exec|command)(?:\.exe)?$/i;
-const OPAQUE_MAIL_HINT_RE = /\b(?:mail[-_]?(?:send|script|sender)|send[-_]?mail|smtp|sendmail|msmtp|ssmtp|swaks|nodemailer|smtplib|graph\.microsoft\.com|press-release)\b|\bsend(?:-cloud)?\.js\b|\b(?:NODE_OPTIONS|PYTHONSTARTUP)\b/i;
+const OPAQUE_MAIL_HINT_RE = /\b(?:mail[-_]?(?:send|script|sender)|send[-_]?mail|sendmail|msmtp|ssmtp|swaks|nodemailer|smtplib|graph\.microsoft\.com|press-release)\b|(?<![A-Za-z0-9])smtp(?:s|lib)?(?![A-Za-z0-9])|(?<![A-Za-z0-9])smtp[-_][A-Za-z0-9_-]+|\bsend(?:-cloud)?\.js\b|\b(?:NODE_OPTIONS|PYTHONSTARTUP)\b/i;
 const SEND_RE = /\bsendMail\b|\bsend_mail\b|\bsmtps?:\/\/|--mail-(?:from|rcpt)\b|\b(?:msmtp|ssmtp)\b|\bsmtplib\b|\bnodemailer\b|smtp\.office365\b|\b(?:sendmail|swaks)\b|\bsmtp(?:lib)?\s*\.\s*(?:send|SMTP)|\.(?:send_message|sendmail)\s*\(|\/(?:messages\/[^\s'"`]+\/)?(?:send|reply|replyAll|forward|createReply|createReplyAll|createForward)(?:[/?'"`\s]|$)|\.(?:reply|replyAll|forward|createReply|createReplyAll|createForward)\s*\(/i;
 
 const PYTHON_BLOCKED_MAIL_MODULE_RE = /^(?:smtplib|smtpd|aiosmtplib|yagmail|redmail|email\.smtp)(?:\.|$)/i;
@@ -1823,10 +1823,10 @@ function inspectInterpreter(tokens, { isNode, assigns, shellEnv, clause, cwd, se
 
 	if (parsed.script) {
 		if (/[`$]/.test(parsed.script)) {
-			return "[Harness] 동적 경로 실행 스크립트는 안전하게 검증할 수 없어 차단합니다.";
-		}
-
-		if (isNode) {
+			if (hasOpaqueMailSignal(parsed.script) || hasOpaqueMailSignal(tokens.join(" "))) {
+				return "[Harness] 동적 경로 실행 스크립트는 안전하게 검증할 수 없어 차단합니다.";
+			}
+		} else if (isNode) {
 			if (parsed.script === "--run" || parsed.script === "run") {
 				const runScript = parsed.argsAfterScript.find((arg) => !arg.startsWith("-"));
 				if (runScript) {
@@ -1917,7 +1917,10 @@ function inspectInterpreter(tokens, { isNode, assigns, shellEnv, clause, cwd, se
 		}
 		for (const stdinFile of parsed.stdinFiles) {
 			if (/[`$]/.test(stdinFile)) {
-				return "[Harness] 동적 stdin 입력 스크립트는 안전하게 검증할 수 없어 차단합니다.";
+				if (hasOpaqueMailSignal(stdinFile) || hasOpaqueMailSignal(tokens.join(" "))) {
+					return "[Harness] 동적 stdin 입력 스크립트는 안전하게 검증할 수 없어 차단합니다.";
+				}
+				continue;
 			}
 			const resolved = path.resolve(cwd, stdinFile);
 			const st = safeStat(resolved);
@@ -2774,7 +2777,10 @@ function detectMailSend(command, cwd = process.cwd(), seen = new Set(), depth = 
 					}
 					for (const stdinFile of shellParsed.stdinFiles) {
 						if (/[`$]/.test(stdinFile)) {
-							return "[Harness] 동적 stdin 입력 스크립트는 안전하게 검증할 수 없어 차단합니다.";
+							if (hasOpaqueMailSignal(stdinFile) || hasOpaqueMailSignal(tokens.join(" "))) {
+								return "[Harness] 동적 stdin 입력 스크립트는 안전하게 검증할 수 없어 차단합니다.";
+							}
+							continue;
 						}
 						const resolved = path.resolve(cwd, stdinFile);
 						const st = safeStat(resolved);
