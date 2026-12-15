@@ -9,7 +9,7 @@
  */
 
 import crypto from "node:crypto"
-import { execFileSync, execSync } from "node:child_process"
+import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -464,21 +464,42 @@ export function parseAgyUsageOutput(stdout, nowIso = new Date().toISOString(), o
   }
 }
 
+const SAFE_SLUG_RE = /^[A-Za-z0-9._-]+$/
+const MAX_LAUNCH_META_BYTES = 256 * 1024
+
 /**
  * Load `.launch/meta.json` for a worker unit from `workRoot`, if present.
+ * Refuses path traversal, symlinks along the path, and oversized files.
  */
 export function readWorkerLaunchMeta(workRoot, unit) {
   if (!workRoot) return null
+  let realWorkRoot
+  try {
+    realWorkRoot = fs.realpathSync(workRoot)
+  } catch {
+    return null
+  }
+  const rootPrefix = realWorkRoot.endsWith(path.sep) ? realWorkRoot : `${realWorkRoot}${path.sep}`
   for (const slug of workerSlugCandidates(unit)) {
-    const metaPath = path.join(workRoot, slug, ".launch", "meta.json")
+    if (!slug || slug === "." || slug === ".." || !SAFE_SLUG_RE.test(slug)) continue
+    const slugDir = path.join(realWorkRoot, slug)
+    const launchDir = path.join(slugDir, ".launch")
+    const metaPath = path.join(launchDir, "meta.json")
     try {
-      if (!fs.existsSync(metaPath)) continue
-      const parsed = JSON.parse(fs.readFileSync(metaPath, "utf8"))
+      const slugStat = fs.lstatSync(slugDir)
+      if (slugStat.isSymbolicLink() || !slugStat.isDirectory()) continue
+      const launchStat = fs.lstatSync(launchDir)
+      if (launchStat.isSymbolicLink() || !launchStat.isDirectory()) continue
+      const metaStat = fs.lstatSync(metaPath)
+      if (metaStat.isSymbolicLink() || !metaStat.isFile() || metaStat.size > MAX_LAUNCH_META_BYTES) continue
+      const realMeta = fs.realpathSync(metaPath)
+      if (!realMeta.startsWith(rootPrefix)) continue
+      const parsed = JSON.parse(fs.readFileSync(realMeta, "utf8"))
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         return parsed
       }
     } catch {
-      // Ignore unreadable/invalid meta.json
+      // Ignore unreadable/invalid/missing meta.json
     }
   }
   return null
@@ -608,20 +629,42 @@ export function buildRuntimeStatusPayload({
 }
 
 /**
- * Atomically write JSON to `outputPath` via temp file + rename, with best-effort 0o660 mode.
+ * Atomically write JSON to `outputPath` via exclusive temp file + rename, with best-effort 0o660 mode.
+ * Refuses symlink targets and symlink parent directories.
  */
 export function writeJsonAtomic(outputPath, payload) {
   const dir = path.dirname(outputPath)
   fs.mkdirSync(dir, { recursive: true })
-  const tmpPath = `${outputPath}.tmp.${process.pid}.${crypto.randomBytes(4).toString("hex")}`
-  const body = `${JSON.stringify(payload, null, 2)}\n`
-  fs.writeFileSync(tmpPath, body, "utf8")
-  try {
-    fs.chmodSync(tmpPath, 0o660)
-  } catch {
-    // Best-effort chmod (e.g., filesystems that ignore POSIX modes)
+  const dirStat = fs.lstatSync(dir)
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+    throw new Error(`Refusing to write into symlink or non-directory parent: ${dir}`)
   }
-  fs.renameSync(tmpPath, outputPath)
+  try {
+    const existing = fs.lstatSync(outputPath)
+    if (existing.isSymbolicLink()) {
+      throw new Error(`Refusing to overwrite symlink target: ${outputPath}`)
+    }
+  } catch (err) {
+    if (err && err.code !== "ENOENT") throw err
+  }
+  const tmpPath = path.join(dir, `.${path.basename(outputPath)}.tmp.${process.pid}.${crypto.randomBytes(6).toString("hex")}`)
+  const body = `${JSON.stringify(payload, null, 2)}\n`
+  try {
+    fs.writeFileSync(tmpPath, body, { encoding: "utf8", flag: "wx", mode: 0o660 })
+    try {
+      fs.chmodSync(tmpPath, 0o660)
+    } catch {
+      // Best-effort chmod (e.g., filesystems that ignore POSIX modes)
+    }
+    fs.renameSync(tmpPath, outputPath)
+  } catch (err) {
+    try {
+      fs.unlinkSync(tmpPath)
+    } catch {
+      // Ignore cleanup error
+    }
+    throw err
+  }
 }
 
 /**
@@ -751,6 +794,62 @@ function readCachedSubscription(cacheFile, cacheTtlSec, nowMs) {
   }
 }
 
+const SHELL_METACHAR_RE = /[;|&$`<>()\r\n]/
+
+/**
+ * Parse a simple `--provider-cmd` string into `[file, args]` without invoking a shell.
+ * Fails closed on shell metacharacters or unbalanced quotes.
+ */
+export function parseProviderCommand(cmdStr) {
+  const raw = String(cmdStr || "").trim()
+  if (!raw) throw new Error("Empty provider command")
+  if (SHELL_METACHAR_RE.test(raw)) {
+    throw new Error("Refusing shell metacharacters in --provider-cmd")
+  }
+  const tokens = []
+  let cur = ""
+  let inToken = false
+  let quote = null
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]
+    if (quote) {
+      if (ch === quote) {
+        quote = null
+      } else if (quote === '"' && ch === "\\" && i + 1 < raw.length) {
+        cur += raw[++i]
+      } else {
+        cur += ch
+      }
+      inToken = true
+      continue
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch
+      inToken = true
+      continue
+    }
+    if (ch === "\\" && i + 1 < raw.length) {
+      cur += raw[++i]
+      inToken = true
+      continue
+    }
+    if (/\s/.test(ch)) {
+      if (inToken) {
+        tokens.push(cur)
+        cur = ""
+        inToken = false
+      }
+      continue
+    }
+    cur += ch
+    inToken = true
+  }
+  if (quote) throw new Error("Unbalanced quote in --provider-cmd")
+  if (inToken) tokens.push(cur)
+  if (!tokens.length || !tokens[0]) throw new Error("Empty provider command")
+  return { file: tokens[0], args: tokens.slice(1) }
+}
+
 function collectSubscription({ providerCmd, cacheFile, cacheTtlSec, primaryProvider, nowIso, nowMs }) {
   const cached = readCachedSubscription(cacheFile, cacheTtlSec, nowMs)
   if (cached.fresh) return cached.fresh
@@ -772,8 +871,32 @@ function collectSubscription({ providerCmd, cacheFile, cacheTtlSec, primaryProvi
     }
   }
 
+  let parsedCmd
   try {
-    const out = execSync(cmd, { encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"] })
+    parsedCmd = parseProviderCommand(cmd)
+  } catch {
+    return {
+      provider: providerCmd ? "custom" : (primaryProvider || "agy-gemini"),
+      muse_window_pct: null,
+      muse_weekly_pct: null,
+      remaining_window_pct: null,
+      remaining_weekly_pct: null,
+      window_reset_at: null,
+      weekly_reset_at: null,
+      stale: true,
+      reason: "invalid_provider_cmd",
+      observed_at: nowIso,
+      subscriptions: [],
+    }
+  }
+
+  try {
+    const out = execFileSync(parsedCmd.file, parsedCmd.args, {
+      encoding: "utf8",
+      timeout: 15000,
+      shell: false,
+      stdio: ["ignore", "pipe", "pipe"],
+    })
     let sub
     try {
       const parsedJson = JSON.parse(out)

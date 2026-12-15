@@ -10,7 +10,9 @@ import {
   collectHostStats,
   parseAgyUsageOutput,
   parseCliArgs,
+  parseProviderCommand,
   parseSystemctlShowBlocks,
+  readWorkerLaunchMeta,
   parseSystemctlUnits,
   resolvePrimaryProviderFromTierProfile,
   writeJsonAtomic,
@@ -372,5 +374,44 @@ describe("runtime-status-collector", () => {
       { mount: "/", total_gb: 256, used_gb: 192, pct: 75 },
       { mount: "/data", total_gb: 512, used_gb: 256, pct: 50 },
     ])
+  })
+
+  it("hardens --provider-cmd parsing, writeJsonAtomic symlinks, and readWorkerLaunchMeta symlinks", () => {
+    // 1. parseProviderCommand rejects shell metacharacters and unbalanced quotes
+    assert.deepEqual(parseProviderCommand("agy usage"), { file: "agy", args: ["usage"] })
+    assert.deepEqual(parseProviderCommand('"/usr/bin/my cli" --json'), { file: "/usr/bin/my cli", args: ["--json"] })
+    assert.throws(() => parseProviderCommand("agy usage; id"), /metacharacters/i)
+    assert.throws(() => parseProviderCommand("agy usage | cat"), /metacharacters/i)
+    assert.throws(() => parseProviderCommand("agy $(whoami)"), /metacharacters/i)
+    assert.throws(() => parseProviderCommand("agy 'unterminated"), /unbalanced/i)
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rt-collector-sec-"))
+    try {
+      // 2. writeJsonAtomic refuses symlink target and symlink parent dir
+      const victim = path.join(tmpDir, "victim.txt")
+      fs.writeFileSync(victim, "keep-me", "utf8")
+      const linkTarget = path.join(tmpDir, "runtime-status.json")
+      fs.symlinkSync(victim, linkTarget)
+      assert.throws(() => writeJsonAtomic(linkTarget, { ok: true }), /symlink/i)
+      assert.equal(fs.readFileSync(victim, "utf8"), "keep-me")
+
+      const realDir = path.join(tmpDir, "real-dir")
+      fs.mkdirSync(realDir)
+      const linkDir = path.join(tmpDir, "link-dir")
+      fs.symlinkSync(realDir, linkDir)
+      assert.throws(() => writeJsonAtomic(path.join(linkDir, "out.json"), { ok: true }), /symlink/i)
+
+      // 3. readWorkerLaunchMeta refuses symlink meta.json and path traversal
+      const workRoot = path.join(tmpDir, "work")
+      const outside = path.join(tmpDir, "outside.json")
+      fs.writeFileSync(outside, JSON.stringify({ role: "evil", title: "escaped" }), "utf8")
+      const launchDir = path.join(workRoot, "w-alpha-link", ".launch")
+      fs.mkdirSync(launchDir, { recursive: true })
+      fs.symlinkSync(outside, path.join(launchDir, "meta.json"))
+      assert.equal(readWorkerLaunchMeta(workRoot, "naia-pipeline-w-w-alpha-link"), null)
+      assert.equal(readWorkerLaunchMeta(workRoot, "naia-pipeline-w-../../etc"), null)
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
   })
 })
