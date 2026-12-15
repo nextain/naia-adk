@@ -178,6 +178,21 @@ export function createClient({ url, token, fetchImpl = fetch, env = process.env,
       if (!Array.isArray(res?.messages)) throw new Error('잘못된 글 목록 응답');
       return res.messages;
     },
+    async timeline(opts = {}) {
+      const ch = opts.channel ? await channel(opts.channel) : undefined;
+      const query = new URLSearchParams({
+        ...(ch ? { channel_id: ch.id } : {}),
+        ...(opts.authorKind ? { author_kind: opts.authorKind } : {}),
+        ...(opts.since !== undefined ? { since: String(opts.since) } : {}),
+        ...(opts.before !== undefined ? { before: String(opts.before) } : {}),
+        ...(opts.limit !== undefined ? { limit: String(opts.limit) } : {}),
+        ...(opts.order ? { order: opts.order } : {}),
+      });
+      const qs = query.toString();
+      const res = await json(`/timeline${qs ? `?${qs}` : ''}`);
+      if (!Array.isArray(res?.messages)) throw new Error('잘못된 타임라인 응답');
+      return res;
+    },
     react: (id,emoji) => { if (!emoji || Buffer.byteLength(emoji) > 32) throw new Error('이모지는 32바이트까지입니다'); return json(`/messages/${encodeURIComponent(id)}/reactions`, {emoji}); },
   };
 }
@@ -217,11 +232,42 @@ export async function watch(client, { role, signal, output = line => console.log
     try { await delay(reconnectMs, undefined, {signal}); } catch { return; }
   }
 }
+export function parseTimelineTimestamp(raw, flagName) {
+  if (raw === undefined) return undefined;
+  const trimmed = String(raw).trim();
+  if (/^\d{1,15}$/.test(trimmed)) return Number(trimmed);
+  if (/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.test(trimmed)) {
+    const parsed = Date.parse(trimmed);
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  }
+  throw new Error(`${flagName} 값은 밀리초 epoch 또는 ISO 시각이어야 합니다`);
+}
+export function formatTimelinePretty(res) {
+  const lines = (res?.messages ?? []).map((m) => {
+    const ts = typeof m.created_at === 'number' && Number.isFinite(m.created_at)
+      ? new Date(m.created_at).toISOString()
+      : String(m.created_at ?? '');
+    const ch = m.channel_name || m.channel_id || '?';
+    const body = String(m.body ?? '').replace(/\s+/g, ' ').trim();
+    return `[${ts}] #${ch} @${m.author_id} (${m.author_kind}): ${body}`;
+  });
+  if (res?.next_before !== null && res?.next_before !== undefined) {
+    lines.push(`-- next_before=${res.next_before}`);
+  }
+  return lines.join('\n');
+}
 export async function main(args = process.argv.slice(2), env = process.env) {
   function option(name) { const index = args.indexOf(name); if (index < 0) return undefined; if (!args[index+1] || args[index+1].startsWith('--')) throw new Error(`${name} 값이 필요합니다`); return args.splice(index,2)[1]; }
   function flag(name) { const index = args.indexOf(name); if (index < 0) return false; args.splice(index, 1); return true; }
   const tokenFile = option('--token-file'), role = option('--role') ?? env.NAIA_MESSENGER_ROLE, since = option('--since'), before = option('--before');
-  const humansOnly = flag('--humans');
+  const flagHumans = flag('--humans');
+  const flagHumanOnly = flag('--human-only');
+  const humansOnly = flagHumans || flagHumanOnly;
+  const pretty = flag('--pretty');
+  const order = option('--order');
+  if (order !== undefined && order !== 'asc' && order !== 'desc') {
+    throw new Error('--order 값은 asc 또는 desc여야 합니다');
+  }
   const rawAuthorKind = option('--author-kind');
   if (rawAuthorKind !== undefined && rawAuthorKind !== 'human' && rawAuthorKind !== 'agent') {
     throw new Error('--author-kind 값은 human 또는 agent여야 합니다');
@@ -231,24 +277,32 @@ export async function main(args = process.argv.slice(2), env = process.env) {
   }
   const authorKind = rawAuthorKind ?? (humansOnly ? 'human' : undefined);
   const authorId = option('--author'), mentions = option('--mentions'), channelOpt = option('--channel'), limitRaw = option('--limit');
+  const [command,...rest] = args;
   let limit;
   if (limitRaw !== undefined) {
     const parsed = Number(limitRaw);
-    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100) throw new Error('--limit 값은 1~100 정수여야 합니다');
+    const maxLimit = command === 'timeline' ? 200 : 100;
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > maxLimit) throw new Error(`--limit 값은 1~${maxLimit} 정수여야 합니다`);
     limit = parsed;
   }
-  const hasFilterOpt = Boolean(authorKind || authorId || mentions || before || limit !== undefined || channelOpt);
+  const hasTimelineOnlyOpt = Boolean(pretty || order !== undefined);
+  const hasFilterOpt = Boolean(authorKind || authorId || mentions || before || limit !== undefined || channelOpt || hasTimelineOnlyOpt);
   const client = createClient({url:env.NAIA_MESSENGER_URL, token:env.NAIA_MESSENGER_TOKEN || (tokenFile ? readFileSync(tokenFile,'utf8').trim() : ''), env});
-  const [command,...rest] = args;
   if (command === 'watch' && !rest.length && !since && !hasFilterOpt) { const controller = new AbortController(); const stop = () => controller.abort(); process.once('SIGINT',stop); process.once('SIGTERM',stop); try { await watch(client,{role,signal:controller.signal}); } finally { process.removeListener('SIGINT',stop); process.removeListener('SIGTERM',stop); } return; }
   let result;
   if (command === 'post' && rest.length >= 3 && !since && !hasFilterOpt) result = await client.post(...rest.slice(0,3),rest.slice(3));
-  else if (command === 'read' && rest.length === 1 && !channelOpt) result = await client.read(rest[0], { since, before, authorKind, authorId, mentions, limit });
-  else if (command === 'humans' && !rest.length && !rawAuthorKind) result = await client.messages({ channel: channelOpt, authorKind: 'human', authorId, mentions, since, before, limit });
-  else if (command === 'messages' && !rest.length) result = await client.messages({ channel: channelOpt, authorKind, authorId, mentions, since, before, limit });
+  else if (command === 'read' && rest.length === 1 && !channelOpt && !hasTimelineOnlyOpt) result = await client.read(rest[0], { since, before, authorKind, authorId, mentions, limit });
+  else if (command === 'humans' && !rest.length && !rawAuthorKind && !hasTimelineOnlyOpt) result = await client.messages({ channel: channelOpt, authorKind: 'human', authorId, mentions, since, before, limit });
+  else if (command === 'messages' && !rest.length && !hasTimelineOnlyOpt) result = await client.messages({ channel: channelOpt, authorKind, authorId, mentions, since, before, limit });
+  else if (command === 'timeline' && !rest.length && !authorId && !mentions) {
+    const sinceMs = parseTimelineTimestamp(since, '--since');
+    const beforeMs = parseTimelineTimestamp(before, '--before');
+    result = await client.timeline({ channel: channelOpt, authorKind, since: sinceMs, before: beforeMs, limit, order });
+    if (pretty) { console.log(formatTimelinePretty(result)); return; }
+  }
   else if (command === 'react' && rest.length === 2 && !since && !hasFilterOpt) result = await client.react(...rest);
   else if (command === 'channels' && !rest.length && !since && !hasFilterOpt) result = await client.channels();
-  else throw new Error('msg.mjs post <채널> <답글id|-> <본문파일> [첨부] | read <채널> [--since id] [--humans] [--author id] [--mentions id] [--limit N] | humans [--channel 채널] [--author id] [--mentions id] [--since id] [--limit N] | messages [...] | react <글id> <이모지> | channels | watch --role <역할>');
+  else throw new Error('msg.mjs post <채널> <답글id|-> <본문파일> [첨부] | read <채널> [--since id] [--humans] [--author id] [--mentions id] [--limit N] | humans [...] | messages [...] | timeline [--limit N] [--since <ms|ISO>] [--before <ms|ISO>] [--human-only] [--order asc|desc] [--pretty] | react <글id> <이모지> | channels | watch --role <역할>');
   console.log(JSON.stringify(result));
 }
 function isDirectExecution() {

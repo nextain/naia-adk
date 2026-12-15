@@ -14,6 +14,7 @@ SCRIPT_DIR="$(dirname "$SCRIPT_FILE")"
 SLUG=""; GEN=""; ROUND=""; ATTEMPT=""; WORK_ROOT=""
 STAGE=""; ROLE="${NAIA_ROLE:-}"; CARD_ID="${NAIA_CARD_ID:-}"; CARD_ATTEMPT_ID="${NAIA_CARD_ATTEMPT_ID:-}"
 WORK_DIR=""; LEDGER_DIR=""; SCOPE_MODE="${NAIA_SCOPE_MODE:-full}"
+REVIEW_MODE="${NAIA_REVIEW_MODE:-}"
 R2_FINDINGS=""; WRITE_SHARED=0
 UI_CHANGED="${NAIA_UI_CHANGED:-}"; BROWSER_UT="${NAIA_BROWSER_UT:-}"; BROWSER_UT_EVIDENCE="${NAIA_BROWSER_UT_EVIDENCE:-}"
 REPO_DIR="${NAIA_REPO_DIR:-}"; BASE_REF="${NAIA_BASE_REF:-}"
@@ -32,6 +33,8 @@ while [[ $# -gt 0 ]]; do
     --work-dir) WORK_DIR="${2:-}"; shift 2 ;;
     --ledger-dir) LEDGER_DIR="${2:-}"; shift 2 ;;
     --scope-mode) SCOPE_MODE="${2:-}"; shift 2 ;;
+    --blind) REVIEW_MODE="blind"; shift ;;
+    --review-mode) REVIEW_MODE="${2:-}"; shift 2 ;;
     --r2-findings) R2_FINDINGS="${2:-}"; shift 2 ;;
     --ui-changed) UI_CHANGED="true"; shift ;;
     --browser-ut) BROWSER_UT="true"; shift ;;
@@ -70,6 +73,7 @@ if [[ -f "$META_FILE" ]]; then
         ui_changed: m.ui_changed === true || String(m.ui_changed || "").toLowerCase() === "true" ? "true" : "",
         browser_ut: m.browser_ut === true || String(m.browser_ut || "").toLowerCase() === "true" ? "true" : "",
         browser_ut_evidence: m.browser_ut_evidence || "",
+        review_mode: m.review_mode || "",
       }));
     } catch { process.stdout.write("{}"); }
   ')"
@@ -84,6 +88,12 @@ if [[ -f "$META_FILE" ]]; then
   [[ -n "$UI_CHANGED" ]] || UI_CHANGED="$(read_meta ui_changed)"
   [[ -n "$BROWSER_UT" ]] || BROWSER_UT="$(read_meta browser_ut)"
   [[ -n "$BROWSER_UT_EVIDENCE" ]] || BROWSER_UT_EVIDENCE="$(read_meta browser_ut_evidence)"
+  [[ -n "$REVIEW_MODE" ]] || REVIEW_MODE="$(read_meta review_mode)"
+fi
+REVIEW_MODE="${REVIEW_MODE:-standard}"
+if [[ "$REVIEW_MODE" != "standard" && "$REVIEW_MODE" != "blind" ]]; then
+  echo "result: failed reason=INVALID_REVIEW_MODE" >&2
+  exit 2
 fi
 LEDGER_DIR="${LEDGER_DIR:-${NAIA_WORK_LEDGER_DIR:-/var/lib/nextain-ax-portal/work-ledger}}"
 
@@ -120,7 +130,7 @@ CARD_ATTEMPT_ID="${CARD_ATTEMPT_ID:-$ATTEMPT_ID}"
 REVIEWED_SHA="${NAIA_REVIEWED_SHA:-$GEN}"
 
 EXP_TMP="$RV_DIR/.expected.json.tmp.$$"
-EXP_ATT="$ATTEMPT_ID" EXP_SHA="$REVIEWED_SHA" EXP_ORIG="$ORIGIN_SHA" EXP_ROUND="$ROUND" EXP_GEN="$GEN" EXP_STAGE="$STAGE" EXP_WSHA="${NAIA_WORKSPACE_SHA:-}" EXP_UPG="${NAIA_REVIEW_UPGRADED:-0}" node -e '
+EXP_ATT="$ATTEMPT_ID" EXP_SHA="$REVIEWED_SHA" EXP_ORIG="$ORIGIN_SHA" EXP_ROUND="$ROUND" EXP_GEN="$GEN" EXP_STAGE="$STAGE" EXP_WSHA="${NAIA_WORKSPACE_SHA:-}" EXP_UPG="${NAIA_REVIEW_UPGRADED:-0}" EXP_RMODE="$REVIEW_MODE" node -e '
   const fs = require("fs");
   const obj = {
     schema: 2,
@@ -131,6 +141,7 @@ EXP_ATT="$ATTEMPT_ID" EXP_SHA="$REVIEWED_SHA" EXP_ORIG="$ORIGIN_SHA" EXP_ROUND="
     round: Number(process.env.EXP_ROUND),
     generation: Number(process.env.EXP_GEN),
     stage: process.env.EXP_STAGE || null,
+    review_mode: process.env.EXP_RMODE || "standard",
     ...(process.env.EXP_WSHA ? { workspace_sha256: process.env.EXP_WSHA } : {}),
     review_upgraded: process.env.EXP_UPG === "1",
   };
@@ -138,18 +149,21 @@ EXP_ATT="$ATTEMPT_ID" EXP_SHA="$REVIEWED_SHA" EXP_ORIG="$ORIGIN_SHA" EXP_ROUND="
 ' "$EXP_TMP"
 mv -f "$EXP_TMP" "$RV_DIR/.expected.json"
 
-PROMPT="$RV_DIR/prompt.md"
-{
-  echo "# review prompt: $SLUG generation $GEN round $ROUND attempt $ATTEMPT"
-  echo ""
-  echo "Targets (in priority order): ORIGIN.md, ORIGIN-FULL.md, git diff,"
-  echo "raw test and browser UT logs. RESULT.md is a builder claim, not evidence."
-  if [[ "$ROUND" == "2" ]]; then
-    echo ""
-    echo "SCOPE LOCK (r2): FAIL only on BLOCKER findings already in r1 scope or"
-    echo "r1-fix inconsistency. Novel speculative findings are IMPL_NOTE only."
-  fi
-} > "$PROMPT"
+PROMPT="$RV_DIR/review-prompt.md"
+PROMPT_ARGS=(
+  build-review-prompt
+  --work-dir "$WORK_DIR"
+  --slug "$SLUG"
+  --gen "$GEN"
+  --round "$ROUND"
+  --attempt "$ATTEMPT"
+  --review-mode "$REVIEW_MODE"
+  --out "$PROMPT"
+)
+if [[ -n "$REPO_DIR" ]]; then PROMPT_ARGS+=(--repo-dir "$REPO_DIR"); fi
+if [[ -n "$BASE_REF" ]]; then PROMPT_ARGS+=(--base-ref "$BASE_REF"); fi
+node "$SCRIPT_DIR/pipeline-core.mjs" "${PROMPT_ARGS[@]}"
+cp -f "$PROMPT" "$RV_DIR/prompt.md"
 
 OUT="$RV_DIR/review.md"
 if "${REVIEWER[@]}" "$PROMPT" "$RV_DIR" > "$OUT" 2> "$RV_DIR/reviewer.stderr"; then
@@ -255,7 +269,7 @@ fi
 
 NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 RCPT_TMP="$RV_DIR/.receipt.json.tmp.$$"
-R_ATT="$ATTEMPT_ID" R_CARD_ATT="$CARD_ATTEMPT_ID" R_ROLE="$ROLE" R_CARD="$CARD_ID" R_SHA="$REVIEWED_SHA" R_ORIG="$ORIGIN_SHA" R_SCOPE="$SCOPE_MODE" R_VERD="$VERDICT" R_RC="$RC" R_REASON="$REASON" R_NOW="$NOW" R_R2C="$R2_SCOPE_CHECKED" R_BUTC="$BROWSER_UT_CHECKED" R_WSHA="${NAIA_WORKSPACE_SHA:-}" node -e '
+R_ATT="$ATTEMPT_ID" R_CARD_ATT="$CARD_ATTEMPT_ID" R_ROLE="$ROLE" R_CARD="$CARD_ID" R_SHA="$REVIEWED_SHA" R_ORIG="$ORIGIN_SHA" R_SCOPE="$SCOPE_MODE" R_RMODE="$REVIEW_MODE" R_VERD="$VERDICT" R_RC="$RC" R_REASON="$REASON" R_NOW="$NOW" R_R2C="$R2_SCOPE_CHECKED" R_BUTC="$BROWSER_UT_CHECKED" R_WSHA="${NAIA_WORKSPACE_SHA:-}" node -e '
   const fs = require("fs");
   const obj = {
     schema: 2,
@@ -268,6 +282,7 @@ R_ATT="$ATTEMPT_ID" R_CARD_ATT="$CARD_ATTEMPT_ID" R_ROLE="$ROLE" R_CARD="$CARD_I
     origin_sha: process.env.R_ORIG,
     ...(process.env.R_WSHA ? { workspace_sha256: process.env.R_WSHA } : {}),
     scope_mode: process.env.R_SCOPE || "full",
+    review_mode: process.env.R_RMODE || "standard",
     verdict: process.env.R_VERD,
     verdict_first_line: "verdict: " + process.env.R_VERD,
     reviewer_exit: Number(process.env.R_RC),

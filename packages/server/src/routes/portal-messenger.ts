@@ -5,6 +5,7 @@ import crypto from 'node:crypto'
 import {
   MessengerStore,
   MAX_LIST_LIMIT,
+  MAX_TIMELINE_LIMIT,
   SAFE_BRIDGE_ID_RE,
   approvalCodeMatches,
   approvalDocWarning,
@@ -518,6 +519,64 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
         teamSlug: teamSlugOf(req),
       }),
     }
+  })
+  const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/
+  const parseEpochMsParam = (q: any, key: string): number | undefined => {
+    const val = q?.[key]
+    if (val === undefined) return undefined
+    if (typeof val === 'number') {
+      if (!Number.isFinite(val) || val < 0) throw failure(400, `Invalid ${key}`)
+      return Math.trunc(val)
+    }
+    const raw = singleStringParam(q, key, 64)
+    if (raw === undefined) return undefined
+    if (/^\d{1,15}$/.test(raw)) return Number(raw)
+    if (ISO_TIMESTAMP_RE.test(raw)) {
+      const parsed = Date.parse(raw)
+      if (Number.isFinite(parsed) && parsed >= 0) return parsed
+    }
+    throw failure(400, `Invalid ${key}`)
+  }
+  app.get('/timeline', async req => {
+    const q = req.query as any
+    if (q?.limit !== undefined && typeof q.limit !== 'string' && typeof q.limit !== 'number') {
+      throw failure(400, 'Invalid limit')
+    }
+    const limit = q?.limit === undefined ? 50 : Number(q.limit)
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_TIMELINE_LIMIT) {
+      throw failure(400, 'Invalid limit')
+    }
+    const since = parseEpochMsParam(q, 'since')
+    const before = parseEpochMsParam(q, 'before')
+    const rawKind = singleStringParam(q, 'author_kind', 32)
+    if (rawKind !== undefined && rawKind !== 'human' && rawKind !== 'agent') {
+      throw failure(400, 'Invalid author_kind')
+    }
+    const rawOrder = singleStringParam(q, 'order', 16)
+    if (rawOrder !== undefined && rawOrder !== 'asc' && rawOrder !== 'desc') {
+      throw failure(400, 'Invalid order')
+    }
+    const rawExcludeDeleted = singleStringParam(q, 'exclude_deleted', 16)
+    let excludeDeleted = true
+    if (rawExcludeDeleted !== undefined) {
+      if (rawExcludeDeleted === 'true' || rawExcludeDeleted === '1') excludeDeleted = true
+      else if (rawExcludeDeleted === 'false' || rawExcludeDeleted === '0') excludeDeleted = false
+      else throw failure(400, 'Invalid exclude_deleted')
+    }
+    const chSnake = singleStringParam(q, 'channel_id', 128)
+    const chCamel = singleStringParam(q, 'channelId', 128)
+    if (chSnake && chCamel && chSnake !== chCamel) throw failure(400, 'Conflicting channel_id and channelId')
+    const rawChannelId = chSnake ?? chCamel
+    return store.listTimelineMessages(actor(req), {
+      limit,
+      since,
+      before,
+      authorKind: rawKind as 'human' | 'agent' | undefined,
+      channelId: rawChannelId,
+      excludeDeleted,
+      order: (rawOrder as 'asc' | 'desc' | undefined) ?? 'desc',
+      teamSlug: teamSlugOf(req),
+    })
   })
   app.get('/messages/search', async req => {
     const q = req.query as any

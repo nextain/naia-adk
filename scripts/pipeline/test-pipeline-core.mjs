@@ -37,6 +37,8 @@ import {
   sanitizeString,
   loadAliases,
   normalizeVerdictValue,
+  buildReviewPrompt,
+  createSpecBack,
   ATOMIC_TEMP_MAX_BYTES,
 } from './pipeline-core.mjs';
 
@@ -705,4 +707,189 @@ test('evaluateDiffPolicy enforces dirty workspace, --no-renames, fix limits/prot
   const dirtyCheck = evaluateDiffPolicy({ repoDir: repo, stage: 'impl' });
   assert.equal(dirtyCheck.ok, false);
   assert.equal(dirtyCheck.code, 'DIRTY_WORKSPACE');
+});
+
+// ---------------------------------------------------------------------------
+// Stage B2: Blind Adversarial Review Mode + failures/ & Spec-back
+// ---------------------------------------------------------------------------
+
+test('parseBrief validates optional review_mode header and defaults to standard', () => {
+  const def = parseBrief('format: v2\nstage: design\nimportance: normal\norigin: internal:t1\n\nBody\n');
+  assert.equal(def.ok, true);
+  assert.equal(def.brief.review_mode, 'standard');
+
+  const blind = parseBrief('format: v2\nstage: impl\ndesign: d1\norigin: internal:t2\nreview_mode: blind\n\nBody\n');
+  assert.equal(blind.ok, true);
+  assert.equal(blind.brief.review_mode, 'blind');
+
+  const bad = parseBrief('format: v2\nstage: design\nimportance: normal\norigin: internal:t3\nreview_mode: bogus\n\nBody\n');
+  assert.equal(bad.ok, false);
+  assert.match(bad.errors[0], /review_mode/);
+});
+
+test('blind review mode withholds RESULT.md while standard mode includes it (unit + review-spawn.sh + new-task.sh)', () => {
+  const root = tmp();
+  const ledgerDir = path.join(root, 'ledger');
+  const briefPath = path.join(root, 'blind-brief.md');
+  fs.writeFileSync(briefPath, [
+    'format: v2',
+    'stage: design',
+    'importance: normal',
+    'origin: internal:blind-check-1',
+    'role: alpha',
+    'card_id: card-blind-1',
+    'review_mode: blind',
+    '',
+    'Original user requirement: implement deterministic timeline.',
+    '',
+  ].join('\n'));
+
+  // 1. new-task.sh persists review_mode: "blind" into .launch/meta.json
+  const ntOut = execFileSync(path.join(HERE, 'new-task.sh'), [
+    '--brief', briefPath,
+    '--work-root', root,
+    '--ledger-dir', ledgerDir,
+    '--dry-run',
+  ], { encoding: 'utf8', env: { ...process.env, NAIA_NO_SYSTEMD: '1' } });
+  const workIdMatch = ntOut.match(/work_id=(\S+)/);
+  assert.ok(workIdMatch, `expected work_id in new-task.sh output: ${ntOut}`);
+  const workDir = path.join(root, workIdMatch[1]);
+  const meta = JSON.parse(fs.readFileSync(path.join(workDir, '.launch', 'meta.json'), 'utf8'));
+  assert.equal(meta.review_mode, 'blind');
+
+  // Seed ORIGIN.md, ORIGIN-FULL.md, test.log, and RESULT.md with a unique sentinel.
+  const builderSentinel = 'BUILDER_SELF_SUMMARY_SENTINEL_DO_NOT_LEAK_IN_BLIND_MODE';
+  fs.writeFileSync(path.join(workDir, 'ORIGIN.md'), 'ORIGIN_SPEC_SENTINEL: must satisfy ACL\n');
+  fs.writeFileSync(path.join(workDir, 'ORIGIN-FULL.md'), 'ORIGIN_FULL_SENTINEL: full thread context\n');
+  fs.writeFileSync(path.join(workDir, 'test.log'), 'RAW_TEST_LOG_SENTINEL: 12 passed, 0 failed\n');
+  fs.writeFileSync(path.join(workDir, 'RESULT.md'), `result: done\n\n${builderSentinel}\n`);
+
+  // 2. Unit check on buildReviewPrompt: blind withholds RESULT.md; standard includes it.
+  const blindPrompt = buildReviewPrompt({ workDir, slug: 's1', gen: 1, round: 1, attempt: 1, reviewMode: 'blind' });
+  assert.match(blindPrompt, /Review mode: BLIND \(builder RESULT\.md intentionally withheld; judge solely from ORIGIN, diff, and raw test evidence\)/);
+  assert.match(blindPrompt, /ORIGIN_SPEC_SENTINEL/);
+  assert.match(blindPrompt, /ORIGIN_FULL_SENTINEL/);
+  assert.match(blindPrompt, /RAW_TEST_LOG_SENTINEL/);
+  assert.equal(blindPrompt.includes(builderSentinel), false, 'blind mode MUST withhold RESULT.md content');
+
+  const stdPrompt = buildReviewPrompt({ workDir, slug: 's1', gen: 1, round: 1, attempt: 1, reviewMode: 'standard' });
+  assert.match(stdPrompt, /Review mode: STANDARD/);
+  assert.match(stdPrompt, /ORIGIN_SPEC_SENTINEL/);
+  assert.equal(stdPrompt.includes(builderSentinel), true, 'standard mode MUST include RESULT.md content');
+
+  // 3. End-to-end review-spawn.sh: inherits review_mode=blind from meta.json AND supports --blind CLI flag.
+  const fakeReviewer = path.join(root, 'fake-reviewer.sh');
+  fs.writeFileSync(fakeReviewer, '#!/usr/bin/env bash\necho "verdict: PASS"\n', { mode: 0o755 });
+
+  execFileSync(path.join(HERE, 'review-spawn.sh'), [
+    '--slug', 'blind-meta',
+    '--gen', '1',
+    '--round', '1',
+    '--attempt', '1',
+    '--work-root', root,
+    '--work-dir', workDir,
+    '--reviewer-cmd', fakeReviewer,
+  ], { encoding: 'utf8' });
+
+  const rvBlindDir = path.join(root, 'rv-blind-meta-g1-r1-a1');
+  const rvBlindPrompt = fs.readFileSync(path.join(rvBlindDir, 'review-prompt.md'), 'utf8');
+  assert.match(rvBlindPrompt, /Review mode: BLIND \(builder RESULT\.md intentionally withheld; judge solely from ORIGIN, diff, and raw test evidence\)/);
+  assert.equal(rvBlindPrompt.includes(builderSentinel), false);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(rvBlindDir, '.receipt.json'), 'utf8')).review_mode, 'blind');
+
+  // Override meta.json to standard, then test both standard and explicit --blind CLI override.
+  meta.review_mode = 'standard';
+  fs.writeFileSync(path.join(workDir, '.launch', 'meta.json'), JSON.stringify(meta, null, 2));
+
+  execFileSync(path.join(HERE, 'review-spawn.sh'), [
+    '--slug', 'std-run',
+    '--gen', '1',
+    '--round', '1',
+    '--attempt', '1',
+    '--work-root', root,
+    '--work-dir', workDir,
+    '--reviewer-cmd', fakeReviewer,
+  ], { encoding: 'utf8' });
+  const rvStdPrompt = fs.readFileSync(path.join(root, 'rv-std-run-g1-r1-a1', 'review-prompt.md'), 'utf8');
+  assert.equal(rvStdPrompt.includes(builderSentinel), true);
+
+  execFileSync(path.join(HERE, 'review-spawn.sh'), [
+    '--slug', 'cli-blind',
+    '--gen', '1',
+    '--round', '1',
+    '--attempt', '1',
+    '--work-root', root,
+    '--work-dir', workDir,
+    '--blind',
+    '--reviewer-cmd', fakeReviewer,
+  ], { encoding: 'utf8' });
+  const rvCliBlindPrompt = fs.readFileSync(path.join(root, 'rv-cli-blind-g1-r1-a1', 'review-prompt.md'), 'utf8');
+  assert.match(rvCliBlindPrompt, /Review mode: BLIND \(builder RESULT\.md intentionally withheld; judge solely from ORIGIN, diff, and raw test evidence\)/);
+  assert.equal(rvCliBlindPrompt.includes(builderSentinel), false);
+});
+
+test('spec-back writes sanitized failures/ archive and valid stage: design brief', () => {
+  const root = tmp();
+  const workDir = path.join(root, 'w-alpha-spec1');
+  fs.mkdirSync(path.join(workDir, '.launch'), { recursive: true });
+  fs.writeFileSync(path.join(workDir, '.launch', 'meta.json'), JSON.stringify({
+    schema: 2,
+    name: 'w-alpha-spec1',
+    role: 'alpha',
+    card_id: 'card-42',
+    stage: 'impl',
+    origin: { kind: 'ax', channel: 'work-requests', msg_id: 'msg-999' },
+    ledger_source_id: 'ax:work-requests:msg-999',
+  }, null, 2));
+  const fakeOriginSha = sha256Hex('canonical-origin-doc');
+  fs.writeFileSync(path.join(workDir, '.origin-verified.json'), JSON.stringify({
+    origin_sha256: fakeOriginSha,
+  }, null, 2));
+
+  const secretReason = 'Spec ambiguity on ACL boundary; leaked token=super-secret-tok-9999 and Authorization: Bearer eyJhbGciOiJIUzI1NiJ9abc';
+  const cliOut = execFileSync(process.execPath, [
+    CORE_BIN,
+    'spec-back',
+    '--work-dir', workDir,
+    '--reason', secretReason,
+    '--json',
+  ], { encoding: 'utf8' });
+  const parsedOut = JSON.parse(cliOut);
+  assert.equal(parsedOut.ok, true);
+  assert.equal(parsedOut.record.work_id, 'w-alpha-spec1');
+  assert.equal(parsedOut.record.origin_sha256, fakeOriginSha);
+  assert.equal(parsedOut.record.origin, 'ax:work-requests:msg-999');
+  assert.match(parsedOut.record.spec_back_id, /^sb-\d{14}-[0-9a-f]{8}$/);
+
+  // Verify JSON, Markdown, and spec-back-brief.md exist under <work-dir>/failures/ and have zero secret leaks.
+  const jsonText = fs.readFileSync(parsedOut.paths.json, 'utf8');
+  const mdText = fs.readFileSync(parsedOut.paths.md, 'utf8');
+  const briefText = fs.readFileSync(parsedOut.paths.brief, 'utf8');
+
+  for (const [label, text] of [['json', jsonText], ['md', mdText], ['brief', briefText]]) {
+    assert.equal(text.includes('super-secret-tok-9999'), false, `${label} must redact inline token`);
+    assert.equal(text.includes('eyJhbGciOiJIUzI1NiJ9abc'), false, `${label} must redact bearer token`);
+    assert.match(text, /\[REDACTED\]/, `${label} must contain [REDACTED] marker`);
+  }
+
+  // Verify generated spec-back-brief.md is a valid stage: design v2 brief!
+  const briefParsed = parseBrief(briefText);
+  assert.equal(briefParsed.ok, true, `spec-back-brief.md must pass parseBrief: ${JSON.stringify(briefParsed.errors)}`);
+  assert.equal(briefParsed.brief.stage, 'design');
+  assert.equal(briefParsed.brief.importance, 'high');
+  assert.equal(briefParsed.brief.origin, 'ax:work-requests:msg-999');
+
+  // Verify custom --failures-dir and direct createSpecBack helper.
+  const customDir = path.join(root, 'custom-failures');
+  const direct = createSpecBack({
+    workDir,
+    reason: 'Ambiguous pagination cursor contract',
+    failuresDir: customDir,
+    workId: 'w-custom-1',
+    stage: 'fix',
+  });
+  assert.equal(direct.ok, true);
+  assert.equal(direct.record.work_id, 'w-custom-1');
+  assert.equal(direct.record.stage, 'fix');
+  assert.equal(fs.existsSync(path.join(customDir, 'spec-back-brief.md')), true);
 });
