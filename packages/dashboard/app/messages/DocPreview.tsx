@@ -1,13 +1,15 @@
 "use client"
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { ArrowLeft, ChevronDown, ChevronRight, ClipboardList, Download, ExternalLink, FileText, Maximize2, MessageSquare, MessageSquareQuote, Minimize2, Pencil, X } from "lucide-react"
+import { ArrowLeft, ChevronDown, ChevronRight, ClipboardList, Download, ExternalLink, FileText, Maximize2, MessageSquare, MessageSquareQuote, Minimize2, Pencil, RefreshCw, X } from "lucide-react"
 import { DocMarkdown } from "../docs/DocMarkdown"
 import { saveDocument } from "../docs/DocEditor"
+import { docHashFromResponse } from "../docs/doc-hash"
+import { isExpectedDocResponse, shouldSkipPollTick } from "../docs/doc-reload"
 import { createBreadcrumbs, inferKindFromPath, isBinaryMediaKind, type FileKind } from "../docs/kinds"
 import { docHref, inferTab } from "../docs/tabs"
 import { appendTeamQuery, useTeamSlug } from "../team/TeamSlugContext.tsx"
-import { getMessengerStrings, resolveDocLink, searchMessages, type SearchResultItem } from "./messenger"
+import { getMessengerStrings, resolveDocLink, searchMessages, syncPortalDocs, type SearchResultItem } from "./messenger"
 import { useLocale, useT } from "../i18n/provider.tsx"
 
 type DocState =
@@ -156,15 +158,17 @@ function DocPreviewBinaryAsset({
   source,
   path,
   fileKind,
+  reloadNonce = 0,
 }: {
   source: string
   path: string
   fileKind: "image" | "pdf" | "video" | "audio"
+  reloadNonce?: number
 }) {
   const t = useT()
   const teamSlug = useTeamSlug()
   const fileName = path.split("/").pop() || path
-  const rawBase = `/api/portal/asset?source=${encodeURIComponent(source)}&path=${encodeURIComponent(path)}`
+  const rawBase = `/api/portal/asset?source=${encodeURIComponent(source)}&path=${encodeURIComponent(path)}${reloadNonce > 0 ? `&v=${reloadNonce}` : ""}`
   const assetUrl = appendTeamQuery(rawBase, teamSlug)
   const downloadUrl = appendTeamQuery(`${rawBase}&download=1`, teamSlug)
 
@@ -238,6 +242,7 @@ export function DocPreview({
   onToggleExpand,
   initialBacklinks,
   initialBacklinksOpen = true,
+  pollIntervalMs = 15000,
 }: {
   docKey: string
   onClose: () => void
@@ -252,6 +257,7 @@ export function DocPreview({
   onToggleExpand?: () => void
   initialBacklinks?: DocBacklinksData
   initialBacklinksOpen?: boolean
+  pollIntervalMs?: number
 }) {
   const locale = useLocale()
   const t = useT()
@@ -268,7 +274,33 @@ export function DocPreview({
   const [backlinks, setBacklinks] = useState<DocBacklinksData>(initialBacklinks ?? { messages: [], work: [] })
   const [backlinksLoading, setBacklinksLoading] = useState(false)
   const [backlinksOpen, setBacklinksOpen] = useState(initialBacklinksOpen)
+  const [reloading, setReloading] = useState(false)
+  const [reloadError, setReloadError] = useState<string | null>(null)
+  const [hasNewVersion, setHasNewVersion] = useState(false)
+  const [reloadNonce, setReloadNonce] = useState(0)
   const bodyRef = useRef<HTMLDivElement>(null)
+  // 늦은 응답이 새 문서를 덮지 않게 하는 단조 증가 표식 + 문서 표식 + 붙어 있음 표식.
+  const reloadReqIdRef = useRef(0)
+  const activeDocKeyRef = useRef(activeDocKey)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  // 문서를 바꾸면 새 판·실패 표시를 버리고, 날아가던 새로고침 응답은 무시한다.
+  // 날아가던 새로고침이 끝나지 않은 채로 문서를 옮겨도 단추가 눌린 채로 굳지 않게 reloading도 푼다.
+  useEffect(() => {
+    activeDocKeyRef.current = activeDocKey
+    reloadReqIdRef.current += 1
+    setReloading(false)
+    setHasNewVersion(false)
+    setReloadError(null)
+    setReloadNonce(0)
+  }, [activeDocKey])
 
   useEffect(() => {
     setInternalDocKey(docKey)
@@ -359,7 +391,7 @@ export function DocPreview({
     if (state.kind !== "ready") return null
     const fileKind = inferKindFromPath(state.path, state.fileKind)
     if (fileKind === "image" || fileKind === "pdf" || fileKind === "video" || fileKind === "audio") {
-      return <DocPreviewBinaryAsset source={state.source} path={state.path} fileKind={fileKind} />
+      return null
     }
     return <DocMarkdown content={state.content} sourceId={state.source} path={state.path} activeTab={tab} />
   }, [state, tab])
@@ -452,10 +484,139 @@ export function DocPreview({
       })
       setEditing(false)
       setSaveError(null)
+      setHasNewVersion(false)
     } else {
       setSaveError(res.error || t("msg.wsError"))
     }
   }
+
+  const handleReload = useCallback(async () => {
+    if (reloading || editing) return
+    if (state.kind !== "ready" && state.kind !== "error") return
+    const prevState = state
+    const myReqId = reloadReqIdRef.current + 1
+    reloadReqIdRef.current = myReqId
+    const keyAtStart = activeDocKeyRef.current
+    const stillCurrent = () =>
+      mountedRef.current && reloadReqIdRef.current === myReqId && activeDocKeyRef.current === keyAtStart
+    const savedScroll = bodyRef.current?.scrollTop ?? 0
+    const restoreScroll = () => {
+      requestAnimationFrame(() => {
+        if (!stillCurrent()) return
+        const el = bodyRef.current
+        if (el) el.scrollTop = savedScroll
+      })
+    }
+    setReloading(true)
+    setReloadError(null)
+    const impl = fetchFn ?? fetch
+    // 되도록이면 서버 동기화를 먼저 건드린다. 404·502·504·망 끊김이어도 계속 간다.
+    await syncPortalDocs(impl)
+    if (!stillCurrent()) return
+    // 그림·PDF·소리·영상은 글 API를 부르지 않는다. 주소에 판을 올려 다시 받는다.
+    if (prevState.kind === "ready" && isBinaryMediaKind(inferKindFromPath(prevState.path, prevState.fileKind))) {
+      if (!stillCurrent()) return
+      setReloadNonce((n) => n + 1)
+      setHasNewVersion(false)
+      setReloading(false)
+      restoreScroll()
+      return
+    }
+    const readySource = prevState.kind === "ready" ? prevState.source : null
+    const readyPath = prevState.kind === "ready" ? prevState.path : null
+    // 글 문서는 바로 새 판을 받아 온다. 로그인 넘김 HTML이면 내용을 덮지 않는다.
+    if (readySource && readyPath) {
+      try {
+        const res = await impl(
+          `/api/portal/doc?source=${encodeURIComponent(readySource)}&path=${encodeURIComponent(readyPath)}`,
+          { cache: "no-store", credentials: "same-origin" },
+        )
+        if (!isExpectedDocResponse(res)) throw new Error("unexpected-content")
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const content = await res.text()
+        const baseHash = docHashFromResponse(res) || undefined
+        if (!stillCurrent()) return
+        setState({
+          kind: "ready",
+          source: readySource,
+          path: readyPath,
+          content,
+          baseHash,
+          fileKind: prevState.kind === "ready" ? prevState.fileKind : undefined,
+        })
+        setDraftContent(content)
+        setHasNewVersion(false)
+        setReloading(false)
+        restoreScroll()
+      } catch {
+        if (!stillCurrent()) return
+        setReloadError(t("docs.reloadFailed"))
+        setReloading(false)
+      }
+      return
+    }
+    // 실패 화면에서는 짧은 키를 다시 풀어 받아 온다.
+    try {
+      const d = await resolveDocLink(keyAtStart, impl)
+      if (!stillCurrent()) return
+      setState({ kind: "ready", ...d })
+      setDraftContent(d.content)
+      setHasNewVersion(false)
+      setReloading(false)
+      restoreScroll()
+    } catch {
+      if (!stillCurrent()) return
+      setReloadError(t("docs.reloadFailed"))
+      setReloading(false)
+    }
+  }, [reloading, editing, state, fetchFn, t])
+
+  // 15초마다 + 창 focus·보임 때 새 판을 본다. 글 문서만 보고, 편집 중·그림 등은 건너뛴다.
+  useEffect(() => {
+    if (state.kind !== "ready" || editing || isBinaryReady || !state.baseHash) return
+    if (pollIntervalMs <= 0) return
+    const impl = fetchFn ?? fetch
+    const { source, path: docPath, baseHash } = state
+    const watchedKey = activeDocKey
+    let cancelled = false
+    const check = async () => {
+      // 숨은 탭·새로고침 중에는 15초 틱을 쉬게 한다.
+      if (
+        typeof document !== "undefined" &&
+        shouldSkipPollTick({ visibilityState: document.visibilityState, docReloading: reloading })
+      )
+        return
+      try {
+        const res = await impl(
+          `/api/portal/doc?source=${encodeURIComponent(source)}&path=${encodeURIComponent(docPath)}`,
+          { method: "HEAD", cache: "no-store", credentials: "same-origin" },
+        )
+        if (cancelled) return
+        if (activeDocKeyRef.current !== watchedKey) return
+        // 실패 답·로그인 넘김 HTML이면 거짓 새 판을 올리지 않는다.
+        if (!res.ok || !isExpectedDocResponse(res)) return
+        const remote = docHashFromResponse(res)
+        if (remote && remote !== baseHash) setHasNewVersion(true)
+      } catch {
+        // 판 감시 실패는 조용히 넘긴다.
+      }
+    }
+    const timer = setInterval(check, pollIntervalMs)
+    const onFocus = () => {
+      void check()
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void check()
+    }
+    window.addEventListener("focus", onFocus)
+    document.addEventListener("visibilitychange", onVisibility)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+      window.removeEventListener("focus", onFocus)
+      document.removeEventListener("visibilitychange", onVisibility)
+    }
+  }, [state, editing, isBinaryReady, activeDocKey, fetchFn, pollIntervalMs, reloading])
 
   return (
     <section data-testid="doc-preview" aria-label={S.docPreview} className="flex h-full min-h-0 flex-col bg-neutral-950">
@@ -499,6 +660,21 @@ export function DocPreview({
             <span className="max-sm:hidden">{S.openDoc}</span>
           </a>
         )}
+        {(state.kind === "ready" || state.kind === "error") && (
+          <button
+            type="button"
+            data-testid="doc-preview-reload-btn"
+            onClick={() => void handleReload()}
+            disabled={reloading || editing}
+            aria-busy={reloading}
+            aria-label={reloading ? t("docs.reloading") : t("docs.reload")}
+            title={reloading ? t("docs.reloading") : t("docs.reload")}
+            className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white whitespace-nowrap disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${reloading ? "animate-spin" : ""}`} />
+            <span className="max-sm:hidden">{reloading ? t("docs.reloading") : t("docs.reload")}</span>
+          </button>
+        )}
         {onToggleExpand && (
           <button
             type="button"
@@ -516,6 +692,34 @@ export function DocPreview({
           <X className="w-4 h-4" />
         </button>
       </header>
+      {state.kind === "ready" && hasNewVersion && !editing && (
+        <div
+          data-testid="doc-preview-new-version-banner"
+          role="status"
+          className="flex items-center gap-2 border-b border-emerald-800/60 bg-emerald-950/50 px-3 py-1.5 text-xs text-emerald-200"
+        >
+          <span className="min-w-0 flex-1 truncate">{t("docs.newVersionNotice")}</span>
+          <button
+            type="button"
+            data-testid="doc-preview-new-version-btn"
+            onClick={() => void handleReload()}
+            disabled={reloading}
+            className="inline-flex shrink-0 items-center gap-1 rounded-md bg-emerald-700 px-2 py-1 text-xs font-medium text-white hover:bg-emerald-600 disabled:opacity-50 whitespace-nowrap"
+          >
+            <RefreshCw className={`w-3 h-3 ${reloading ? "animate-spin" : ""}`} />
+            <span>{t("docs.newVersionAction")}</span>
+          </button>
+        </div>
+      )}
+      {reloadError && !editing && (
+        <div
+          data-testid="doc-preview-reload-error"
+          role="alert"
+          className="border-b border-red-800/60 bg-red-950/50 px-3 py-1.5 text-xs text-red-200"
+        >
+          {reloadError}
+        </div>
+      )}
       {state.kind === "ready" && (
         <nav
           data-testid="doc-preview-breadcrumb"
@@ -635,7 +839,22 @@ export function DocPreview({
         >
           {state.kind === "loading" && <p className="text-sm text-neutral-400">{S.docLoading}</p>}
           {state.kind === "error" && <p className="text-sm text-red-300">{S.docFailed}</p>}
-          <div onClick={handleDocContentClick}>{renderedDoc}</div>
+          <div onClick={handleDocContentClick}>
+            {state.kind === "ready" &&
+            (readyFileKind === "image" ||
+              readyFileKind === "pdf" ||
+              readyFileKind === "video" ||
+              readyFileKind === "audio") ? (
+              <DocPreviewBinaryAsset
+                source={state.source}
+                path={state.path}
+                fileKind={readyFileKind}
+                reloadNonce={reloadNonce}
+              />
+            ) : (
+              <>{renderedDoc}</>
+            )}
+          </div>
           {state.kind === "ready" && (
             <div
               data-testid="doc-backlinks-section"

@@ -915,6 +915,7 @@ export const ko = {
   "docs.reload": "새로 고침",
   "docs.reloading": "새로 고치는 중...",
   "docs.newVersionAction": "새 판이 있습니다 · 새로 고침",
+  "docs.newVersionNotice": "문서가 업데이트되었습니다",
   "docs.newVersionEditingHint": "새 판이 있습니다. 편집을 마친 뒤 새로 고쳐 주세요.",
   "docs.newVersionPublishHint": "새 판이 있습니다. 게시 확인 화면을 닫은 뒤 새로 고쳐 주세요.",
   "docs.reloadFailed": "문서를 새로 고치지 못했습니다",

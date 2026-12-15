@@ -917,6 +917,7 @@ export type TranslationKey =
   | "docs.reload"
   | "docs.reloading"
   | "docs.newVersionAction"
+  | "docs.newVersionNotice"
   | "docs.newVersionEditingHint"
   | "docs.newVersionPublishHint"
   | "docs.reloadFailed"
