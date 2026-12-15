@@ -1377,6 +1377,22 @@ export function summarizeWorkspaceWorkByGroup(
     .sort((a, b) => b.total - a.total || a.key.localeCompare(b.key))
 }
 
+export type WorkspaceWorkStatusFilter = "all" | "inProgress" | "pending" | "interrupted" | "done"
+
+// Group chip count for the active work status filter. Server groups carry the
+// full `byGroup` roll-up, so an active status filter shows that bucket (not
+// `total`) to keep chip counts coherent — including `interrupted` (중단됨).
+export function resolveWorkGroupChipCount(
+  g: { total: number; inProgress: number; pending: number; interrupted: number; done: number },
+  workStatusFilter: WorkspaceWorkStatusFilter,
+): number {
+  if (workStatusFilter === "inProgress") return g.inProgress
+  if (workStatusFilter === "pending") return g.pending
+  if (workStatusFilter === "interrupted") return g.interrupted
+  if (workStatusFilter === "done") return g.done
+  return g.total
+}
+
 // Known agent role id -> localized owner badge label. Falls back to the raw
 // role id (or generic Agent/에이전트 when empty).
 export function workspaceAgentRoleLabel(role: string | null | undefined, locale: Locale = "ko"): string {
@@ -1666,7 +1682,7 @@ export function WorkspaceDrawer({
   const [workRoles, setWorkRoles] = useState<string[]>([])
   const [workServerSummary, setWorkServerSummary] = useState<WorkspaceWorkSnapshot["summary"]>(null)
   const [workStatus, setWorkStatus] = useState<"idle" | "loading" | "ready" | "error">(initialData?.work ? "ready" : "idle")
-  const [workStatusFilter, setWorkStatusFilter] = useState<"all" | "inProgress" | "pending" | "done" | "interrupted">("all")
+  const [workStatusFilter, setWorkStatusFilter] = useState<WorkspaceWorkStatusFilter>("all")
   const [workGroupFilter, setWorkGroupFilter] = useState<string | null>(null)
   const [workAddOpen, setWorkAddOpen] = useState(false)
   const [workAddTitle, setWorkAddTitle] = useState("")
@@ -3528,14 +3544,9 @@ export function WorkspaceDrawer({
             // slice: chip counts sum to `summary.total` 1:1. With a status
             // filter active the chip shows that bucket so counts stay coherent.
             const serverGroups = summarizeWorkspaceWorkByGroup(workServerSummary?.byGroup)
-            const groupCountFor = (g: { total: number; inProgress: number; pending: number; done: number }): number =>
-              workStatusFilter === "inProgress"
-                ? g.inProgress
-                : workStatusFilter === "pending"
-                  ? g.pending
-                  : workStatusFilter === "done"
-                    ? g.done
-                    : g.total
+            const groupCountFor = (
+              g: { total: number; inProgress: number; pending: number; interrupted: number; done: number },
+            ): number => resolveWorkGroupChipCount(g, workStatusFilter)
             const summary = {
               total: workServerSummary ? workServerSummary.total : localSummary.total,
               inProgress: workServerSummary

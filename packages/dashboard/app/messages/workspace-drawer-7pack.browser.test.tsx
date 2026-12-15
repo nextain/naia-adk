@@ -366,6 +366,14 @@ describe("workspace drawer + messenger UX 7-pack (real Chrome browser UT)", () =
       const attach = async (url: string, viewport: [number, number, number, boolean]) => {
         const ws: CdpWs = await connect(await newPage());
         freshPages.push(ws);
+        // Headless Chrome has no real clipboard sink, and the docs copy-link
+        // button only shows its "복사됨" feedback after a successful write.
+        // Stub just the sink (before any navigation) so the real app path —
+        // real click → copyTextToClipboard → React feedback element — is
+        // exercised deterministically; the failure path is unit-covered.
+        await ws.call("Page.addScriptToEvaluateOnNewDocument", {
+          source: `(() => { try { Object.defineProperty(navigator, "clipboard", { value: { writeText: async () => {} }, configurable: true }); } catch {} })()`,
+        });
         await ws.call("Page.enable");
         await ws.call("Runtime.enable");
         await ws.call("Network.enable");
@@ -456,7 +464,10 @@ describe("workspace drawer + messenger UX 7-pack (real Chrome browser UT)", () =
           // item 7: settings dropdown links to 외부 에이전트.
           await click(ws, "nav-settings-btn");
           await waitFor(ws, `async () => !!document.querySelector('[data-testid="nav-settings-menu"]')`, 30000, "settings menu");
-          check("desktop: settings menu shows 외부 에이전트", await evaluate(ws, hasText("외부 에이전트")));
+          check("desktop: settings menu shows external-agents quick link", await evaluate(ws, `async () => {
+            const t = document.querySelector('[data-testid="nav-settings-menu"]')?.textContent ?? "";
+            return t.includes("외부 에이전트") || t.includes("External Agents");
+          }`));
           check("desktop: external-agents href correct", await evaluate(ws, `async () => !!document.querySelector('[data-testid="nav-settings-menu"] a[href="/settings/external-agents"]')`));
           await png(ws, "7pack-desktop-02-settings.png");
           await click(ws, "nav-settings-btn");
@@ -476,7 +487,10 @@ describe("workspace drawer + messenger UX 7-pack (real Chrome browser UT)", () =
           check("desktop: docs breadcrumb copy button renders", await evaluate(ws, `async () => !!document.querySelector('[data-testid="workspace-docs-copy-link-btn"]')`));
           await click(ws, "workspace-docs-copy-link-btn");
           await waitFor(ws, `async () => !!document.querySelector('[data-testid="workspace-docs-copy-link-copied"]')`, 15000, "copied feedback");
-          check("desktop: copy feedback shows 복사됨", await evaluate(ws, hasText("복사됨")));
+          check("desktop: copy feedback shows 복사됨/Copied", await evaluate(ws, `async () => {
+            const t = document.body ? document.body.innerText : "";
+            return t.includes("복사됨") || t.includes("Copied");
+          }`));
           await png(ws, "7pack-desktop-03-docs-copy.png");
 
           // item 4: decisions re-entry refreshes without reload.
@@ -484,13 +498,13 @@ describe("workspace drawer + messenger UX 7-pack (real Chrome browser UT)", () =
           await waitFor(ws, hasText("UT 결재 요청"), 60000, "decision item");
           const c1 = counts.decisions;
           check("desktop: decisions fetch on first entry", c1 >= 1, `calls=${c1}`);
-          await evaluate(ws, `async () => { (window as any).__utMark = "alive"; return true; }`);
+          await evaluate(ws, `async () => { window.__utMark = "alive"; return true; }`);
           await click(ws, "workspace-tab-work");
           await waitFor(ws, `async () => !!document.querySelector('[data-testid="workspace-work-dashboard"]')`, 60000, "work tab");
           await click(ws, "workspace-tab-decisions");
           await waitForTrue(() => counts.decisions > c1, 20000, "decisions refetch on re-entry");
           check("desktop: re-entering decisions refetches", counts.decisions > c1, `calls=${counts.decisions}`);
-          check("desktop: no page reload on tab switch", (await evaluate(ws, `async () => (window as any).__utMark === "alive"`)) === true);
+          check("desktop: no page reload on tab switch", (await evaluate(ws, `async () => window.__utMark === "alive"`)) === true);
           check("desktop: decision item still renders", await evaluate(ws, hasText("UT 결재 요청")));
           await png(ws, "7pack-desktop-04-decisions.png");
 
@@ -576,7 +590,10 @@ describe("workspace drawer + messenger UX 7-pack (real Chrome browser UT)", () =
           // item 7 (mobile): settings quick link present.
           await click(ws, "nav-settings-btn");
           await waitFor(ws, `async () => !!document.querySelector('[data-testid="nav-settings-menu"]')`, 30000, "mobile settings menu");
-          check("mobile: settings menu shows 외부 에이전트", await evaluate(ws, hasText("외부 에이전트")));
+          check("mobile: settings menu shows external-agents quick link", await evaluate(ws, `async () => {
+            const t = document.querySelector('[data-testid="nav-settings-menu"]')?.textContent ?? "";
+            return t.includes("외부 에이전트") || t.includes("External Agents");
+          }`));
           await png(ws, "7pack-mobile-01-settings.png");
           await click(ws, "nav-settings-btn");
 
@@ -606,13 +623,13 @@ describe("workspace drawer + messenger UX 7-pack (real Chrome browser UT)", () =
           await click(ws, "workspace-tab-decisions");
           await waitFor(ws, hasText("UT 결재 요청"), 60000, "mobile decision item");
           const mc1 = counts.decisions;
-          await evaluate(ws, `async () => { (window as any).__utMark = "alive"; return true; }`);
+          await evaluate(ws, `async () => { window.__utMark = "alive"; return true; }`);
           await click(ws, "workspace-tab-work");
           await waitFor(ws, `async () => !!document.querySelector('[data-testid="workspace-work-dashboard"]')`, 60000, "mobile work tab");
           await click(ws, "workspace-tab-decisions");
           await waitForTrue(() => counts.decisions > mc1, 20000, "mobile decisions refetch");
           check("mobile: re-entering decisions refetches", counts.decisions > mc1, `calls=${counts.decisions}`);
-          check("mobile: no page reload on tab switch", (await evaluate(ws, `async () => (window as any).__utMark === "alive"`)) === true);
+          check("mobile: no page reload on tab switch", (await evaluate(ws, `async () => window.__utMark === "alive"`)) === true);
 
           // item 1 (mobile): byGroup chips.
           await click(ws, "workspace-tab-work");

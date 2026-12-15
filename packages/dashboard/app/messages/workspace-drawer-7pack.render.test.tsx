@@ -16,6 +16,7 @@ import {
   isSafeWorkspaceWorkLink,
   loadWorkspaceDecisions,
   parsePortalLedgerSnapshot,
+  resolveWorkGroupChipCount,
   summarizeWorkspaceWorkByGroup,
   workspaceAgentRoleLabel,
   type WorkspaceScheduleItem,
@@ -83,6 +84,25 @@ describe("7-pack item 1: work summary.byGroup wiring", () => {
     assert.ok(html.includes("중단됨"), "interrupted card label must render")
     const en = renderWorkTab("en", { initialData: { work } })
     assert.ok(en.includes("Interrupted"), "en interrupted card label must render")
+  })
+
+  it("group chip counts reflect the interrupted bucket when the 중단됨 filter is active", () => {
+    const g = { total: 58, inProgress: 40, pending: 10, interrupted: 3, done: 5 }
+    assert.equal(resolveWorkGroupChipCount(g, "interrupted"), 3)
+    assert.equal(resolveWorkGroupChipCount(g, "inProgress"), 40)
+    assert.equal(resolveWorkGroupChipCount(g, "pending"), 10)
+    assert.equal(resolveWorkGroupChipCount(g, "done"), 5)
+    assert.equal(resolveWorkGroupChipCount(g, "all"), 58)
+  })
+
+  it("중단됨 stat card doubles as the interrupted status filter toggle", () => {
+    const work: WorkspaceWorkItem[] = [
+      { id: "w1", title: "멈춘 작업", role: "alpha", status: "interrupted" },
+      { id: "w2", title: "대기 작업", role: "alpha", status: "waiting" },
+    ]
+    const html = renderWorkTab("ko", { initialData: { work } })
+    assert.match(html, /data-testid="workspace-work-stat-interrupted"/)
+    assert.ok(html.includes("중단됨"), "interrupted filter card must render")
   })
 })
 
