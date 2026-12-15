@@ -61,6 +61,7 @@ flowchart TD
    - 초기 목표 원문 대비 갭을 항목화한 뒤 `design-review-depth.md` 기준으로 설계 적대 리뷰(아키텍처·계약·보안·상태기계·스키마, **Anti-Bloat**, 라운드 상한 2~3 / 최대 5)를 수행한다.
    - **동결(`FREEZE`) 게이트**: **2연속 클린(`0 CRITICAL / 0 arch-contract HIGH`)**을 달성해야 설계서와 작업계획을 동결(`FREEZE`)하고 구현 단계로 넘어간다.
 2. **화면 명세 목업 게이트**: UI 화면·페이지·모달/드로어 흐름 또는 SC 화면 명세를 만들거나 실질적으로 바꾸는 작업은 [SC 화면 명세 마크업 목업 게이트](sc-screen-mockup-gate.md)에 따라 `SC 텍스트 개요 → 클릭 가능한 마크업 목업 → 요청자 시각 확인 → Planning FREEZE → Tier-2 구현` 순서를 지킨다. 구현은 요청자 확인 전 시작하지 않는다. 명시적 예외는 계획에 `UI/SC impact: none`이라고 적는다.
+   - 통합·출시 전 UI 변경은 코드 리뷰 및 시험과 함께 FINDING-UI-LEVEL-REVIEW 브라우저/시각 리뷰를 통과해야 한다.
 3. **상위 기획부터 설계까지 경계 확정**:
    - `상위 기획(PC) → 화면·시나리오(SP/UC) → 요구사항(RQ) → 기능 설계(FE)` 순서에서 공통 모듈과 갈래 간 경계 인터페이스를 먼저 떼어 정의한다.
 4. **인터페이스 명세 항목**:
@@ -91,6 +92,7 @@ flowchart TD
 1. **직렬 통합 및 사전 검사**:
    - 병렬 개발을 마친 갈래는 한 번에 섞지 않고 **갈래마다 하나씩 직렬로 통합·검수**한다.
    - 통합 시 복잡도 게이트(`.agents/skills/review-pass/scripts/review-preflight.mjs`)와 계약-코드 이탈 검사(`scripts/conform/oracle.py`)로 인터페이스 이탈(`signature-drift`, `contract-only`, `code-only`)이 없는지 확인한다.
+   - UI/화면 변경은 코드 리뷰 및 시험 외에도 SC 화면 명세 마크업 목업 게이트의 FINDING-UI-LEVEL-REVIEW를 통과해야 통합·출시할 수 있다.
 2. **통합 시험(`IT`) 및 사용자 여정 시험(`E2E`)**:
    - 껍데기 호출이 아니라 실제로 연결된 경로(서버/CLI/API/저장소/상태 저장)로 통합 시험(`IT`)과 사용자 여정 시험(`E2E`)을 실행한다.
 3. **회귀 시험 및 실패 우선 수리**:

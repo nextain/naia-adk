@@ -10,6 +10,8 @@ const enGuidePath = path.join(root, "docs", "guides", "sc-screen-mockup-gate.en.
 const rulesPath = path.join(root, ".agents", "context", "agents-rules.json");
 const agentProfilesPath = path.join(root, ".agents", "skills", "review-pass", "references", "stage-profiles.md");
 const distProfilesPath = path.join(root, "skills", "review-pass", "references", "stage-profiles.md");
+const evidenceKoPath = path.join(root, "docs", "guides", "evidence-first-review.md");
+const evidenceEnPath = path.join(root, "docs", "guides", "evidence-first-review.en.md");
 const methodKoPath = path.join(root, "docs", "guides", "development-method.md");
 const methodEnPath = path.join(root, "docs", "guides", "development-method.en.md");
 const depthKoPath = path.join(root, "docs", "guides", "design-review-depth.md");
@@ -22,6 +24,8 @@ const FORBIDDEN_PUBLIC_PATTERNS = [
   new RegExp("\\bfstory97\\b", "i"),
   new RegExp("https?://[^\\s)]*(?:local|127\\.0\\.0\\.1|\\.internal|\\.local)(?:[:/][^\\s)]*)?", "i"),
 ];
+
+function reviewStageSection(markdown, stage) { const match = markdown.match(new RegExp("### " + stage + "[\\s\\S]*?(?=\\n### |$)")); assert.ok(match); return match[0]; }
 
 function planningSection(markdown) {
   const match = markdown.match(/### planning[\s\S]*?(?=\n### development\b)/);
@@ -49,6 +53,10 @@ test("KO and EN SC screen mockup guides exist, cross-link, and cover the blockin
     assert.match(body, /exemption|exempt|면제|예외/i, `${label} guide must define explicit exemptions`);
     assert.match(body, /UI\/SC impact: none/, `${label} guide must state the exemption plan marker`);
     assert.match(body, /FREEZE/, `${label} guide must place sign-off before planning FREEZE`);
+    assert.match(body, /FINDING-UI-LEVEL-REVIEW/, `${label} guide must define the UI finding`);
+    assert.match(body, /1:1[\s\S]{0,120}(approved SC mockup|승인된 SC 목업|승인된 SC 목업과)/i, `${label} guide must require 1:1 mockup parity`);
+    assert.match(body, /code-only diffs and unit tests|코드 전용 diff와 단위 시험/i, `${label} guide must reject code/unit-test-only approval`);
+    assert.match(body, /actual rendered evidence.*code inspection alone|리뷰어가 실제 렌더 증거.*직접 확인/i, `${label} guide must require direct reviewer evidence inspection`);
   }
 });
 
@@ -72,6 +80,31 @@ test("canonical rules and both planning lens lists enforce sc_screen_mockup", ()
     assert.match(list, /390px/, `${lensList} must require the mobile viewport`);
     assert.match(list, /requester[\s\S]{0,180}(confirm|confirmation)|requester confirmation/i, `${lensList} must require requester confirmation`);
   }
+  for (const stage of ["development", "integration"]) {
+    const section = reviewStageSection(agentProfiles, stage);
+    for (const lensList of ["Lenses (with REQ-IDs)", "Lenses (without REQ-IDs)"]) {
+      const start = section.indexOf(lensList);
+      assert.notEqual(start, -1);
+      const end = section.indexOf("- **Lenses", start + 1);
+      const list = section.slice(start, end === -1 ? section.length : end);
+      assert.match(list, /ui_level_review/);
+      assert.match(list, /FINDING-UI-LEVEL-REVIEW/);
+      assert.match(list, /1280px[\s\S]*390px|390px[\s\S]*1280px/);
+      assert.match(list, /approved SC mockup|승인된 SC 목업/);
+      assert.match(list, /Default\/populated[\s\S]*Empty[\s\S]*Loading[\s\S]*Error|all core states/);
+      assert.match(list, /rendered evidence[\s\S]*NOT_CLEAN|missing evidence is NOT_CLEAN/);
+    }
+  }
+  assert.match(rules.conventions.sc_screen_mockup_gate, /clickable planning mockup[\s\S]*ui_level_review[\s\S]*development and integration/i);
+});
+
+test("evidence-first guides cross-link UI-level browser review", () => {
+  for (const [filePath, link] of [[evidenceKoPath, "sc-screen-mockup-gate.md"], [evidenceEnPath, "sc-screen-mockup-gate.en.md"]]) {
+    const body = fs.readFileSync(filePath, "utf8");
+    assert.match(body, /FINDING-UI-LEVEL-REVIEW/);
+    assert.ok(body.includes(link));
+    assert.match(body, /1280px[\s\S]*390px|390px[\s\S]*1280px/);
+  }
 });
 
 test("canonical development and design-review guides link the mockup gate before FREEZE", () => {
@@ -92,7 +125,7 @@ test("canonical development and design-review guides link the mockup gate before
 
 test("all changed public artifacts contain no internal leaks, personal names, or private URLs", () => {
   const files = [
-    koGuidePath, enGuidePath, rulesPath, agentProfilesPath, distProfilesPath,
+    koGuidePath, enGuidePath, rulesPath, agentProfilesPath, distProfilesPath, evidenceKoPath, evidenceEnPath,
     methodKoPath, methodEnPath, depthKoPath, depthEnPath, fileURLToPath(import.meta.url),
   ];
   for (const filePath of files) {

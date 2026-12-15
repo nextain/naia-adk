@@ -26,6 +26,17 @@ Planning order:
 
 Implementation must not start before the requester confirms the mockup. The only exception is an explicit written mockup waiver from the requester. The review-pass planning lens checks this gate as blocking.
 
+## UI-Level Review Gate (Development & Integration Review)
+
+Code-only diffs and unit tests are not sufficient to pass development or integration review for any task that changes a UI screen, page, layout, or component. Pure backend/API/CLI/infra tasks must explicitly state UI/SC impact: none.
+
+Before any reviewer emits PASS or CLEAN, they must directly verify the blocking FINDING-UI-LEVEL-REVIEW evidence. Missing evidence forces NOT_CLEAN.
+
+1. Real browser render and screenshots: provide rendered screenshots at Desktop (>=1280px) and Mobile (390px), and verify 0 uncaught console/runtime errors.
+2. 1:1 visual and structural parity against the approved SC mockup: compare information hierarchy, layout density, primary CTAs, copy, and click transitions. No stale legacy screens/widgets or structural drift may remain.
+3. Core UI states and layout integrity: verify Default/populated, Empty, Loading/in-progress, and Error/permission-denied states with no clipping, overlap, horizontal overflow, or broken controls.
+4. Independent reviewer verification: the reviewer must inspect the actual rendered evidence (screenshots or a live preview probe); code inspection alone must never earn PASS.
+
 ## Checklist
 
 - [ ] Are the UI/SC scope and primary screens/flows defined? If exempt, does the plan say `UI/SC impact: none`?
@@ -34,3 +45,4 @@ Implementation must not start before the requester confirms the mockup. The only
 - [ ] Were Default/populated, Empty, Loading/in-progress, and Error/permission-denied states checked?
 - [ ] Is sensitive data behind authentication, with synthetic data in generic mockups?
 - [ ] Did the requester give visual sign-off before planning `FREEZE` and Tier-2 implementation?
+- [ ] Did Development/Integration review pass FINDING-UI-LEVEL-REVIEW with real desktop/mobile render evidence and 0 errors, 1:1 approved-mockup parity, all four core states and layout integrity, and direct evidence inspection by an independent reviewer? If exempt, is UI/SC impact: none explicit?

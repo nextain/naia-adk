@@ -84,6 +84,7 @@ and **boundary interfaces** every branch depends on.
    - **`FREEZE` gate**: freeze the design and task plan only after achieving
      **2 consecutive clean rounds (`0 CRITICAL / 0 arch-contract HIGH`)**.
 2. **SC screen mockup gate**: any task creating or materially changing a UI screen, page, modal/drawer flow, or SC screen spec follows the [SC screen markup mockup gate](sc-screen-mockup-gate.md): `SC text outline → clickable markup mockup → requester visual sign-off → planning FREEZE → Tier-2 implementation`. Do not begin implementation before requester confirmation. Explicit exemptions state `UI/SC impact: none` in the plan.
+   - Before integration/release, UI changes also need the FINDING-UI-LEVEL-REVIEW browser/visual review pass alongside code review and tests.
 3. **Fix boundaries from top-level planning down to design**:
    - In the `top-level planning (PC) → screens/scenarios (SP/UC) →
      requirements (RQ) → feature design (FE)` order, first separate and
@@ -144,6 +145,7 @@ and service branches in parallel, using **subagents** and
      `contract-only`, `code-only`) with the complexity gate
      (`.agents/skills/review-pass/scripts/review-preflight.mjs`) and the
      contract-code drift check (`scripts/conform/oracle.py`).
+   - UI/screen changes must also pass the [SC screen specification markup mockup gate](sc-screen-mockup-gate.en.md) FINDING-UI-LEVEL-REVIEW alongside code review and tests, before integration/release.
 2. **Integration tests (`IT`) and user-journey tests (`E2E`)**:
    - Run integration tests (`IT`) and user-journey tests (`E2E`) over the
      actually connected path (server/CLI/API/repository/state store), not

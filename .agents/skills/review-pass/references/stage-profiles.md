@@ -57,6 +57,7 @@ replacement role names and must not be recorded as role coverage.
   5. `req_to_code` — Check: each REQ-ID maps to specific code (file + symbol); acceptance criteria traceable to implementation
   6. `structural_complexity` — Check: consume the deterministic complexity report; split new/expanded oversized files by cohesive responsibility; verify every complexity-waiver reason against actual code
   7. `architecture_fit` (`FINDING-ARCHITECTURE-FIT`) — Check against shared `.claude/hooks/lib/deploy-plan.js` (`architectureFitProblems`): directive/PR description/plan carries valid (a) `original_request`, (b) `parent_structure` (never a single server/service key/file name), and (c) `acceptance_rationale` (extension or new layer, not band-aid), and the code change follows that parent structure instead of symptom-patching one card/host/file; missing/blank/placeholder/narrow fields force `NOT_CLEAN` (`fit_is_sufficient: false`)
+  8. `ui_level_review` (`FINDING-UI-LEVEL-REVIEW`) — Require real rendered browser screenshots at desktop (>=1280px) and mobile (390px) with 0 uncaught console/runtime errors; verify 1:1 information hierarchy, layout density, primary CTA, copy, and click-transition parity against the approved SC mockup, plus Default/populated, Empty, Loading/in-progress, and Error/permission-denied states with intact layout and controls, and independent inspection of rendered evidence. Code or unit tests alone cannot pass; missing evidence forces NOT_CLEAN. Exempt tasks require UI/SC impact: none.
 - **Lenses (without REQ-IDs)**:
   1. `correctness` — (same as above)
   2. `completeness` — Check: all planned items implemented; no missing files; no TODO stubs
@@ -64,6 +65,7 @@ replacement role names and must not be recorded as role coverage.
   4. `pattern_compliance` — (same as above)
   5. `structural_complexity` — (same as above; deterministic preflight is mandatory without REQ-IDs too)
   6. `architecture_fit` — (same as above; mandatory without REQ-IDs too)
+  7. `ui_level_review` (`FINDING-UI-LEVEL-REVIEW`) — Same blocking check: Desktop (>=1280px) and Mobile (390px) rendered evidence, approved SC mockup parity, all core states, intact layout and controls, and independent inspection of actual evidence; missing evidence forces NOT_CLEAN. Exempt tasks require UI/SC impact: none.
 
 ### test
 - **Reviewers**: 2 (configurable)
@@ -92,6 +94,7 @@ replacement role names and must not be recorded as role coverage.
   4. `authority_release` — Check: incident history is resolved, review evidence is current, and NOT CLEAN work is restricted to REVIEW_ONLY
   5. `complexity_release` — Check: no unwaived deterministic refactor requirement remains and every surviving waiver claim matches current hash-bound code
   6. `post_implementation_audit_loop` — Check: after merging all cards, independently cross-check original goal and frozen design against merged code, real CI workflows, permanent regression tests, non-test runtime callers (`> 0`), and `review-preflight`; classify every item honestly as `CLOSED` / `PARTIAL` (environment/host cutover only) / `OPEN` (core/CI/test/caller gap); if `OPEN > 0` or CI fails, issue and merge `FIX-N` cards and run a 2-clean re-audit before declaring completion
+  7. `ui_level_review` (`FINDING-UI-LEVEL-REVIEW`) — Require real rendered browser screenshots at desktop (>=1280px) and mobile (390px) with 0 uncaught console/runtime errors; verify 1:1 information hierarchy, layout density, primary CTA, copy, and click-transition parity against the approved SC mockup, plus Default/populated, Empty, Loading/in-progress, and Error/permission-denied states with intact layout and controls, and independent inspection of rendered evidence. Code or unit tests alone cannot pass; missing evidence forces NOT_CLEAN. Exempt tasks require UI/SC impact: none.
 - **Lenses (without REQ-IDs)**:
   1. `source_to_release` — (same as above; source authority is required even without REQ-IDs)
   2. `cross_stage_consistency` — (same as above)
@@ -102,6 +105,7 @@ replacement role names and must not be recorded as role coverage.
 
 Integration issues new stage-bound receipts for the same four canonical roles. Planning role
 receipts do not count toward integration coverage.
+  7. `ui_level_review` (`FINDING-UI-LEVEL-REVIEW`) — Same blocking check: Desktop (>=1280px) and Mobile (390px) rendered evidence, approved SC mockup parity, all core states, intact layout and controls, and independent inspection of actual evidence; missing evidence forces NOT_CLEAN. Exempt tasks require UI/SC impact: none.
 
 ### 1.1 Separated Reviewer Roles
 
