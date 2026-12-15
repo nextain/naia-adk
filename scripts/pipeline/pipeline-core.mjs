@@ -552,7 +552,11 @@ export function parseBrief(text, { aliases = loadAliases() } = {}) {
   if (!STAGES.has(canon.stage)) errors.push('missing or invalid header: stage must be design|impl|fix|deploy');
   if (!canon.origin) errors.push('missing header: origin is required');
   if (errors.length > 0) return { ok: false, errors };
-  const brief = { format: 'v2', stage: canon.stage, origin: canon.origin, headers: canon };
+  const reviewModeRaw = canon.review_mode ? String(canon.review_mode).trim().toLowerCase() : 'standard';
+  if (reviewModeRaw !== 'standard' && reviewModeRaw !== 'blind') {
+    return { ok: false, errors: ['invalid header: review_mode must be standard|blind'] };
+  }
+  const brief = { format: 'v2', stage: canon.stage, origin: canon.origin, review_mode: reviewModeRaw, headers: canon };
   if (brief.stage === 'design') {
     if (!['normal', 'high'].includes(canon.importance)) {
       return { ok: false, errors: ['stage: design requires importance: normal|high'] };
@@ -1248,6 +1252,247 @@ export function sanitizeData(node, extraSecrets = []) {
   return node;
 }
 
+/**
+ * Build a deterministic reviewer prompt (`review-prompt.md`).
+ *
+ * In `blind` mode, `$WORK_DIR/RESULT.md` (builder self-summary) is
+ * intentionally withheld -- ONLY `ORIGIN.md` (+ `ORIGIN-FULL.md`), `git diff` /
+ * changed files, and raw test/UT execution logs are included.
+ * In `standard` mode, `RESULT.md` is included as a builder claim (not evidence).
+ */
+export function buildReviewPrompt({
+  workDir = '',
+  slug = 'work',
+  gen = 1,
+  round = 1,
+  attempt = 1,
+  reviewMode = 'standard',
+  repoDir = '',
+  baseRef = '',
+} = {}) {
+  const mode = String(reviewMode || 'standard').trim().toLowerCase();
+  if (mode !== 'standard' && mode !== 'blind') {
+    throw new Error('review_mode must be standard or blind');
+  }
+  const lines = [
+    `# review prompt: ${slug} generation ${gen} round ${round} attempt ${attempt}`,
+    '',
+  ];
+  if (mode === 'blind') {
+    lines.push('Review mode: BLIND (builder RESULT.md intentionally withheld; judge solely from ORIGIN, diff, and raw test evidence)');
+    lines.push('');
+    lines.push('Targets (in priority order): ORIGIN.md, ORIGIN-FULL.md, git diff / changed files,');
+    lines.push('raw test and browser UT execution logs.');
+  } else {
+    lines.push('Review mode: STANDARD');
+    lines.push('');
+    lines.push('Targets (in priority order): ORIGIN.md, ORIGIN-FULL.md, git diff,');
+    lines.push('raw test and browser UT logs. RESULT.md is a builder claim, not evidence.');
+  }
+
+  const readCapped = (filePath, maxBytes = 32768) => {
+    if (!filePath || !fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const clean = sanitizeString(raw);
+    return clean.length > maxBytes ? `${clean.slice(0, maxBytes)}\n... [truncated]` : clean;
+  };
+
+  if (workDir) {
+    const originMd = readCapped(path.join(workDir, 'ORIGIN.md'));
+    if (originMd !== null) {
+      lines.push('', '## ORIGIN.md', '', originMd.trimEnd());
+    }
+    const originFullMd = readCapped(path.join(workDir, 'ORIGIN-FULL.md'));
+    if (originFullMd !== null) {
+      lines.push('', '## ORIGIN-FULL.md', '', originFullMd.trimEnd());
+    }
+    if (mode === 'standard') {
+      const resultMd = readCapped(path.join(workDir, 'RESULT.md'));
+      if (resultMd !== null) {
+        lines.push('', '## RESULT.md (builder self-summary; claim, not evidence)', '', resultMd.trimEnd());
+      }
+    }
+    for (const logName of ['test.log', 'ut.log', 'out.log']) {
+      const logContent = readCapped(path.join(workDir, logName), 16384);
+      if (logContent !== null) {
+        lines.push('', `## Raw Execution Log (${logName})`, '', '```', logContent.trimEnd(), '```');
+      }
+    }
+  }
+
+  if (repoDir && fs.existsSync(repoDir)) {
+    try {
+      const diffRange = baseRef ? `${baseRef}...HEAD` : 'HEAD~1..HEAD';
+      const filesOut = execFileSync('git', ['-C', repoDir, 'diff', '--name-status', '--no-renames', diffRange], { encoding: 'utf8' }).trim();
+      const diffOut = execFileSync('git', ['-C', repoDir, 'diff', '--no-renames', diffRange], { encoding: 'utf8' }).trim();
+      if (filesOut) {
+        lines.push('', '## Changed Files (git diff --name-status)', '', '```', sanitizeString(filesOut), '```');
+      }
+      if (diffOut) {
+        const cleanDiff = sanitizeString(diffOut);
+        const capped = cleanDiff.length > 32768 ? `${cleanDiff.slice(0, 32768)}\n... [truncated]` : cleanDiff;
+        lines.push('', '## Git Diff', '', '```diff', capped, '```');
+      }
+    } catch {
+      // Non-fatal if repoDir has no baseRef or single commit.
+    }
+  }
+
+  if (Number(round) === 2) {
+    lines.push(
+      '',
+      'SCOPE LOCK (r2): FAIL only on BLOCKER findings already in r1 scope or',
+      'r1-fix inconsistency. Novel speculative findings are IMPL_NOTE only.',
+    );
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+/**
+ * Record a structured `failures/` archive entry and generate a ready-to-submit
+ * `stage: design` Spec-back brief (`spec-back-brief.md`), fully sanitized via
+ * `sanitizeData` so zero secrets ever leak.
+ */
+export function createSpecBack({
+  workDir,
+  reason,
+  failuresDir = null,
+  workId = null,
+  stage = null,
+} = {}) {
+  if (!workDir || !String(workDir).trim()) {
+    throw new Error('spec-back requires --work-dir <dir>');
+  }
+  if (!reason || !String(reason).trim()) {
+    throw new Error('spec-back requires --reason <text>');
+  }
+  const absWorkDir = path.resolve(String(workDir));
+  const outDir = failuresDir ? path.resolve(String(failuresDir)) : path.join(absWorkDir, 'failures');
+
+  let meta = {};
+  const metaPath = path.join(absWorkDir, '.launch', 'meta.json');
+  if (fs.existsSync(metaPath)) {
+    try { meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) || {}; } catch { meta = {}; }
+  }
+
+  let originSha256 = null;
+  const originVerifiedPath = path.join(absWorkDir, '.origin-verified.json');
+  if (fs.existsSync(originVerifiedPath)) {
+    try {
+      const ov = JSON.parse(fs.readFileSync(originVerifiedPath, 'utf8'));
+      if (ov && typeof ov.origin_sha256 === 'string' && ov.origin_sha256.trim()) {
+        originSha256 = ov.origin_sha256.trim();
+      }
+    } catch {
+      originSha256 = null;
+    }
+  }
+
+  const resolvedWorkId = String(workId || meta.name || path.basename(absWorkDir)).trim();
+  const resolvedStage = String(stage || meta.stage || 'impl').trim();
+  const resolvedRole = String(meta.role || 'owner').trim();
+  const resolvedCardId = String(meta.card_id || resolvedWorkId).trim().replace(/[^A-Za-z0-9_-]/g, '-');
+  let resolvedOrigin = typeof meta.ledger_source_id === 'string' && meta.ledger_source_id.trim()
+    ? meta.ledger_source_id.trim()
+    : '';
+  if (!resolvedOrigin && meta.origin && typeof meta.origin === 'object') {
+    const o = meta.origin;
+    if ((o.kind === 'ax' || o.kind === 'discord') && o.msg_id) {
+      resolvedOrigin = o.channel ? `${o.kind}:${o.channel}:${o.msg_id}` : `${o.kind}:${o.msg_id}`;
+    } else if (o.msg_id) {
+      resolvedOrigin = String(o.msg_id);
+    }
+  }
+  if (!resolvedOrigin) resolvedOrigin = `internal:${resolvedWorkId}`;
+
+  const createdAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const stamp = createdAt.replace(/[-:T]/g, '').slice(0, 14);
+  const shortHash = sha256Hex(`${resolvedWorkId}:${createdAt}:${String(reason)}`).slice(0, 8);
+  const specBackId = `sb-${stamp}-${shortHash}`;
+
+  const record = sanitizeData({
+    schema: 1,
+    spec_back_id: specBackId,
+    work_id: resolvedWorkId,
+    stage: resolvedStage,
+    role: resolvedRole,
+    card_id: resolvedCardId,
+    origin: resolvedOrigin,
+    origin_sha256: originSha256,
+    reason: String(reason).trim(),
+    created_at: createdAt,
+    brief_file: 'spec-back-brief.md',
+  });
+
+  const mdRecord = sanitizeString([
+    `# Failure / Spec-back Record: ${record.spec_back_id}`,
+    '',
+    `- **spec_back_id**: \`${record.spec_back_id}\``,
+    `- **work_id**: \`${record.work_id}\``,
+    `- **stage**: \`${record.stage}\``,
+    `- **role**: \`${record.role}\``,
+    `- **card_id**: \`${record.card_id}\``,
+    `- **origin**: \`${record.origin}\``,
+    `- **origin_sha256**: \`${record.origin_sha256 ?? 'unknown'}\``,
+    `- **created_at**: \`${record.created_at}\``,
+    `- **brief_file**: \`${record.brief_file}\``,
+    '',
+    '## Reason',
+    '',
+    record.reason,
+    '',
+  ].join('\n'));
+
+  const specBackCardId = `${record.card_id}-specback`.replace(/^[^A-Za-z0-9]+/, 'sb-');
+  const briefContent = sanitizeString([
+    'format: v2',
+    'stage: design',
+    'importance: high',
+    `origin: ${record.origin}`,
+    `role: ${record.role}`,
+    `card_id: ${specBackCardId}`,
+    `spec_back_id: ${record.spec_back_id}`,
+    `source_work: ${record.work_id}`,
+    `source_stage: ${record.stage}`,
+    '',
+    `# Spec-back Escalation: ${record.work_id}`,
+    '',
+    `- spec_back_id: \`${record.spec_back_id}\``,
+    `- source_work: \`${record.work_id}\` (stage: \`${record.stage}\`)`,
+    `- origin: \`${record.origin}\``,
+    `- origin_sha256: \`${record.origin_sha256 ?? 'unknown'}\``,
+    `- created_at: \`${record.created_at}\``,
+    '',
+    '## Ambiguity / Failure Reason',
+    '',
+    record.reason,
+    '',
+  ].join('\n'));
+
+  fs.mkdirSync(outDir, { recursive: true });
+  const jsonPath = path.join(outDir, `${specBackId}.json`);
+  const mdPath = path.join(outDir, `${specBackId}.md`);
+  const briefPath = path.join(outDir, 'spec-back-brief.md');
+
+  atomicWriteJson(jsonPath, record);
+  for (const [targetPath, content] of [[mdPath, mdRecord], [briefPath, briefContent]]) {
+    const tmpPath = path.join(outDir, atomicTempName(targetPath));
+    fs.writeFileSync(tmpPath, content, { mode: 0o660 });
+    fs.renameSync(tmpPath, targetPath);
+  }
+
+  return {
+    ok: true,
+    record,
+    paths: {
+      dir: outDir,
+      json: jsonPath,
+      md: mdPath,
+      brief: briefPath,
+    },
+  };
+}
+
 // ---------------------------------------------------------------------------
 // CLI entrypoint
 // ---------------------------------------------------------------------------
@@ -1489,8 +1734,46 @@ async function runCli(argv) {
       process.exit(0);
       break;
     }
+    case 'build-review-prompt': {
+      const prompt = buildReviewPrompt({
+        workDir: opts['work-dir'] ?? '',
+        slug: opts.slug ?? 'work',
+        gen: Number(opts.gen ?? 1),
+        round: Number(opts.round ?? 1),
+        attempt: Number(opts.attempt ?? 1),
+        reviewMode: opts.blind === 'true' ? 'blind' : (opts['review-mode'] ?? 'standard'),
+        repoDir: opts['repo-dir'] ?? '',
+        baseRef: opts['base-ref'] ?? '',
+      });
+      if (opts.out) {
+        fs.mkdirSync(path.dirname(opts.out), { recursive: true });
+        const tmpPath = path.join(path.dirname(opts.out), atomicTempName(opts.out));
+        fs.writeFileSync(tmpPath, prompt, { mode: 0o660 });
+        fs.renameSync(tmpPath, opts.out);
+      } else {
+        process.stdout.write(prompt);
+      }
+      process.exit(0);
+      break;
+    }
+    case 'spec-back': {
+      if (!opts['work-dir'] || !opts.reason) {
+        console.error('usage: pipeline-core.mjs spec-back --work-dir <dir> --reason <text> [--failures-dir <dir>] [--work-id <id>] [--stage <stage>] [--json]');
+        process.exit(2);
+      }
+      const res = createSpecBack({
+        workDir: opts['work-dir'],
+        reason: opts.reason,
+        failuresDir: opts['failures-dir'] ?? null,
+        workId: opts['work-id'] ?? null,
+        stage: opts.stage ?? null,
+      });
+      console.log(opts.json === 'true' ? JSON.stringify(res, null, 2) : JSON.stringify(res));
+      process.exit(0);
+      break;
+    }
     default: {
-      console.error('usage: pipeline-core.mjs {parse-brief|verdict|adjudicate-design|check-r2-scope|evaluate-design-loop|write-receipt|upsert-ledger-card|validate-deploy|sanitize|check-deps|check-diff-policy|snapshot-freeze} [...]');
+      console.error('usage: pipeline-core.mjs {parse-brief|verdict|adjudicate-design|check-r2-scope|evaluate-design-loop|write-receipt|upsert-ledger-card|validate-deploy|sanitize|check-deps|check-diff-policy|snapshot-freeze|build-review-prompt|spec-back} [...]');
       process.exit(2);
     }
   }

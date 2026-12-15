@@ -131,6 +131,7 @@ FIELDS_JSON="$(printf '%s' "$PARSE_JSON" | node -e '
       doc_url: h.doc_url || "",
       origin_url: h.origin_url || "",
       ledger_source_id: h.ledger_source_id || "",
+      review_mode: brief.review_mode || h.review_mode || "standard",
     };
     process.stdout.write(JSON.stringify(out));
   });
@@ -306,6 +307,7 @@ FIELDS_JSON="$FIELDS_JSON" META_NOW="$NOW" META_WORK_ID="$WORK_ID" META_WORK_DIR
       origin_url: f.origin_url || null,
       origin: parseOrigin(f.origin_raw, f.origin_kind),
       ledger_source_id: f.ledger_source_id || f.origin_raw || null,
+      review_mode: f.review_mode || "standard",
       attempt_id: process.env.META_ATTEMPT,
     });
     fs.writeFileSync(process.argv[1], JSON.stringify(meta, null, 2) + "\n");

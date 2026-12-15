@@ -222,6 +222,22 @@ export interface MessageFilterOptions {
 export interface FilteredMessengerMessage extends MessengerMessage {
   channel_name: string;
 }
+export interface TimelineMessagesOptions {
+  limit?: number;
+  since?: number;
+  before?: number;
+  authorKind?: 'human' | 'agent';
+  channelId?: string;
+  excludeDeleted?: boolean;
+  order?: 'asc' | 'desc';
+  teamSlug?: string | null;
+}
+export interface TimelineMessagesResult {
+  messages: FilteredMessengerMessage[];
+  next_before: number | null;
+  order: 'asc' | 'desc';
+  has_more: boolean;
+}
 export interface ChannelThreadSummary {
   id: string;
   channel_id: string;
@@ -457,6 +473,7 @@ export function parseHumanApprovalText(
   return { decision: bareDecision };
 }
 export const MAX_LIST_LIMIT = 100;
+export const MAX_TIMELINE_LIMIT = 200;
 // The database holds every message and DM: its folder is 0700 and its files 0600 whatever the umask.
 // SQLite gives -wal and -shm the mode of the main file. An existing folder stays as it is, with a warning.
 function prepareDbFiles(path: string): string | undefined {
@@ -1686,6 +1703,94 @@ export class MessengerStore {
       const msg = this.message(String(r.id), reader)!;
       return { ...msg, channel_name: String(r.channel_name) };
     });
+  }
+  listTimelineMessages(reader: MessengerAuthor, opts: TimelineMessagesOptions = {}): TimelineMessagesResult {
+    const rawLimit = opts.limit === undefined ? 50 : Number(opts.limit);
+    if (!Number.isInteger(rawLimit) || rawLimit < 1 || rawLimit > MAX_TIMELINE_LIMIT) {
+      fail('Invalid limit', 400);
+    }
+    if (opts.authorKind !== undefined && opts.authorKind !== 'human' && opts.authorKind !== 'agent') {
+      fail('Invalid author_kind', 400);
+    }
+    const order: 'asc' | 'desc' = opts.order ?? 'desc';
+    if (order !== 'asc' && order !== 'desc') {
+      fail('Invalid order', 400);
+    }
+    if (opts.since !== undefined && (typeof opts.since !== 'number' || !Number.isFinite(opts.since) || opts.since < 0)) {
+      fail('Invalid since', 400);
+    }
+    if (opts.before !== undefined && (typeof opts.before !== 'number' || !Number.isFinite(opts.before) || opts.before < 0)) {
+      fail('Invalid before', 400);
+    }
+    const excludeDeleted = opts.excludeDeleted !== false;
+    const scopeSlug = opts.teamSlug ?? null;
+    const channelId = typeof opts.channelId === 'string' && opts.channelId.trim() ? opts.channelId.trim() : undefined;
+    if (channelId && !this.canAccess(channelId, reader, scopeSlug)) {
+      fail('Channel membership required', 403);
+    }
+
+    const where: string[] = ['c.deleted_at IS NULL'];
+    const params: Array<string | number> = [];
+
+    if (excludeDeleted) {
+      where.push('m.deleted_at IS NULL');
+    }
+
+    const allowed = this.allowedChannelsOf(reader);
+    const minTs = this.minCreatedAtOf(reader);
+    if (channelId) {
+      where.push('m.channel_id = ?');
+      params.push(channelId);
+    } else {
+      if (scopeSlug) {
+        where.push('c.team_slug = ?');
+        params.push(scopeSlug);
+      } else {
+        where.push('c.team_slug IS NULL');
+      }
+      where.push("((c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members cm WHERE cm.channel_id=c.id AND cm.member_id=? AND cm.member_kind=?))");
+      params.push(reader.id, reader.kind);
+      if (allowed) {
+        if (allowed.size === 0) {
+          return { messages: [], next_before: null, order, has_more: false };
+        }
+        where.push(`m.channel_id IN (${[...allowed].map(() => '?').join(',')})`);
+        params.push(...allowed);
+      }
+    }
+    if (minTs !== null) {
+      where.push('m.created_at >= ?');
+      params.push(minTs);
+    }
+    if (opts.authorKind) {
+      where.push('m.author_kind = ?');
+      params.push(opts.authorKind);
+    }
+    if (opts.since !== undefined) {
+      where.push('m.created_at > ?');
+      params.push(opts.since);
+    }
+    if (opts.before !== undefined) {
+      where.push('m.created_at < ?');
+      params.push(opts.before);
+    }
+    params.push(rawLimit + 1);
+
+    const dir = order === 'asc' ? 'ASC' : 'DESC';
+    const sql = `SELECT m.id, m.channel_id, c.name AS channel_name FROM messages m JOIN channels c ON c.id = m.channel_id WHERE ${where.join(' AND ')} ORDER BY m.created_at ${dir}, m.id ${dir} LIMIT ?`;
+    const rows = this.db.prepare(sql).all(...params) as Array<{ id: string; channel_id: string; channel_name: string }>;
+    const accessible = rows.filter((r) => this.canAccess(String(r.channel_id), reader, scopeSlug));
+    const hasMore = accessible.length > rawLimit;
+    const page = hasMore ? accessible.slice(0, rawLimit) : accessible;
+    const messages: FilteredMessengerMessage[] = [];
+    for (const r of page) {
+      const msg = this.message(String(r.id), reader);
+      if (msg) messages.push({ ...msg, channel_name: String(r.channel_name) });
+    }
+    const next_before = order === 'desc' && hasMore && messages.length > 0
+      ? messages[messages.length - 1].created_at
+      : null;
+    return { messages, next_before, order, has_more: hasMore };
   }
   findMessageByTxn(channelId: string, author: MessengerAuthor, txnId: string): MessengerMessage | undefined {
     const row = this.db.prepare('SELECT id FROM messages WHERE channel_id=? AND author_id=? AND author_kind=? AND txn_id=?').get(channelId, author.id, author.kind, txnId);

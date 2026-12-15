@@ -230,7 +230,7 @@ test('local path posts: human reply blocked, agent reply/short link/lookup failu
  // (k) 사람 대상 글의 UTC 시각은 막힘, 에이전트 대상은 통과
  await assert.rejects(() => client.post('나이아-adk', 'p-human', write('l.md', '배포는 07:15Z 에 끝났습니다')), (error) => error.message === UTC_TIME_GUIDE);
  await client.post('나이아-adk', 'p-agent', write('m.md', '배포는 07:15Z 에 끝났습니다'));
- await client.post('나이아-adk', 'p-human', write('n.md', '배포는 16:15 KST 에 끝났습니다'));
+ await client.post('나이아-adk', 'p-human', write('n.md', '배포는 2025-01-01 16:15 KST 에 끝났습니다'));
  // (l) @사람 멘션 경로와 #업무-요청 경로에서도 UTC 시각은 막힘
  await assert.rejects(() => client.post('나이아-adk', '-', write('o.md', '@홍길동 작업 창은 06:00-07:15Z 입니다')), (error) => error.message === UTC_TIME_GUIDE);
  await assert.rejects(() => client.post('업무-요청', '-', write('p.md', '1. 제목: [배포] 조치\n2. 요약: UTC 07:15 에 끝남\n3. 문서: https://ax.nextain.io/d/03a4dd\n4. 승인 코드 (다음 글)')), (error) => error.message === UTC_TIME_GUIDE);
@@ -305,4 +305,43 @@ test('CLI humans / read --humans / messages pass filter query params and reject 
  assert.equal((await invoke(['messages','--humans','--author-kind','agent'])).code,1);
  assert.equal((await invoke(['humans','--author-kind','agent'])).code,1);
  assert.equal((await invoke(['humans','--limit','999'])).code,1);
+});
+
+test('CLI timeline passes query params, formats --pretty, and validates flags', async t => {
+ const seen=[];
+ const server=createServer((req,res)=>{
+  seen.push(req.url);
+  res.setHeader('Content-Type','application/json');
+  if (req.url.endsWith('/channels')) return res.end(JSON.stringify([{id:'ch-1',name:'ax사업'}]));
+  res.end(JSON.stringify({
+   messages:[
+    {id:'m2',channel_id:'ch-1',channel_name:'ax사업',author_id:'luke.yang',author_kind:'human',body:'두번째 메시지',created_at:1734220800000,reply_to_id:null,thread_root_id:null,explicit_thread_reply_count:0},
+   ],
+   next_before:1734220700000,
+   order:'desc',
+   has_more:true,
+  }));
+ });
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>server.close());
+ const invoke=args=>new Promise(resolve=>{const child=spawn(process.execPath,[fileURLToPath(new URL('./msg.mjs',import.meta.url)),...args],{env:{PATH:process.env.PATH,NAIA_MESSENGER_URL:`http://127.0.0.1:${server.address().port}`,NAIA_MESSENGER_TOKEN:'test-only'}});let stdout='',stderr='';child.stdout.on('data',b=>stdout+=b);child.stderr.on('data',b=>stderr+=b);child.on('close',code=>resolve({code,stdout,stderr}));});
+
+ const sinceIso='2026-12-15T00:00:00Z';
+ const sinceMs=Date.parse(sinceIso);
+ const r1=await invoke(['timeline','--limit','25','--since',sinceIso,'--before','1797379200000','--human-only','--order','asc']);
+ assert.equal(r1.code,0,r1.stderr);
+ const body1=JSON.parse(r1.stdout);
+ assert.equal(body1.messages[0].id,'m2');
+ assert.equal(body1.next_before,1734220700000);
+ assert.match(seen.at(-1), new RegExp(`/api/portal/messenger/timeline\\?author_kind=human&since=${sinceMs}&before=1797379200000&limit=25&order=asc$`));
+
+ const r2=await invoke(['timeline','--limit','200','--pretty']);
+ assert.equal(r2.code,0,r2.stderr);
+ assert.match(r2.stdout, /#ax사업 @luke\.yang \(human\): 두번째 메시지/);
+ assert.match(r2.stdout, /next_before=1734220700000/);
+
+ assert.equal((await invoke(['timeline','--limit','201'])).code,1);
+ assert.equal((await invoke(['timeline','--order','invalid'])).code,1);
+ assert.equal((await invoke(['timeline','--since','not-a-timestamp'])).code,1);
+ assert.equal((await invoke(['messages','--pretty'])).code,1);
+ assert.equal((await invoke(['messages','--order','asc'])).code,1);
 });
