@@ -143,6 +143,34 @@ function realPathLoose(target) {
 function inside(child, parent) {
 	return child === parent || child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
 }
+
+/** lead_guard.allow_scripts 항목으로 쓸 수 있는가. 절대 경로 + 최소 3구간(예: /a/b/c). */
+function hasMinDepth(p) {
+	return path.resolve(p).split(path.sep).filter(Boolean).length >= 3;
+}
+function isAllowScriptEntry(s) {
+	return typeof s === "string" && path.isAbsolute(s) && hasMinDepth(s) && hasMinDepth(realPathLoose(s));
+}
+
+/**
+ * 운영 대본 허용 목록(lead_guard.allow_scripts)에 들어 있는 실파일인가.
+ * scriptPath 와 허용 항목을 둘 다 realPathLoose 로 풀어, 실파일이며 같거나 안에 있을 때만 true.
+ * 너무 넓은 항목(구간 3개 미만)은 무시한다.
+ */
+function isAllowedScript(scriptPath, role) {
+	if (typeof scriptPath !== "string" || !scriptPath) return false;
+	const list = role && role.cfg && Array.isArray(role.cfg.allow_scripts) ? role.cfg.allow_scripts : [];
+	if (!list.length) return false;
+	let real;
+	try { real = realPathLoose(scriptPath); } catch { return false; }
+	let st;
+	try { st = fs.statSync(real); } catch { return false; }
+	if (!st.isFile()) return false;
+	return list.some((entry) => {
+		if (!isAllowScriptEntry(entry)) return false;
+		return inside(real, realPathLoose(entry));
+	});
+}
 function repoRootOf(real) {
 	let cur = real;
 	try { if (!fs.statSync(cur).isDirectory()) cur = path.dirname(cur); } catch { cur = path.dirname(cur); }
@@ -262,6 +290,7 @@ function classify(target, role, opts = {}) {
 		path.join(ADK_ROOT, "config", "tier-profile.json"),
 		tierProfilePath(env, role),
 		...(Array.isArray(role.cfg.protect) ? role.cfg.protect.filter((p) => typeof p === "string" && path.isAbsolute(p)) : []),
+		...(Array.isArray(role.cfg.allow_scripts) ? role.cfg.allow_scripts.filter(isAllowScriptEntry) : []),
 	].map(realPathLoose);
 	if (path.basename(real) === ROLE_FILE) return { ok: false, rule: "self:role-file" };
 	if (selfProtected.some((p) => inside(real, p))) return { ok: false, rule: "self:protected-path" };
@@ -281,4 +310,4 @@ function classify(target, role, opts = {}) {
 	return { ok: false, rule: "repo-write", repo, rel };
 }
 
-module.exports = { claudeAncestors, ROLE_FILE, TIER_PROFILE_REL, ADK_ROOT, STATE_DIR, EXCEPTION_FILE, AUDIT_FILE, MAX_EXCEPTION_MS, claudeAncestor, leadSession, detectLead: leadSession, looksLikeAgent, looksLikeClaude, isPrintMode, AGENT_BIN_RE, classify, activeException, audit, realPathLoose, roleConfigFrom, guardMeta, tierProfilePath, loadTierProfile, renderTier2Command, readProcLink };
+module.exports = { claudeAncestors, ROLE_FILE, TIER_PROFILE_REL, ADK_ROOT, STATE_DIR, EXCEPTION_FILE, AUDIT_FILE, MAX_EXCEPTION_MS, claudeAncestor, leadSession, detectLead: leadSession, looksLikeAgent, looksLikeClaude, isPrintMode, AGENT_BIN_RE, classify, activeException, audit, realPathLoose, isAllowedScript, roleConfigFrom, guardMeta, tierProfilePath, loadTierProfile, renderTier2Command, readProcLink };

@@ -741,6 +741,59 @@ test("R46 CRITICAL-2/3 + HIGH-2: script piped/< stdin, python -Xtracemalloc/-Won
 	}
 });
 
+test("allow_scripts: 운영 대본 허용 목록 — 셸/Node 동적 쓰기 허용, 바깥 리다이렉트·미등록·넓은 항목은 차단", () => {
+	const ops = path.join(scratch, "trusted-ops");
+	const trustedSh = path.join(ops, "wait.sh");
+	const trustedJs = path.join(ops, "msg.mjs");
+	put(trustedSh, "#!/bin/sh\nmv \"$1\" \"$2\"\ncat > \"$out\"\n");
+	put(trustedJs, "import fs from 'node:fs';\nfs.writeFileSync(process.argv[2], 'x');\n");
+	const otherSh = path.join(scratch, "other-ops", "untrusted.sh");
+	put(otherSh, "#!/bin/sh\nmv \"$1\" \"$2\"\ncat > \"$out\"\n");
+
+	const allowRole = path.join(scratch, "allow-role");
+	const setAllow = (allowScripts) => put(
+		path.join(allowRole, ".naia-role.json"),
+		JSON.stringify({ role: "minho", lead_guard: { enabled: true, ...(allowScripts === undefined ? {} : { allow_scripts: allowScripts }) } }),
+	);
+	const allowBash = (command) => bash(command, { cwd: allowRole });
+
+	// allow_scripts 없이: 셸·Node 동적 쓰기 대본은 둘 다 차단된다.
+	setAllow(undefined);
+	blocked(bash(`bash ${trustedSh}`, { cwd: allowRole }));
+	blocked(bash(`node ${trustedJs}`, { cwd: allowRole }));
+
+	// exact 파일 1건: 셸만 풀리고 Node 는 그대로 막힌다.
+	setAllow([trustedSh]);
+	passed(allowBash(`bash ${trustedSh}`));
+	blocked(allowBash(`node ${trustedJs}`));
+
+	// 폴더 접두: 둘 다 풀린다.
+	setAllow([ops]);
+	passed(allowBash(`bash ${trustedSh}`));
+	passed(allowBash(`node ${trustedJs}`));
+
+	// 바깥 리다이렉트가 저장소로 향하면 대본이 허용돼도 막힌다.
+	blocked(allowBash(`bash ${trustedSh} > ${path.join(repo, "src", "gen.js")}`));
+	blocked(allowBash(`node ${trustedJs} > ${path.join(repo, "src", "gen.js")}`));
+
+	// 자기 보호: 허용 목록 경로·안 새 파일 쓰기·셸 리다이렉트는 막힌다.
+	const selfWrite = edit("Write", trustedSh, { cwd: allowRole });
+	blocked(selfWrite);
+	assert.match(selfWrite.reason, /3층이 바꿀 수 없습니다/);
+	blocked(edit("Write", path.join(ops, "new-tool.sh"), { cwd: allowRole }));
+	blocked(edit("Edit", trustedJs, { cwd: allowRole }));
+	blocked(allowBash(`echo hi > ${trustedSh}`));
+
+	// 미등록 대본은 허용 목록이 있어도 막힌다.
+	blocked(allowBash(`bash ${otherSh}`));
+
+	// 너무 넓은 항목("/tmp", "/")은 무시된다: 허용도 자기 보호도 안 먹는다.
+	setAllow(["/tmp", "/"]);
+	blocked(allowBash(`bash ${trustedSh}`));
+	blocked(allowBash(`node ${trustedJs}`));
+	passed(edit("Write", path.join(work, "prompt-allow.md"), { cwd: allowRole }));
+});
+
 test("R51 CRITICAL-1/2/3 + HIGH-3: quoted redir token in printf, php -r, node --title -v, sudo -D", () => {
 	for (const cmd of [
 		`printf 'x="%s"\\n%s\\n' '2>' '/tmp/x; echo 1 > src/app.js' | bash`,
