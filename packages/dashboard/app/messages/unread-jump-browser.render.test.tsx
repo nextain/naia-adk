@@ -173,6 +173,7 @@ describe("mobile unread badge jump UX (real Chrome browser UT)", () => {
     fs.mkdirSync(OUT_DIR, { recursive: true });
     const checks: Array<{ name: string; ok: boolean; detail: string }> = [];
     const artifacts: string[] = [];
+    const statusCodes: number[] = [];
     const check = (name: string, ok: unknown, detail = "") => {
       checks.push({ name, ok: Boolean(ok), detail: String(detail ?? "").slice(0, 300) });
       console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}`);
@@ -199,6 +200,10 @@ describe("mobile unread badge jump UX (real Chrome browser UT)", () => {
     evidence.debug = debug;
     try {
       await waitServerReady(PORT, 300_000);
+      try {
+        const docRes = await fetch(`${BASE}/messages`);
+        statusCodes.push(docRes.status);
+      } catch { /* server ready already confirmed */ }
       const profile = path.join(OUT_DIR, ".chrome-profile");
       fs.rmSync(profile, { recursive: true, force: true });
       chromeProc = spawn(chrome, [
@@ -232,6 +237,7 @@ describe("mobile unread badge jump UX (real Chrome browser UT)", () => {
             try {
               const mock = mockFor(request.url, request.method);
               if (mock) {
+                statusCodes.push(mock.code);
                 await ws.call("Fetch.fulfillRequest", {
                   requestId, responseCode: mock.code,
                   responseHeaders: [{ name: "Content-Type", value: "application/json" }],
@@ -407,6 +413,10 @@ describe("mobile unread badge jump UX (real Chrome browser UT)", () => {
       } catch { /* best effort only */ }
       evidence.pass = checks.length > 0 && checks.every((c) => c.ok) && !evidence.fatal;
       evidence.summary = { total: checks.length, pass: checks.filter((c) => c.ok).length, fail: checks.filter((c) => !c.ok).length };
+      evidence.statusCodes = [...new Set(statusCodes)];
+      evidence.execLog = checks.map((c) => `${c.ok ? "PASS" : "FAIL"} ${c.name}${c.detail ? ` — ${c.detail}` : ""}`).join("\n");
+      evidence.screenshots = artifacts.map((f) => path.join(OUT_DIR, f));
+      evidence.jsBundleGrepOnly = false;
       try {
         fs.writeFileSync(path.join(OUT_DIR, "evidence.json"), JSON.stringify(evidence, null, 2) + "\n");
       } catch { /* best effort only */ }
