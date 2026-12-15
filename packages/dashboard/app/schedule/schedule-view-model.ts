@@ -145,6 +145,70 @@ export interface ScheduleViewProps {
   fetchFn?: typeof fetch
 }
 
+export type ScheduleAlarmMode = "preset" | "custom"
+
+export interface ScheduleAlarmFormState {
+  enabled: boolean
+  mode: ScheduleAlarmMode
+  beforeMinutes: number
+  triggerAt: string
+  sound: boolean
+  vibrate: boolean
+  speakTitle: boolean
+}
+
+export const SCHEDULE_ALARM_PRESETS = [0, 10, 15, 30, 60] as const
+
+export function emptyAlarmFormState(): ScheduleAlarmFormState {
+  return { enabled: false, mode: "preset", beforeMinutes: 10, triggerAt: "", sound: true, vibrate: true, speakTitle: true }
+}
+
+export function alarmFormStateFromItem(item: PersonalScheduleItem): ScheduleAlarmFormState {
+  const base = emptyAlarmFormState()
+  const alarm = item.alarm
+  if (!alarm || alarm.enabled !== true) return base
+  if (typeof alarm.triggerAt === "string" && alarm.triggerAt) {
+    return {
+      enabled: true, mode: "custom", beforeMinutes: alarm.beforeMinutes ?? 10,
+      triggerAt: alarm.triggerAt, sound: alarm.sound !== false,
+      vibrate: alarm.vibrate !== false, speakTitle: alarm.speakTitle !== false,
+    }
+  }
+  const before = alarm.beforeMinutes ?? 10
+  return {
+    enabled: true, mode: "preset", beforeMinutes: before, triggerAt: "",
+    sound: alarm.sound !== false, vibrate: alarm.vibrate !== false, speakTitle: alarm.speakTitle !== false,
+  }
+}
+
+/** Convert the alarm form section into an API alarm payload (or undefined when disabled). */
+export function formAlarmToInput(alarm: ScheduleAlarmFormState): PersonalScheduleItem["alarm"] | undefined {
+  if (!alarm.enabled) return undefined
+  if (alarm.mode === "custom" && alarm.triggerAt.trim()) {
+    return {
+      enabled: true, triggerAt: alarm.triggerAt.trim(),
+      sound: alarm.sound, vibrate: alarm.vibrate, speakTitle: alarm.speakTitle,
+    }
+  }
+  return {
+    enabled: true, beforeMinutes: alarm.beforeMinutes,
+    sound: alarm.sound, vibrate: alarm.vibrate, speakTitle: alarm.speakTitle,
+  }
+}
+
+export function formatAlarmTriggerLabel(item: PersonalScheduleItem, locale: Locale = "ko"): string | null {
+  const alarm = item.alarm
+  if (!alarm || alarm.enabled !== true) return null
+  if (alarm.triggerAt) return alarm.triggerAt.replace("T", " ")
+  if (item.allDay) return null
+  const before = alarm.beforeMinutes ?? 0
+  const time = item.start.includes(" ") ? item.start : null
+  if (!time) return before === 0
+    ? (locale === "en" ? "At start" : "정시")
+    : (locale === "en" ? `${before} min before` : `${before}분 전`)
+  return before === 0 ? time : (locale === "en" ? `${before} min before (${time})` : `${before}분 전 (${time})`)
+}
+
 export interface FormState {
   editingId: string | null
   title: string
@@ -154,6 +218,7 @@ export interface FormState {
   endDate: string
   endTime: string
   memo: string
+  alarm: ScheduleAlarmFormState
 }
 
 /** A draft belongs only to the identity that was visible when it was opened. */
@@ -172,6 +237,7 @@ export function emptyFormState(defaultDate: string): FormState {
     endDate: defaultDate,
     endTime: "10:00",
     memo: "",
+    alarm: emptyAlarmFormState(),
   }
 }
 
@@ -189,6 +255,7 @@ export function formStateFromItem(item: PersonalScheduleItem): FormState {
     endDate,
     endTime: endTimeMatch ? endTimeMatch[1] : startTimeMatch ? startTimeMatch[1] : "10:00",
     memo: item.memo || "",
+    alarm: alarmFormStateFromItem(item),
   }
 }
 

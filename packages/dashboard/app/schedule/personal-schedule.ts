@@ -155,6 +155,9 @@ export async function handlePersonalScheduleRequest(req: Request, opts: { env?: 
             ...(method === "PUT" && !Object.hasOwn(body, "beforeMinutes") && existing?.beforeMinutes !== undefined
               ? { beforeMinutes: existing.beforeMinutes }
               : {}),
+            ...(method === "PUT" && !Object.hasOwn(body, "alarm") && existing?.alarm !== undefined
+              ? { alarm: existing.alarm }
+              : {}),
             id,
           }
       const checked = validateAndNormalizeItem(input as any, Math.max(index, 0))

@@ -71,6 +71,11 @@ export function ScheduleListSection({ view }: { view: View }) {
                       }}
                       className="px-2.5 py-1 rounded border border-emerald-700/70 bg-emerald-950/70 text-emerald-100 text-xs text-left hover:bg-emerald-900/70"
                     >
+                      {item.alarm?.enabled === true && (
+                        <span data-testid="schedule-alarm-badge" aria-label="important alarm" className="mr-1">
+                          🔔
+                        </span>
+                      )}
                       <strong>{item.title}</strong>{" "}
                       <span className="opacity-80">
                         ({item.start === item.end ? item.start : `${item.start}~${item.end}`})

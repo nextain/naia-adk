@@ -11,6 +11,18 @@ export const PERSONAL_SCHEDULE_LOCK_STALE_MS = 30_000
 const USER_KEY_RE = /^[a-z0-9\uAC00-\uD7A3][a-z0-9._\-\uAC00-\uD7A3]{0,39}$/
 const ACTOR_ROLE_RE = /^[a-z0-9][a-z0-9._-]{0,39}$/
 
+export interface PersonalScheduleAlarm {
+  enabled: boolean
+  /** Direct ISO/local trigger time (YYYY-MM-DDTHH:MM) OR null to compute from start - beforeMinutes */
+  triggerAt?: string | null
+  /** Minutes before start (0 = exact start, 10, 15, 30, 60, etc.). Used when triggerAt is absent. */
+  beforeMinutes?: number
+  sound: boolean
+  vibrate: boolean
+  speakTitle: boolean
+  /** ISO timestamp when alarm already fired (prevents duplicate alerts across polls/restarts). */
+  firedAt?: string | null
+}
 export interface PersonalScheduleItem {
   id: string
   title: string
@@ -19,6 +31,7 @@ export interface PersonalScheduleItem {
   allDay: boolean
   memo: string
   beforeMinutes?: number
+  alarm?: PersonalScheduleAlarm
 }
 export interface PersonalScheduleInput {
   id?: string
@@ -28,6 +41,7 @@ export interface PersonalScheduleInput {
   allDay?: unknown
   memo?: unknown
   beforeMinutes?: unknown
+  alarm?: unknown
 }
 export interface PersonalScheduleDocument {
   user: string
@@ -124,6 +138,101 @@ export function deterministicPersonalScheduleId(title: string, start: string, in
   const hash = crypto.createHash("sha256").update(`${title}\n${start}\n${index}`).digest("hex").slice(0, 6)
   return `ps-${start.slice(0, 10).replace(/-/g, "")}-${hash}`
 }
+
+const ALARM_TRIGGER_AT_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/
+
+export function isValidAlarmTriggerAt(value: unknown): value is string {
+  if (typeof value !== "string") return false
+  const match = value.trim().match(ALARM_TRIGGER_AT_RE)
+  if (!match) return false
+  const [, year, month, day, hour, minute] = match
+  const y = Number(year), m = Number(month), d = Number(day)
+  const h = Number(hour), min = Number(minute)
+  if (y < 1970 || y > 2100 || h > 23 || min > 59) return false
+  const date = new Date(Date.UTC(y, m - 1, d))
+  return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d
+}
+
+/** Parse "YYYY-MM-DD HH:mm" / "YYYY-MM-DDTHH:mm" / "YYYY-MM-DD" as local-time ms. */
+export function parseLocalScheduleMs(raw: string): number | null {
+  const match = raw.trim().match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?$/)
+  if (!match) return null
+  const [, year, month, day, hour, minute] = match
+  const y = Number(year), m = Number(month), d = Number(day)
+  const date = new Date(Date.UTC(y, m - 1, d))
+  if (y < 1970 || y > 2100 || date.getUTCFullYear() !== y || date.getUTCMonth() !== m - 1 || date.getUTCDate() !== d) return null
+  if (hour === undefined) return new Date(y, m - 1, d, 0, 0, 0, 0).getTime()
+  const h = Number(hour), min = Number(minute)
+  if (h > 23 || min > 59) return null
+  return new Date(y, m - 1, d, h, min, 0, 0).getTime()
+}
+
+/** Normalize a raw alarm payload; returns null when absent, error string when invalid. */
+export function normalizePersonalScheduleAlarm(raw: unknown): { ok: true; alarm: PersonalScheduleAlarm | undefined } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) return { ok: true, alarm: undefined }
+  if (typeof raw !== "object" || Array.isArray(raw)) return { ok: false, error: "알람 설정이 올바르지 않습니다." }
+  const obj = raw as Record<string, unknown>
+  const enabled = obj.enabled
+  if (typeof enabled !== "boolean") return { ok: false, error: "알람 사용 여부가 올바르지 않습니다." }
+  let triggerAt: string | null | undefined
+  if (obj.triggerAt !== undefined && obj.triggerAt !== null && obj.triggerAt !== "") {
+    if (!isValidAlarmTriggerAt(obj.triggerAt)) return { ok: false, error: "알람 시각은 YYYY-MM-DDTHH:MM 형식이어야 합니다." }
+    triggerAt = (obj.triggerAt as string).trim()
+  } else if (obj.triggerAt === null) {
+    triggerAt = null
+  }
+  let beforeMinutes: number | undefined
+  if (obj.beforeMinutes !== undefined && obj.beforeMinutes !== null && obj.beforeMinutes !== "") {
+    let parsed = NaN
+    if (typeof obj.beforeMinutes === "number") parsed = obj.beforeMinutes
+    else if (typeof obj.beforeMinutes === "string" && /^\d+$/.test(obj.beforeMinutes.trim())) parsed = Number(obj.beforeMinutes.trim())
+    if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > 10080) {
+      return { ok: false, error: "알람 사전 분(beforeMinutes)은 0~10080 사이의 정수여야 합니다." }
+    }
+    beforeMinutes = parsed
+  }
+  const boolOr = (value: unknown, fallback: boolean): boolean | null => {
+    if (value === undefined) return fallback
+    if (typeof value === "boolean") return value
+    return null
+  }
+  const sound = boolOr(obj.sound, true)
+  const vibrate = boolOr(obj.vibrate, true)
+  const speakTitle = boolOr(obj.speakTitle, true)
+  if (sound === null || vibrate === null || speakTitle === null) {
+    return { ok: false, error: "알람 옵션(소리·진동·읽어주기)이 올바르지 않습니다." }
+  }
+  let firedAt: string | null | undefined
+  if (obj.firedAt !== undefined && obj.firedAt !== null && obj.firedAt !== "") {
+    if (typeof obj.firedAt !== "string" || Number.isNaN(Date.parse(obj.firedAt))) {
+      return { ok: false, error: "알람 발송 기록이 올바르지 않습니다." }
+    }
+    firedAt = obj.firedAt
+  } else if (obj.firedAt === null) {
+    firedAt = null
+  }
+  const alarm: PersonalScheduleAlarm = { enabled, sound, vibrate, speakTitle }
+  if (triggerAt !== undefined) alarm.triggerAt = triggerAt
+  if (beforeMinutes !== undefined) alarm.beforeMinutes = beforeMinutes
+  if (firedAt !== undefined) alarm.firedAt = firedAt
+  return { ok: true, alarm }
+}
+
+/** Compute the alarm trigger epoch ms (local time). Null when disabled/unresolvable. */
+export function computeAlarmTriggerMs(item: PersonalScheduleItem): number | null {
+  const alarm = item.alarm
+  if (!alarm || alarm.enabled !== true) return null
+  if (alarm.triggerAt) {
+    if (!isValidAlarmTriggerAt(alarm.triggerAt)) return null
+    return parseLocalScheduleMs(alarm.triggerAt.replace("T", " "))
+  }
+  if (item.allDay) return null
+  const startMs = parseLocalScheduleMs(item.start)
+  if (startMs === null) return null
+  const before = alarm.beforeMinutes ?? 0
+  if (!Number.isSafeInteger(before) || before < 0 || before > 10080) return null
+  return startMs - before * 60_000
+}
 export function validateAndNormalizeItem(input: PersonalScheduleInput, fallbackIndex = 0):
   { ok: true; item: PersonalScheduleItem } | { ok: false; error: string } {
   const title = typeof input.title === "string" ? input.title.trim() : ""
@@ -157,10 +266,16 @@ export function validateAndNormalizeItem(input: PersonalScheduleInput, fallbackI
     }
     beforeMinutes = parsedMinutes
   }
+  const alarmResult = normalizePersonalScheduleAlarm(input.alarm)
+  if (alarmResult.ok === false) return { ok: false, error: alarmResult.error }
   const id = isValidScheduleItemId(input.id) ? input.id.trim() : deterministicPersonalScheduleId(title, start, fallbackIndex)
   return {
     ok: true,
-    item: { id, title, start, end, allDay, memo, ...(beforeMinutes !== undefined ? { beforeMinutes } : {}) },
+    item: {
+      id, title, start, end, allDay, memo,
+      ...(beforeMinutes !== undefined ? { beforeMinutes } : {}),
+      ...(alarmResult.alarm !== undefined ? { alarm: alarmResult.alarm } : {}),
+    },
   }
 }
 
@@ -172,6 +287,7 @@ const fieldNames: Record<string, keyof PersonalScheduleInput> = {
   memo: "memo", 메모: "memo", note: "memo", 노트: "memo", description: "memo",
   beforeminutes: "beforeMinutes", before_minutes: "beforeMinutes", "before-minutes": "beforeMinutes",
   사전알림: "beforeMinutes", 알림분: "beforeMinutes",
+  alarm: "alarm", 알람: "alarm", 중요알람: "alarm",
 }
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -237,6 +353,13 @@ export function parsePersonalScheduleYaml(text: string, defaultUser: string): Pe
     if (typeof fields.beforeMinutes === "string" && /^\d+$/.test(fields.beforeMinutes.trim()) && Number(fields.beforeMinutes.trim()) > 0) {
       result.warnings.push(`Item ${index + 1}: beforeMinutes must be a positive integer.`)
     }
+    if (fields.alarm !== undefined && fields.alarm !== null) {
+      const alarmCheck = normalizePersonalScheduleAlarm(fields.alarm)
+      if (alarmCheck.ok === false) result.warnings.push(`Item ${index + 1}: ${alarmCheck.error}`)
+      else if (alarmCheck.alarm && alarmCheck.alarm.triggerAt && !isValidAlarmTriggerAt(alarmCheck.alarm.triggerAt)) {
+        result.warnings.push(`Item ${index + 1}: invalid alarm triggerAt.`)
+      }
+    }
     for (const field of ["id", "title", "memo"] as const) {
       const value = fields[field]
       if (typeof value === "string" && value !== value.trim()) {
@@ -284,6 +407,17 @@ export function serializePersonalScheduleYaml(user: string, items: readonly Pers
     )
     if (item.beforeMinutes !== undefined) {
       lines.push(`    beforeMinutes: ${item.beforeMinutes}`)
+    }
+    if (item.alarm !== undefined) {
+      const a = item.alarm
+      lines.push(`    alarm:`)
+      lines.push(`      enabled: ${a.enabled}`)
+      if (a.triggerAt) lines.push(`      triggerAt: ${quote(a.triggerAt)}`)
+      if (a.beforeMinutes !== undefined) lines.push(`      beforeMinutes: ${a.beforeMinutes}`)
+      lines.push(`      sound: ${a.sound}`)
+      lines.push(`      vibrate: ${a.vibrate}`)
+      lines.push(`      speakTitle: ${a.speakTitle}`)
+      if (a.firedAt) lines.push(`      firedAt: ${quote(a.firedAt)}`)
     }
   }
   return lines.join("\n") + "\n"

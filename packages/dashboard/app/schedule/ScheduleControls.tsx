@@ -1,5 +1,6 @@
 "use client"
 import React from "react"
+import { ScheduleAlarmFormSection } from "./ScheduleAlarmFormSection"
 import type { useScheduleView } from "./useScheduleView"
 import { personalLoadingNotice } from "./schedule-view-model"
 import { layerLabels, type ScheduleLayerKey } from "./schedule-calendar-base"
@@ -278,6 +279,12 @@ export function ScheduleControls({ view }: { view: View }) {
               className="w-full px-2.5 py-1.5 rounded border border-neutral-700 bg-neutral-950 text-xs text-white focus:outline-none focus:border-emerald-500"
             />
           </label>
+
+          <ScheduleAlarmFormSection
+            value={form.alarm}
+            onChange={(alarm) => setForm((prev) => ({ ...prev, alarm }))}
+            titleForTest={form.title}
+          />
 
           <div className="flex items-center gap-2 justify-end">
             {form.editingId && (

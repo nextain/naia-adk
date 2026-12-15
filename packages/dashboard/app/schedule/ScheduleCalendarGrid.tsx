@@ -249,6 +249,16 @@ export function ScheduleCalendarGrid({
                             <span className="truncate">{ev.title}</span>
                           </span>
                           <span className="flex items-center gap-0.5 shrink-0">
+                            {ev.layer === "personal" && ev.personalItem?.alarm?.enabled === true && (
+                              <span
+                                data-testid="schedule-alarm-badge"
+                                aria-label="important alarm"
+                                title={ev.personalItem.alarm.triggerAt ?? ""}
+                                className="text-[10px] leading-none shrink-0"
+                              >
+                                🔔
+                              </span>
+                            )}
                             {taskBadge && (
                               <span
                                 data-testid={`calendar-bar-tasks-${ev.id}`}

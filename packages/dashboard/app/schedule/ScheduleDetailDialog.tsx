@@ -798,6 +798,19 @@ export function ScheduleDetailDialog({ event, onClose, onMutate }: ScheduleDetai
           {/* 3) 개인 일정 상세 (쓰기 불가일 때) */}
           {event.layer === "personal" && (
             <dl className="space-y-3 rounded-lg border border-neutral-800 bg-neutral-950/70 p-3">
+              {p?.alarm?.enabled === true && (
+                <div
+                  data-testid="schedule-alarm-badge"
+                  className="rounded border border-amber-700/60 bg-amber-950/40 px-2.5 py-1.5 text-xs text-amber-200"
+                >
+                  <span aria-hidden="true">🔔</span>{" "}
+                  {p.alarm.triggerAt
+                    ? p.alarm.triggerAt.replace("T", " ")
+                    : p.alarm.beforeMinutes === 0
+                      ? t("sched.alarmAtStart")
+                      : `-${p.alarm.beforeMinutes ?? 0}${t("sched.alarmMinSuffix")}`}
+                </div>
+              )}
               <div>
                 <dt className="text-[11px] text-neutral-400">{t("sched.periodTimeLabel")}</dt>
                 <dd data-testid="schedule-detail-personal-period" className="font-medium text-neutral-100 mt-0.5 break-words">

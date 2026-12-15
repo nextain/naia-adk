@@ -32,7 +32,74 @@ function hasVisibleWindowClient(clientList) {
 // (ax-pwa-notify-collapse-20261211).
 const MESSENGER_COLLAPSE_TAG = "ax-messenger"
 
+// Dedicated Important-Alarm slot (personal-schedule-important-alarm-20261215):
+// never shares the messenger collapse tag, always requires interaction, and
+// always alerts even when the app is open (in-app clients also get a
+// SCHEDULE_ALARM_TRIGGER postMessage for immediate sound/vibration/TTS).
+const SCHEDULE_ALARM_TAG_PREFIX = "ax-schedule-alarm-"
+const SCHEDULE_ALARM_VIBRATE_PATTERN = [300, 150, 300, 150, 600]
+
+function isScheduleAlarmPayload(raw) {
+  return Boolean(raw && raw.kind === "schedule_alarm" && typeof raw.alarmId === "string" && raw.alarmId)
+}
+
 self.addEventListener("push", (event) => {
+  let rawPayload = null
+  if (event.data) {
+    try {
+      const parsed = event.data.json()
+      if (parsed && typeof parsed === "object") rawPayload = parsed
+    } catch {
+      rawPayload = null
+    }
+  }
+  if (isScheduleAlarmPayload(rawPayload)) {
+    const alarm = rawPayload
+    const url = typeof alarm.url === "string" && alarm.url ? alarm.url : "/schedule"
+    event.waitUntil(
+      (async () => {
+        try {
+          const clientList =
+            self.clients && typeof self.clients.matchAll === "function"
+              ? await self.clients.matchAll({ type: "window", includeUncontrolled: true })
+              : []
+          await Promise.allSettled(
+            (clientList || []).map((client) => {
+              try {
+                return client.postMessage({ type: "SCHEDULE_ALARM_TRIGGER", payload: alarm })
+              } catch {
+                return Promise.resolve()
+              }
+            }),
+          )
+        } catch {
+          // postMessage is best-effort; the OS notification below is the guarantee
+        }
+        return self.registration.showNotification(
+          typeof alarm.title === "string" && alarm.title ? alarm.title : "중요 일정 알림",
+          {
+            body: typeof alarm.body === "string" ? alarm.body : "",
+            icon: "/icons/icon-192.png",
+            badge: "/icons/icon-192.png",
+            tag: `${SCHEDULE_ALARM_TAG_PREFIX}${alarm.alarmId}`,
+            renotify: true,
+            requireInteraction: true,
+            vibrate: alarm.vibrate === false ? undefined : SCHEDULE_ALARM_VIBRATE_PATTERN,
+            data: {
+              url,
+              kind: "schedule_alarm",
+              alarmId: alarm.alarmId,
+              scheduleTitle: alarm.scheduleTitle,
+              sound: alarm.sound,
+              vibrate: alarm.vibrate,
+              speakTitle: alarm.speakTitle,
+            },
+          },
+        )
+      })(),
+    )
+    return
+  }
   let payload = {
     title: "NAIA AX",
     body: "",
@@ -143,11 +210,56 @@ self.addEventListener("push", (event) => {
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close()
-  const targetUrl =
-    (event.notification && event.notification.data && event.notification.data.url) || "/messages"
+  const data = (event.notification && event.notification.data && event.notification.data) || {}
+  const targetUrl = data.url || "/messages"
+  const isScheduleAlarm = data.kind === "schedule_alarm" || targetUrl.startsWith("/schedule")
 
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clientList) => {
+      if (isScheduleAlarm) {
+        const alarmPayload = {
+          kind: "schedule_alarm",
+          alarmId: data.alarmId,
+          title: event.notification.title,
+          body: event.notification.body,
+          scheduleTitle: data.scheduleTitle,
+          sound: data.sound,
+          vibrate: data.vibrate,
+          speakTitle: data.speakTitle,
+          url: targetUrl,
+        }
+        for (const client of clientList) {
+          try {
+            const clientUrl = new URL(client.url)
+            if (clientUrl.pathname.startsWith("/schedule")) {
+              try {
+                client.postMessage({ type: "SCHEDULE_ALARM_TRIGGER", payload: alarmPayload })
+              } catch {
+                // ignore postMessage failures
+              }
+              if ("navigate" in client && targetUrl !== `${clientUrl.pathname}${clientUrl.search}`) {
+                return client.navigate(targetUrl).then((c) => (c ? c.focus() : undefined))
+              }
+              if ("focus" in client) return client.focus()
+            }
+          } catch {
+            // ignore malformed client URL
+          }
+        }
+        // No open schedule tab: open one, then dispatch the trigger once it loads.
+        if (self.clients.openWindow) {
+          return self.clients.openWindow(targetUrl).then((win) => {
+            if (!win) return undefined
+            try {
+              win.postMessage({ type: "SCHEDULE_ALARM_TRIGGER", payload: alarmPayload })
+            } catch {
+              // the schedule page also boots from the ?alarm= URL query
+            }
+            return undefined
+          })
+        }
+        return undefined
+      }
       for (const client of clientList) {
         try {
           const clientUrl = new URL(client.url)

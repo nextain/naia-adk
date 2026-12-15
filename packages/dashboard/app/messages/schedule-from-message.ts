@@ -17,6 +17,12 @@ export interface ScheduleDraft {
   /** "HH:mm" 이면 시각 일정, null 이면 종일. */
   time: string | null
   memo: string
+  alarmEnabled?: boolean
+  alarmBeforeMinutes?: number
+  alarmTriggerAt?: string
+  alarmSound?: boolean
+  alarmVibrate?: boolean
+  alarmSpeakTitle?: boolean
 }
 
 export interface ScheduleWriteBody {
@@ -25,6 +31,14 @@ export interface ScheduleWriteBody {
   end: string
   allDay: boolean
   memo: string
+  alarm?: {
+    enabled: boolean
+    triggerAt?: string | null
+    beforeMinutes?: number
+    sound: boolean
+    vibrate: boolean
+    speakTitle: boolean
+  }
 }
 
 const pad = (n: number) => String(n).padStart(2, "0")
@@ -94,7 +108,11 @@ export function draftScheduleFromMessage(
 
   const link = messagesHref(message.channel_id, message.id)
   const memo = truncateUtf16(locale === "en" ? `Messenger post: ${link}\n\n${body}` : `메신저 글: ${link}\n\n${body}`, MAX_MEMO_LENGTH)
-  return { title, date: date ?? today, time, memo }
+  return {
+    title, date: date ?? today, time, memo,
+    alarmEnabled: false, alarmBeforeMinutes: 10, alarmTriggerAt: "",
+    alarmSound: true, alarmVibrate: true, alarmSpeakTitle: true,
+  }
 }
 
 /** 초안을 개인 일정 API 몸통으로. 시각 일정은 한 시간짜리(같은 날 23:59 를 넘지 않음). */
@@ -105,7 +123,12 @@ export function scheduleWriteBody(draft: ScheduleDraft, locale: Locale = "ko"): 
   if (!validDate(+draft.date.slice(0, 4), +draft.date.slice(5, 7), +draft.date.slice(8, 10)) || !/^\d{4}-\d{2}-\d{2}$/.test(draft.date)) {
     throw new Error(dict["msg.schedDateFmt"])
   }
-  if (draft.time === null) return { title, start: draft.date, end: draft.date, allDay: true, memo: draft.memo }
+  const alarm = draft.alarmEnabled === true
+    ? (draft.alarmTriggerAt?.trim()
+      ? { enabled: true, triggerAt: draft.alarmTriggerAt.trim(), sound: draft.alarmSound !== false, vibrate: draft.alarmVibrate !== false, speakTitle: draft.alarmSpeakTitle !== false }
+      : { enabled: true, beforeMinutes: draft.alarmBeforeMinutes ?? 10, sound: draft.alarmSound !== false, vibrate: draft.alarmVibrate !== false, speakTitle: draft.alarmSpeakTitle !== false })
+    : undefined
+  if (draft.time === null) return { title, start: draft.date, end: draft.date, allDay: true, memo: draft.memo, ...(alarm ? { alarm } : {}) }
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(draft.time)) throw new Error(dict["msg.schedTimeFmt"])
   const [h, m] = draft.time.split(":").map(Number)
   const endMinutes = Math.min(h * 60 + m + 60, 23 * 60 + 59)
@@ -115,6 +138,7 @@ export function scheduleWriteBody(draft: ScheduleDraft, locale: Locale = "ko"): 
     end: `${draft.date} ${pad(Math.floor(endMinutes / 60))}:${pad(endMinutes % 60)}`,
     allDay: false,
     memo: draft.memo,
+    ...(alarm ? { alarm } : {}),
   }
 }
 

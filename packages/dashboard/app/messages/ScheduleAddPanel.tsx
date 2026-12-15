@@ -86,6 +86,92 @@ export function ScheduleAddPanel({ message, onClose, fetchFn, today }: ScheduleA
           <span className="text-xs text-neutral-400">{t("sched.fieldMemo")}</span>
           <textarea className={`${input} h-28`} value={draft.memo} maxLength={2000} onChange={(e) => set({ memo: e.target.value })} />
         </label>
+        <section data-testid="schedule-alarm-section" aria-label={t("sched.alarmSection")} className="rounded-lg border border-amber-700/60 bg-amber-950/25 p-3 space-y-2">
+          <label className="flex items-center gap-2 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              data-testid="schedule-alarm-enabled"
+              checked={draft.alarmEnabled}
+              onChange={(e) => set({ alarmEnabled: e.target.checked })}
+              className="accent-amber-500 w-4 h-4"
+            />
+            <span className="text-xs font-bold text-amber-200">{t("sched.alarmEnabled")} <span aria-hidden="true">🔔</span></span>
+          </label>
+          {draft.alarmEnabled && (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t("sched.alarmWhen")}>
+                {[0, 10, 15, 30, 60].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    data-testid={`schedule-alarm-preset-${preset}`}
+                    aria-pressed={draft.alarmTriggerAt === "" && draft.alarmBeforeMinutes === preset}
+                    onClick={() => set({ alarmBeforeMinutes: preset, alarmTriggerAt: "" })}
+                    className={`px-2.5 py-1 rounded-md border text-xs font-medium ${
+                      draft.alarmTriggerAt === "" && draft.alarmBeforeMinutes === preset
+                        ? "bg-amber-600 border-amber-400 text-white"
+                        : "bg-neutral-900 border-neutral-700 text-neutral-300"
+                    }`}
+                  >
+                    {preset === 0 ? t("sched.alarmAtStart") : preset === 60 ? t("sched.alarmHourBefore") : `-${preset}${t("sched.alarmMinSuffix")}`}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  data-testid="schedule-alarm-preset-custom"
+                  aria-pressed={draft.alarmTriggerAt !== ""}
+                  onClick={() => set({ alarmTriggerAt: draft.alarmTriggerAt || `${draft.date}T${draft.time ?? "09:00"}` })}
+                  className={`px-2.5 py-1 rounded-md border text-xs font-medium ${
+                    draft.alarmTriggerAt !== ""
+                      ? "bg-amber-600 border-amber-400 text-white"
+                      : "bg-neutral-900 border-neutral-700 text-neutral-300"
+                  }`}
+                >
+                  {t("sched.alarmCustom")}
+                </button>
+              </div>
+              <label className="block text-xs text-neutral-400 space-y-1">
+                <span>{t("sched.alarmCustomLabel")}</span>
+                <input
+                  type="datetime-local"
+                  data-testid="schedule-alarm-trigger-at"
+                  className={input}
+                  value={draft.alarmTriggerAt}
+                  onChange={(e) => set({ alarmTriggerAt: e.target.value })}
+                />
+              </label>
+              <div className="flex flex-wrap items-center gap-3 text-xs text-neutral-200">
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" data-testid="schedule-alarm-sound" checked={draft.alarmSound} onChange={(e) => set({ alarmSound: e.target.checked })} className="accent-amber-500" />
+                  {t("sched.alarmSound")}
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" data-testid="schedule-alarm-vibrate" checked={draft.alarmVibrate} onChange={(e) => set({ alarmVibrate: e.target.checked })} className="accent-amber-500" />
+                  {t("sched.alarmVibrate")}
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" data-testid="schedule-alarm-speak" checked={draft.alarmSpeakTitle} onChange={(e) => set({ alarmSpeakTitle: e.target.checked })} className="accent-amber-500" />
+                  {t("sched.alarmSpeak")}
+                </label>
+              </div>
+              <button
+                type="button"
+                data-testid="schedule-alarm-test-btn"
+                onClick={() => {
+                  try {
+                    void import("../schedule/schedule-alarm").then((m) => m.playTestAlarm({
+                      title: draft.title, sound: draft.alarmSound, vibrate: draft.alarmVibrate,
+                      speakTitle: draft.alarmSpeakTitle, lang: locale,
+                    }))
+                  } catch { /* ignore */ }
+                }}
+                className="px-2.5 py-1 rounded-md border border-amber-600/70 bg-amber-900/40 text-xs font-semibold text-amber-100 min-h-[44px]"
+              >
+                {t("sched.alarmTest")}
+              </button>
+            </div>
+          )}
+        </section>
         <div className="flex items-center gap-2">
           <button
             type="submit"

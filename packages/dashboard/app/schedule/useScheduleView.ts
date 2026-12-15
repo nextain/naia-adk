@@ -12,7 +12,7 @@ import {
   type WorkScheduleFilter,
 } from "./schedule-calendar"
 import {
-  buildInitialPersonalLayerState, emptyFormState, formStateFromItem, personalLayerStateFromResponse,
+  buildInitialPersonalLayerState, emptyAlarmFormState, emptyFormState, formAlarmToInput, formStateFromItem, personalLayerStateFromResponse,
   requestCompanySchedule, shouldDiscardPersonalDraft, type CompanyLayerStatus, type FormState,
   type PersonalLayerState, type ScheduleViewProps,
 } from "./schedule-view-model"
@@ -351,6 +351,7 @@ export function useScheduleView(props: ScheduleViewProps) {
     }
     const start = form.allDay ? form.startDate : `${form.startDate} ${form.startTime || "09:00"}`
     const end = form.allDay ? form.endDate || form.startDate : `${form.endDate || form.startDate} ${form.endTime || form.startTime || "10:00"}`
+    const alarmInput = formAlarmToInput(form.alarm ?? emptyAlarmFormState())
 
     mutationPending.current = true
     const generation = personalRequests.current.begin()
@@ -369,6 +370,7 @@ export function useScheduleView(props: ScheduleViewProps) {
           end,
           allDay: form.allDay,
           memo: form.memo.trim(),
+          ...(alarmInput !== undefined ? { alarm: alarmInput } : isEdit ? { alarm: null } : {}),
         }),
       })
       const data = (await res.json().catch(() => ({}))) as {

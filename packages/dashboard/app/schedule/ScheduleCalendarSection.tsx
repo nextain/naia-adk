@@ -234,10 +234,22 @@ export function ScheduleCalendarSection({ view }: { view: View }) {
                             className="p-2 rounded border border-neutral-800 bg-neutral-950/80 flex items-start justify-between gap-2 text-xs"
                           >
                             <div className="min-w-0">
-                              <div className="font-semibold text-emerald-200 truncate">{item.title}</div>
+                              <div className="font-semibold text-emerald-200 truncate">
+                                {item.alarm?.enabled === true && (
+                                  <span data-testid="schedule-alarm-badge" aria-label="important alarm" className="mr-1">
+                                    🔔
+                                  </span>
+                                )}
+                                {item.title}
+                              </div>
                               <div className="text-[11px] text-neutral-400">
                                 {item.start === item.end ? item.start : `${item.start} ~ ${item.end}`} ·{" "}
                                 {item.allDay ? t("sched.allDay") : t("sched.timed")}
+                                {item.alarm?.enabled === true && (
+                                  <span className="ml-1 text-amber-300">
+                                    · {item.alarm.triggerAt ? item.alarm.triggerAt.replace("T", " ") : item.alarm.beforeMinutes === 0 ? t("sched.alarmAtStart") : `-${item.alarm.beforeMinutes ?? 0}${t("sched.alarmMinSuffix")}`}
+                                  </span>
+                                )}
                               </div>
                               {item.memo && <div className="text-[11px] text-neutral-300 mt-0.5">{item.memo}</div>}
                             </div>

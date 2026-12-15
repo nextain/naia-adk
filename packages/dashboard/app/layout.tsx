@@ -21,6 +21,7 @@ import { buildLocaleInitScript } from "./i18n/index.ts"
 import { getRequestLocale } from "./i18n/server"
 import type { Locale } from "./i18n/types.ts"
 import { loadWorkspaceSettingsSnapshot } from "./workspace-settings"
+import { ScheduleAlarmRunner } from "./schedule/ScheduleAlarmRunner"
 
 export const dynamic = "force-dynamic"
 
@@ -79,6 +80,7 @@ export default async function RootLayout({
           <NextLinkProvider>
             <Nav workspaceDisplayName={workspaceDisplayName} brandLogo={brandLogo} />
             <MainArea>{children}</MainArea>
+            <ScheduleAlarmRunner />
           </NextLinkProvider>
         </NextI18nProvider>
       </body>

@@ -133,6 +133,43 @@ function extractHttpStatus(error: unknown): number | null {
   return Number.isInteger(num) ? num : null
 }
 
+export const SCHEDULE_ALARM_PUSH_TTL_SECONDS = MESSENGER_PUSH_TTL_SECONDS
+
+export interface ScheduleAlarmWebPushPayload {
+  kind: "schedule_alarm"
+  alarmId: string
+  title: string
+  body: string
+  scheduleTitle: string
+  sound: boolean
+  vibrate: boolean
+  speakTitle: boolean
+  url: string
+}
+
+export function buildScheduleAlarmWebPushPayload(input: {
+  alarmId: string
+  scheduleTitle: string
+  startLabel: string
+  triggerLabel?: string | null
+  sound?: boolean
+  vibrate?: boolean
+  speakTitle?: boolean
+}): ScheduleAlarmWebPushPayload {
+  const when = input.triggerLabel?.trim() || input.startLabel
+  return {
+    kind: "schedule_alarm",
+    alarmId: input.alarmId,
+    title: `중요 일정 알림: ${input.scheduleTitle}`,
+    body: `${when} · 출발/중요 알람`,
+    scheduleTitle: input.scheduleTitle,
+    sound: input.sound !== false,
+    vibrate: input.vibrate !== false,
+    speakTitle: input.speakTitle !== false,
+    url: `/schedule?alarm=${encodeURIComponent(input.alarmId)}&speak=1`,
+  }
+}
+
 export class MessengerPushDispatcher {
   private readonly store: MessengerStore
   private readonly env: NodeJS.ProcessEnv

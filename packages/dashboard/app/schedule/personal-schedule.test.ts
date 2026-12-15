@@ -301,3 +301,58 @@ test("dashboard enforces 0700 dir, 0600 file, live vs 30s stale lock, symlink re
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
+
+test("dashboard stores, preserves, and clears the important alarm", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "schedule-alarm-api-"))
+  const opts = { env: { NAIA_SCHEDULE_SINGLE_USER: "person-a" }, dir: path.join(root, "data") }
+  try {
+    const created = await handlePersonalScheduleRequest(
+      makeRequest("POST", await revisionHeaders(new Headers(), opts), {
+        title: "Airport",
+        start: "2026-12-20 09:00",
+        end: "2026-12-20 10:00",
+        allDay: false,
+        memo: "",
+        alarm: { enabled: true, beforeMinutes: 30, sound: true, vibrate: true, speakTitle: true },
+      }),
+      opts,
+    )
+    assert.equal(created.status, 201)
+    const createdBody = await created.json()
+    const id = createdBody.items[0].id
+    assert.deepEqual(createdBody.items[0].alarm, {
+      enabled: true, beforeMinutes: 30, sound: true, vibrate: true, speakTitle: true,
+    })
+    // PUT without an alarm key preserves the existing alarm (legacy beforeMinutes parity).
+    const kept = await handlePersonalScheduleRequest(
+      makeRequest("PUT", await revisionHeaders(new Headers(), opts), {
+        id, title: "Airport Updated", start: "2026-12-20 09:00", end: "2026-12-20 10:00", allDay: false, memo: "",
+      }),
+      opts,
+    )
+    assert.equal(kept.status, 200)
+    assert.deepEqual((await kept.json()).items[0].alarm, createdBody.items[0].alarm)
+    // PUT with an explicit alarm replaces it; invalid alarm input is rejected with 400.
+    const replaced = await handlePersonalScheduleRequest(
+      makeRequest("PUT", await revisionHeaders(new Headers(), opts), {
+        id, title: "Airport Updated", start: "2026-12-20 09:00", end: "2026-12-20 10:00", allDay: false, memo: "",
+        alarm: { enabled: true, triggerAt: "2026-12-20T07:30", sound: false, vibrate: true, speakTitle: true },
+      }),
+      opts,
+    )
+    assert.equal(replaced.status, 200)
+    assert.deepEqual((await replaced.json()).items[0].alarm, {
+      enabled: true, triggerAt: "2026-12-20T07:30", sound: false, vibrate: true, speakTitle: true,
+    })
+    const bad = await handlePersonalScheduleRequest(
+      makeRequest("PUT", await revisionHeaders(new Headers(), opts), {
+        id, title: "Airport Updated", start: "2026-12-20 09:00", end: "2026-12-20 10:00", allDay: false, memo: "",
+        alarm: { enabled: true, triggerAt: "tomorrow morning" },
+      }),
+      opts,
+    )
+    assert.equal(bad.status, 400)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
