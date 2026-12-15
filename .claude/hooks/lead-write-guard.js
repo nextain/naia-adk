@@ -10,6 +10,7 @@
 "use strict";
 
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const { isFileMutationTool, isShellTool } = require("./tool-names.js");
 const { effectiveCommands, parseGnuTargetDirectoryArgs, writtenPaths, interpreterProgram, extractEnvPreloads, isRubyStdlibPreload, gitClauseDirectory, resolvePathWord, SHELLS, SHELL_ALT, checkDetachedWorkerCommand } = require("./lib/effective-argv.js");
@@ -2145,6 +2146,9 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 		let spec = String(fileSpec);
 		if (spec.startsWith("file://")) {
 			try { spec = new URL(spec).pathname; } catch { /* fall through */ }
+		}
+		if (spec.startsWith("~/") || spec.startsWith("~\\")) {
+			spec = path.join(os.homedir(), spec.slice(2));
 		}
 		const dirs = [baseDir, ...(Array.isArray(extraDirs) ? extraDirs.map((d) => path.resolve(baseDir, d)) : [])];
 		for (const curDir of dirs) {
