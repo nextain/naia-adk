@@ -1866,7 +1866,7 @@ function hasEarlierClauseWrite(allClauses, clauseIdx, command) {
 	return false;
 }
 
-function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allClauses = null, clauseIdx = 0, baseCwd = null) {
+function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allClauses = null, clauseIdx = 0, baseCwd = null, lead = null) {
 	const argv = clause.argv || [];
 	const head = path.basename(argv[0] || "");
 	const dir = clause.dir;
@@ -2113,7 +2113,7 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 					if (argv[i] !== "{}") inner.push(argv[i]);
 				}
 				if (inner.length) {
-					t.push(...clauseTargets({ ...clause, argv: inner }, command, depth + 1, seenScripts));
+					t.push(...clauseTargets({ ...clause, argv: inner }, command, depth + 1, seenScripts, null, 0, null, lead));
 					if (isMutatingArgv(inner)) for (const r of effRoots) t.push({ path: r, wholeWorktreeRemove: false });
 				}
 			}
@@ -2131,7 +2131,7 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 		}
 		const inner = argv.slice(k).filter((x) => !/\{\}/.test(x));
 		if (inner.length) {
-			const innerT = clauseTargets({ ...clause, argv: inner }, command, depth + 1, seenScripts);
+			const innerT = clauseTargets({ ...clause, argv: inner }, command, depth + 1, seenScripts, null, 0, null, lead);
 			t.push(...innerT);
 			if (isMutatingArgv(inner)) {
 				const up = upstreamPathsFrom(allClauses, clauseIdx, command);
@@ -2329,6 +2329,8 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 					|| (isJsInterp && isNodeTestFlagBeforeScript(argv) && !hasEarlierClauseWrite(allClauses, clauseIdx, command));
 				if (!loaded) {
 					if (!isTrustedMissing) pushFailClosed();
+				} else if (lead && guard.isAllowedScript(loaded.resolved, lead)) {
+					visitedJs.add(loaded.resolved);
 				} else {
 					visitedJs.add(loaded.resolved);
 					inspectBody(loaded.body, path.dirname(loaded.resolved));
@@ -2407,11 +2409,11 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 	}
 	if (depth < 3) {
 		const sh = localShellScript(argv, dir, abs);
-		if (sh && !seenScripts.has(sh.file)) {
+		if (sh && !seenScripts.has(sh.file) && !(lead && guard.isAllowedScript(sh.file, lead))) {
 			const nextSeen = new Set(seenScripts);
 			nextSeen.add(sh.file);
 			for (const sc of effectiveCommands(sh.text, dir)) {
-				t.push(...clauseTargets(sc, sh.text, depth + 1, nextSeen, null, 0, failClosedPath));
+				t.push(...clauseTargets(sc, sh.text, depth + 1, nextSeen, null, 0, failClosedPath, lead));
 			}
 		}
 	}
@@ -2454,7 +2456,7 @@ function main() {
 			if ((clause.argv || []).some((a) => /lead-guard-exception/.test(a)) && !(clause.argv || []).includes("status")) {
 				block(`[3층 쓰기 막기] 긴급 예외 기록은 ${approverLabel} 허락으로 외부에서 엽니다. 3층은 열거나 닫을 수 없습니다.`, { role: lead.role, session_id: data.session_id, tool, rule: "self:exception-script", command: command.slice(0, 300) });
 			}
-			targets.push(...clauseTargets(clause, command, 0, new Set(), clauses, i, cwd));
+			targets.push(...clauseTargets(clause, command, 0, new Set(), clauses, i, cwd, lead));
 		}
 	} else {
 		const PATH_KEYS = ["file_path", "filePath", "path", "target_file", "filepath", "file", "filename", "notebook_path"];

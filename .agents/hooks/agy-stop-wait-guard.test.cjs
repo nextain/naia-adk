@@ -1,0 +1,289 @@
+#!/usr/bin/env node
+"use strict";
+// agy-stop-wait-guard unit + CLI tests: fail-open Stop decisions, Tier 3 lead
+// gating, 1-shot loop guard, and /proc liveness scanning.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const cp = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const hookPath = path.join(__dirname, "agy-stop-wait-guard.cjs");
+const { evaluate, isProcessRunning } = require(hookPath);
+
+// Outside an interactive Tier 3 agy session the result must not wobble, so
+// every hook invocation runs under a fake bin/agy parent (same pattern as
+// .agents/hooks/agy-pretooluse-adapter.test.cjs). Headless (-p) ancestors are
+// non-leads; interactive ancestors with a role dir are Tier 3 leads.
+const agyScratch = fs.mkdtempSync(path.join(os.tmpdir(), "stop-wait-guard-lead-"));
+const fakeAgy = path.join(agyScratch, "bin/agy");
+fs.mkdirSync(path.dirname(fakeAgy), { recursive: true });
+fs.writeFileSync(fakeAgy, '#!/bin/sh\nnode "$HOOK" < "$INPUT"\n');
+fs.chmodSync(fakeAgy, 0o755);
+test.after(() => fs.rmSync(agyScratch, { recursive: true, force: true }));
+
+const WAIT = "/opt/role/wait.sh"; // Absolute; never spawned in unit tests.
+
+function leadGuardFor(waitScript) {
+	return { leadSession: () => ({ lead: true, cfg: { wait_script: waitScript } }) };
+}
+const nonLeadGuard = { leadSession: () => ({ lead: false, why: "headless worker" }) };
+const throwingGuard = {
+	leadSession: () => {
+		throw new Error("boom");
+	},
+};
+
+function payload(extra = {}) {
+	return {
+		cwd: "/repo",
+		terminationReason: "NO_TOOL_CALL",
+		continuationActive: false,
+		fullyIdle: true,
+		executionNum: 1,
+		conversationId: "conv-test",
+		...extra,
+	};
+}
+
+function assertContinue(out, waitScript) {
+	assert.deepEqual(Object.keys(out).sort(), ["decision", "reason"]);
+	assert.equal(out.decision, "continue");
+	assert.match(out.reason, /agy-stop-wait-guard/);
+	assert.ok(out.reason.includes(waitScript), `reason must name the wait script, got: ${out.reason}`);
+}
+
+test("lead + NO_TOOL_CALL + listener NOT running -> continue with exact keys", () => {
+	const out = evaluate(payload(), { leadGuard: leadGuardFor(WAIT), isRunning: () => false });
+	assertContinue(out, WAIT);
+});
+
+test("lead + listener running -> {} (allow stop)", () => {
+	assert.deepEqual(evaluate(payload(), { leadGuard: leadGuardFor(WAIT), isRunning: () => true }), {});
+});
+
+test("continuationActive true -> {} even when listener is NOT running (1-shot loop guard)", () => {
+	assert.deepEqual(
+		evaluate(payload({ continuationActive: true }), { leadGuard: leadGuardFor(WAIT), isRunning: () => false }),
+		{},
+	);
+});
+
+for (const reason of ["USER_CANCELED", "ERROR", "MAX_INVOCATIONS", "MAX_TOKEN_BUDGET_EXCEEDED"]) {
+	test(`terminationReason ${reason} -> {} even when listener is NOT running`, () => {
+		assert.deepEqual(
+			evaluate(payload({ terminationReason: reason }), { leadGuard: leadGuardFor(WAIT), isRunning: () => false }),
+			{},
+		);
+	});
+}
+
+test("non-lead / headless worker -> {} even when listener is NOT running", () => {
+	assert.deepEqual(evaluate(payload(), { leadGuard: nonLeadGuard, isRunning: () => false }), {});
+});
+
+test("lead-guard failure -> {} (fail open, never trap sessions)", () => {
+	assert.deepEqual(evaluate(payload(), { leadGuard: throwingGuard, isRunning: () => false }), {});
+	assert.deepEqual(evaluate(payload(), { leadGuard: null, isRunning: () => false }), {});
+});
+
+for (const [label, waitScript] of [
+	["missing wait_script", undefined],
+	["empty wait_script", ""],
+	["non-string wait_script", 42],
+	["relative wait_script", "scripts/wait.sh"],
+]) {
+	test(`lead with ${label} -> {} (nothing configured to guard)`, () => {
+		assert.deepEqual(evaluate(payload(), { leadGuard: leadGuardFor(waitScript), isRunning: () => false }), {});
+	});
+}
+
+function makeProcDir(t, procs) {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stop-proc-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	for (const [pid, args] of Object.entries(procs)) {
+		fs.mkdirSync(path.join(dir, pid), { recursive: true });
+		fs.writeFileSync(path.join(dir, pid, "cmdline"), args.join("\0"));
+	}
+	return dir;
+}
+
+test("isProcessRunning matches verbatim argv tokens in a fake procDir", (t) => {
+	const procDir = makeProcDir(t, { 4242: ["bash", WAIT], 7: ["init"] });
+	assert.equal(isProcessRunning(WAIT, { procDir, selfPid: "1" }), true);
+	assert.equal(isProcessRunning("/opt/role/other.sh", { procDir, selfPid: "1" }), false);
+});
+
+test("isProcessRunning skips our own PID and non-numeric entries", (t) => {
+	const procDir = makeProcDir(t, { 4242: ["bash", WAIT] });
+	assert.equal(isProcessRunning(WAIT, { procDir, selfPid: "4242" }), false);
+	const junk = makeProcDir(t, { self: ["bash", WAIT], abc: ["bash", WAIT], "007": ["bash", WAIT] });
+	assert.equal(isProcessRunning(WAIT, { procDir: junk, selfPid: "1" }), false);
+});
+
+test("isProcessRunning returns false for a missing procDir or empty cmdline", (t) => {
+	assert.equal(isProcessRunning(WAIT, { procDir: path.join(os.tmpdir(), "stop-no-such-dir"), selfPid: "1" }), false);
+	const procDir = makeProcDir(t, { 4242: [""] });
+	assert.equal(isProcessRunning(WAIT, { procDir, selfPid: "1" }), false);
+});
+
+test("isProcessRunning matches realpath-equivalent argv tokens (symlink-proof)", (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stop-link-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const real = path.join(dir, "wait.sh");
+	fs.writeFileSync(real, "#!/bin/sh\nsleep 30\n");
+	const link = path.join(dir, "link.sh");
+	fs.symlinkSync(real, link);
+	const procDir = makeProcDir(t, { 4242: ["bash", link] });
+	assert.equal(isProcessRunning(real, { procDir, selfPid: "1" }), true);
+	assert.equal(isProcessRunning(link, { procDir, selfPid: "1" }), true);
+});
+
+test("evaluate honors a fake procDir through opts (no isRunning injection)", (t) => {
+	const procDir = makeProcDir(t, { 4242: ["bash", WAIT] });
+	assert.deepEqual(evaluate(payload(), { leadGuard: leadGuardFor(WAIT), procDir, selfPid: "1" }), {});
+	const empty = makeProcDir(t, { 7: ["init"] });
+	assertContinue(evaluate(payload(), { leadGuard: leadGuardFor(WAIT), procDir: empty, selfPid: "1" }), WAIT);
+});
+
+function setup(t) {
+	const home = fs.mkdtempSync(path.join(os.tmpdir(), "stop-home-"));
+	const geminiConfig = path.join(home, ".gemini", "config");
+	fs.mkdirSync(geminiConfig, { recursive: true });
+	const repo = fs.mkdtempSync(path.join(os.tmpdir(), "stop-repo-"));
+	const env = { ...process.env };
+	delete env.CLAUDE_PROJECT_DIR;
+	t.after(() => {
+		for (const d of [home, repo]) fs.rmSync(d, { recursive: true, force: true });
+	});
+	return { home, geminiConfig, repo, env };
+}
+
+function writeRole(repo, leadGuardCfg) {
+	fs.writeFileSync(path.join(repo, ".naia-role.json"), JSON.stringify({ role: "test-lead", lead_guard: leadGuardCfg }));
+}
+
+function stopPayload(repo, extra = {}) {
+	return {
+		cwd: repo,
+		terminationReason: "NO_TOOL_CALL",
+		continuationActive: false,
+		fullyIdle: true,
+		executionNum: 1,
+		conversationId: "conv-test",
+		...extra,
+	};
+}
+
+let stopSeq = 0;
+function runViaAgy(input, { geminiConfig, env, headless = true, leadCwd = null }) {
+	const file = path.join(agyScratch, `stop-in-${++stopSeq}.json`);
+	fs.writeFileSync(file, typeof input === "string" ? input : JSON.stringify(input));
+	const res = cp.spawnSync(fakeAgy, headless ? ["-p", "work"] : [], {
+		cwd: leadCwd || geminiConfig,
+		env: { ...env, HOOK: hookPath, INPUT: file },
+		encoding: "utf8",
+		timeout: 30000,
+	});
+	assert.equal(res.error, undefined, String(res.error));
+	assert.equal(res.status, 0, res.stderr);
+	return JSON.parse(res.stdout.trim());
+}
+
+test("CLI: Tier 3 lead + listener NOT running -> continue with exact keys, exit 0", (t) => {
+	const { geminiConfig, repo, env } = setup(t);
+	const waitScript = path.join(repo, "scripts", "wait.sh"); // Never created or spawned.
+	writeRole(repo, { enabled: true, wait_script: waitScript });
+	const out = runViaAgy(stopPayload(repo), { geminiConfig, env, headless: false, leadCwd: repo });
+	assertContinue(out, waitScript);
+});
+
+test("CLI: Tier 3 lead + listener running (bash waitScript) -> {}", (t) => {
+	const { geminiConfig, repo, env } = setup(t);
+	const waitScript = path.join(repo, "scripts", "wait.sh");
+	fs.mkdirSync(path.dirname(waitScript), { recursive: true });
+	fs.writeFileSync(waitScript, "#!/bin/sh\nsleep 30\n");
+	fs.chmodSync(waitScript, 0o755);
+	writeRole(repo, { enabled: true, wait_script: waitScript });
+	const child = cp.spawn("bash", [waitScript], { stdio: "ignore", detached: true });
+	child.unref();
+	t.after(() => {
+		try {
+			process.kill(-child.pid);
+		} catch {}
+		try {
+			child.kill("SIGKILL");
+		} catch {}
+	});
+	const out = runViaAgy(stopPayload(repo), { geminiConfig, env, headless: false, leadCwd: repo });
+	assert.deepEqual(out, {});
+});
+
+test("CLI: continuationActive true -> {} (loop guard, exit 0)", (t) => {
+	const { geminiConfig, repo, env } = setup(t);
+	writeRole(repo, { enabled: true, wait_script: path.join(repo, "scripts", "wait.sh") });
+	const out = runViaAgy(stopPayload(repo, { continuationActive: true }), {
+		geminiConfig,
+		env,
+		headless: false,
+		leadCwd: repo,
+	});
+	assert.deepEqual(out, {});
+});
+
+for (const reason of ["USER_CANCELED", "ERROR", "MAX_INVOCATIONS"]) {
+	test(`CLI: terminationReason ${reason} -> {} (exit 0)`, (t) => {
+		const { geminiConfig, repo, env } = setup(t);
+		writeRole(repo, { enabled: true, wait_script: path.join(repo, "scripts", "wait.sh") });
+		const out = runViaAgy(stopPayload(repo, { terminationReason: reason }), {
+			geminiConfig,
+			env,
+			headless: false,
+			leadCwd: repo,
+		});
+		assert.deepEqual(out, {});
+	});
+}
+
+test("CLI: headless agy -p (non-lead) -> {} even with wait_script and no listener", (t) => {
+	const { geminiConfig, repo, env } = setup(t);
+	writeRole(repo, { enabled: true, wait_script: path.join(repo, "scripts", "wait.sh") });
+	const out = runViaAgy(stopPayload(repo), { geminiConfig, env, headless: true });
+	assert.deepEqual(out, {});
+});
+
+test("CLI: missing wait_script -> {} (exit 0)", (t) => {
+	const { geminiConfig, repo, env } = setup(t);
+	writeRole(repo, { enabled: true });
+	const out = runViaAgy(stopPayload(repo), { geminiConfig, env, headless: false, leadCwd: repo });
+	assert.deepEqual(out, {});
+});
+
+test("CLI: malformed stdin JSON -> {} with exit 0 (fail open)", (t) => {
+	const { geminiConfig, env } = setup(t);
+	const res = cp.spawnSync(process.execPath, [hookPath], {
+		input: "not json{",
+		cwd: geminiConfig,
+		env,
+		encoding: "utf8",
+		timeout: 15000,
+	});
+	assert.equal(res.error, undefined, String(res.error));
+	assert.equal(res.status, 0, res.stderr);
+	assert.deepEqual(JSON.parse(res.stdout.trim()), {});
+});
+
+test("CLI: empty stdin -> {} with exit 0 (fail open)", (t) => {
+	const { geminiConfig, env } = setup(t);
+	const res = cp.spawnSync(process.execPath, [hookPath], {
+		input: "",
+		cwd: geminiConfig,
+		env,
+		encoding: "utf8",
+		timeout: 15000,
+	});
+	assert.equal(res.error, undefined, String(res.error));
+	assert.equal(res.status, 0, res.stderr);
+	assert.deepEqual(JSON.parse(res.stdout.trim()), {});
+});

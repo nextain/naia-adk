@@ -1,0 +1,174 @@
+#!/usr/bin/env node
+"use strict";
+/**
+ * agy `Stop` hook — role wait-listener liveness guard.
+ *
+ * Tier 3 lead sessions must keep their role `wait.sh` listener alive across
+ * turns; otherwise wake-ups (new tasks, mentions, replies) are silently lost.
+ * agy's official `Stop` hook runs before a turn ends, so this guard blocks the
+ * stop (forcing one re-entry) when the listener configured at
+ * `.naia-role.json` `lead_guard.wait_script` is not running.
+ *
+ * Stdin JSON: `{ cwd, terminationReason, continuationActive, conversationId, ... }`
+ * Stdout (strict protojson, exit 0 always):
+ *   allow stop: `{}`
+ *   block stop: `{"decision":"continue","reason":"..."}`
+ *
+ * Fail-open everywhere: invalid/empty stdin JSON, non-lead or headless worker
+ * sessions, missing `wait_script`, and any unexpected error all emit `{}` so a
+ * session is never trapped by this hook. Exactly one `continue` per turn is
+ * enforced via `continuationActive` (strict 1-shot loop guard).
+ */
+
+const fs = require("node:fs");
+const path = require("node:path");
+
+const CODE_ROOT = path.resolve(__dirname, "..", "..");
+const LEAD_GUARD_PATH = path.join(CODE_ROOT, ".claude", "hooks", "lib", "lead-guard.js");
+
+/** Best-effort realpath: never throws, falls back to the resolved path. */
+function realPathLoose(target) {
+	try {
+		return fs.realpathSync(target);
+	} catch {}
+	let cur = path.resolve(String(target));
+	const tail = [];
+	try {
+		while (!fs.existsSync(cur) && cur !== path.dirname(cur)) {
+			tail.unshift(path.basename(cur));
+			cur = path.dirname(cur);
+		}
+		return path.join(fs.realpathSync(cur), ...tail);
+	} catch {
+		return path.resolve(String(target));
+	}
+}
+
+function loadLeadGuard() {
+	try {
+		return require(LEAD_GUARD_PATH);
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * True when some process (other than ourselves) has `waitScript` in its
+ * argv — either verbatim or resolving to the same realpath (symlink-proof).
+ * Vanished PIDs and unreadable entries are skipped, never fatal.
+ */
+function isProcessRunning(waitScript, opts = {}) {
+	const procDir = opts.procDir || "/proc";
+	const selfPid = String(opts.selfPid !== undefined && opts.selfPid !== null ? opts.selfPid : process.pid);
+	let entries;
+	try {
+		entries = fs.readdirSync(procDir);
+	} catch {
+		return false;
+	}
+	let want;
+	try {
+		want = realPathLoose(waitScript);
+	} catch {
+		want = String(waitScript);
+	}
+	for (const entry of entries) {
+		if (!/^[1-9][0-9]*$/.test(entry) || entry === selfPid) continue;
+		let args;
+		try {
+			args = fs.readFileSync(path.join(procDir, entry, "cmdline"), "utf8").split("\0");
+		} catch {
+			continue; // PID vanished (or unreadable) between readdir and read.
+		}
+		for (const token of args) {
+			if (!token) continue;
+			try {
+				if (token === waitScript || realPathLoose(token) === want) return true;
+			} catch {
+				// Ignore one bad token; keep scanning the rest.
+			}
+		}
+	}
+	return false;
+}
+
+/**
+ * Pure Stop-hook decision. `opts` supports test injection:
+ * `{ leadGuard, isRunning, procDir, selfPid, env }`.
+ */
+function evaluate(payload, opts = {}) {
+	try {
+		if (payload && typeof payload === "object") {
+			// Never trap canceled/failed/capped turns — only gate clean idle stops.
+			if (typeof payload.terminationReason === "string" && payload.terminationReason !== "NO_TOOL_CALL") return {};
+			// Strict 1-shot loop guard: a hook that already continued this turn must not loop.
+			if (payload.continuationActive === true) return {};
+		}
+		const guard = opts.leadGuard || loadLeadGuard();
+		let r = null;
+		if (guard && typeof guard.leadSession === "function") {
+			const sessionId = (payload && (payload.conversationId || payload.sessionId)) || "";
+			r = guard.leadSession({ cwd: payload && payload.cwd, session_id: sessionId }, opts.env || process.env);
+		}
+		// Tier 2 headless workers/reviewers and non-lead sessions always pass.
+		if (!r || !r.lead) return {};
+		const waitScript = r.cfg && r.cfg.wait_script;
+		if (typeof waitScript !== "string" || !waitScript || !path.isAbsolute(waitScript)) return {};
+		const running =
+			typeof opts.isRunning === "function"
+				? opts.isRunning(waitScript)
+				: isProcessRunning(waitScript, { procDir: opts.procDir, selfPid: opts.selfPid });
+		if (running) return {};
+		return {
+			decision: "continue",
+			reason:
+				"[agy-stop-wait-guard] Role wait listener is not running. Re-arm `bash " +
+				waitScript +
+				"` in the background (IsDaemon=true) before ending the turn.",
+		};
+	} catch {
+		return {}; // Fail open: never trap a session on unexpected errors.
+	}
+}
+
+function emitDecision(out) {
+	if (out && out.decision === "continue" && typeof out.reason === "string") {
+		process.stdout.write(`${JSON.stringify({ decision: "continue", reason: out.reason })}\n`);
+	} else {
+		process.stdout.write("{}\n");
+	}
+}
+
+function main() {
+	let raw = "";
+	try {
+		raw = fs.readFileSync(0, "utf8");
+	} catch {
+		process.stdout.write("{}\n");
+		return;
+	}
+	let payload;
+	try {
+		payload = JSON.parse(raw);
+	} catch {
+		process.stdout.write("{}\n");
+		return;
+	}
+	if (!payload || typeof payload !== "object") {
+		process.stdout.write("{}\n");
+		return;
+	}
+	emitDecision(evaluate(payload));
+}
+
+if (require.main === module) {
+	try {
+		main();
+	} catch {
+		try {
+			process.stdout.write("{}\n");
+		} catch {}
+	}
+}
+
+module.exports = { evaluate, isProcessRunning };
