@@ -12,6 +12,7 @@ import {
   RESERVED_LEDGER_STEMS,
   resolveTimeZone,
   sortWorkLedgerItems,
+  type WorkLedgerGroupSummary,
   type WorkLedgerNormalizedItem,
   type WorkLedgerHostStats,
   type WorkLedgerStatus,
@@ -471,6 +472,7 @@ function summarizePublicLedgerItems(
   items: PublicWorkLedgerItem[],
   liveThreads?: readonly WorkLiveThread[],
 ): WorkLedgerSummary {
+  const byGroup: Record<string, WorkLedgerGroupSummary> = {}
   const summary: WorkLedgerSummary = {
     total: items.length,
     todoCount: 0,
@@ -484,6 +486,7 @@ function summarizePublicLedgerItems(
     dropped: 0,
     overdue: 0,
     processing: 0,
+    byGroup,
   }
   for (const item of items) {
     const status = effectivePortalStatus(item)
@@ -499,6 +502,21 @@ function summarizePublicLedgerItems(
     if (!liveThreads && isProcessingPortalItem(item)) summary.processing++
     if (item.isTodo) summary.todoCount++
     if (item.overdue) summary.overdue++
+    // Same per-group roll-up as core summarizeWorkLedgerItems so
+    // GET /api/portal/ledger always carries summary.byGroup.
+    const groupKey = item.group_id?.trim() || item.role?.trim() || "unknown"
+    const group = byGroup[groupKey] ?? (byGroup[groupKey] = {
+      total: 0,
+      inProgress: 0,
+      pending: 0,
+      interrupted: 0,
+      done: 0,
+    })
+    group.total++
+    if (status === "done" || status === "dropped") group.done++
+    else if (status === "interrupted") group.interrupted++
+    else if (status === "waiting") group.pending++
+    else group.inProgress++
   }
   if (liveThreads) {
     summary.processing = liveThreads.length

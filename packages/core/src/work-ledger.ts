@@ -194,6 +194,15 @@ export interface WorkLedgerNormalizedItem {
   leaseExpiresAt?: string | null
 }
 
+/** Per-group roll-up: `pending` is `waiting`, `done` covers `done`+`dropped`. */
+export interface WorkLedgerGroupSummary {
+  total: number
+  inProgress: number
+  pending: number
+  interrupted: number
+  done: number
+}
+
 export interface WorkLedgerSummary {
   total: number
   todoCount: number
@@ -210,6 +219,9 @@ export interface WorkLedgerSummary {
   dropped: number
   overdue: number
   processing: number
+  // Optional so existing summary literals keep compiling; the loader always
+  // provides it ({} when no items carry a group).
+  byGroup?: Record<string, WorkLedgerGroupSummary>
 }
 
 export interface LoadedWorkLedgers {
@@ -704,6 +716,7 @@ export function summarizeWorkLedgerItems(
     dropped: 0,
     overdue: 0,
     processing: 0,
+    byGroup: {},
   }
   for (const item of items) {
     if (item.status === "waiting") summary.waiting++
@@ -718,6 +731,23 @@ export function summarizeWorkLedgerItems(
     if (!liveThreads && isProcessingWorkLedgerItem(item)) summary.processing++
     if (item.isTodo) summary.todoCount++
     if (item.overdue) summary.overdue++
+    // Server-wide per-group roll-up across ALL items: interrupted stays
+    // separate from inProgress; waiting is pending; done covers done+dropped;
+    // every other active state (open, in_progress, waiting/escalated_human,
+    // review_pending) counts as inProgress so the buckets sum to total.
+    const groupKey = item.group_id?.trim() || item.role?.trim() || "unknown"
+    const group = summary.byGroup![groupKey] ?? (summary.byGroup![groupKey] = {
+      total: 0,
+      inProgress: 0,
+      pending: 0,
+      interrupted: 0,
+      done: 0,
+    })
+    group.total++
+    if (item.status === "done" || item.status === "dropped") group.done++
+    else if (item.status === "interrupted") group.interrupted++
+    else if (item.status === "waiting") group.pending++
+    else group.inProgress++
   }
   if (liveThreads) {
     summary.processing = liveThreads.length

@@ -25,6 +25,8 @@ import {
   isAfterV2Cutover,
   evaluateDiffPolicy,
   upsertWorkLedgerCard,
+  closeWorkLedgerCard,
+  truncLedgerNote,
   receiptKey,
   writeVerifiedReceipt,
   atomicTempName,
@@ -659,6 +661,63 @@ test('upsertWorkLedgerCard uses shared .lock and writes schema accepted by both 
   const loaded2 = JSON.parse(coreOut2);
   assert.deepEqual(loaded2.warnings, []);
   assert.equal(loaded2.count, 1);
+});
+
+// ---------------------------------------------------------------------------
+// Ledger close + note: upsert --note (300 chars), close-ledger-card done/dropped
+// ---------------------------------------------------------------------------
+
+test('upsert stores truncated note and close-ledger-card closes done/dropped (ledger-close)', async () => {
+  const { validateLedger } = await import('../work-ledger/ledger.mjs');
+  const ledgerDir = tmp();
+  const longNote = `n: ${'x'.repeat(500)}`;
+  assert.equal(truncLedgerNote(longNote).length, 300);
+  assert.equal(truncLedgerNote('  hi  '), 'hi');
+
+  await upsertWorkLedgerCard({
+    ledgerDir, role: 'editor', cardId: 'card-note-1', note: longNote,
+  });
+  const ledgerFile = path.join(ledgerDir, 'editor.json');
+  let raw = JSON.parse(fs.readFileSync(ledgerFile, 'utf8'));
+  assert.equal(raw.items[0].note.length, 300);
+  assert.doesNotThrow(() => validateLedger(raw, 'editor'));
+
+  // Re-upsert without a note keeps the existing note.
+  await upsertWorkLedgerCard({ ledgerDir, role: 'editor', cardId: 'card-note-1', attemptId: 'w2' });
+  raw = JSON.parse(fs.readFileSync(ledgerFile, 'utf8'));
+  assert.equal(raw.items[0].note.length, 300);
+
+  // CLI close as done records closed_at and keeps the note.
+  const doneOut = JSON.parse(execFileSync(process.execPath, [
+    CORE_BIN, 'close-ledger-card',
+    '--ledger-dir', ledgerDir, '--role', 'editor', '--card-id', 'card-note-1',
+    '--status', 'done', '--work-dir', '/tmp/w-1',
+  ], { encoding: 'utf8' }));
+  assert.equal(doneOut.ok, true);
+  assert.equal(doneOut.card.status, 'done');
+  assert.ok(Date.parse(doneOut.card.closed_at) > 0);
+  raw = JSON.parse(fs.readFileSync(ledgerFile, 'utf8'));
+  assert.equal(raw.items[0].status, 'done');
+  assert.doesNotThrow(() => validateLedger(raw, 'editor'));
+
+  // CLI close as dropped records the reason; bad status fails closed.
+  await upsertWorkLedgerCard({ ledgerDir, role: 'editor', cardId: 'card-note-2' });
+  const dropOut = JSON.parse(execFileSync(process.execPath, [
+    CORE_BIN, 'close-ledger-card',
+    '--ledger-dir', ledgerDir, '--role', 'editor', '--card-id', 'card-note-2',
+    '--status', 'dropped', '--reason', 'w_retry_exhausted',
+  ], { encoding: 'utf8' }));
+  assert.equal(dropOut.card.status, 'dropped');
+  assert.equal(dropOut.card.close_reason, 'w_retry_exhausted');
+  assert.throws(() => execFileSync(process.execPath, [
+    CORE_BIN, 'close-ledger-card',
+    '--ledger-dir', ledgerDir, '--role', 'editor', '--card-id', 'card-note-2',
+    '--status', 'bogus',
+  ], { encoding: 'utf8' }));
+  await assert.rejects(
+    closeWorkLedgerCard({ ledgerDir, role: 'editor', cardId: 'card-missing', status: 'done' }),
+    (e) => e?.code === 'LEDGER_CARD_NOT_FOUND',
+  );
 });
 
 // ---------------------------------------------------------------------------

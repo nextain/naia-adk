@@ -878,6 +878,15 @@ export function writeVerifiedReceipt({
  * Produces a canonical `version: 1` ledger accepted by both `@naia-adk/core`
  * `loadWorkLedgers` and `scripts/work-ledger/ledger.mjs` `validateLedger`.
  */
+export const LEDGER_NOTE_MAX_CHARS = 300;
+
+/** Trim a ledger note to the shared max length (ASCII-safe: counts UTF-16 units). */
+export function truncLedgerNote(value, maxLen = LEDGER_NOTE_MAX_CHARS) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed;
+}
+
 export async function upsertWorkLedgerCard({
   ledgerDir = process.env.NAIA_WORK_LEDGER_DIR ?? DEFAULT_WORK_LEDGER_DIR,
   role,
@@ -890,6 +899,7 @@ export async function upsertWorkLedgerCard({
   channel = 'pipeline',
   msgId = '',
   parentCardId = null,
+  note = '',
 } = {}) {
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(String(role ?? ''))) {
     throw Object.assign(new Error('invalid role'), { code: 'LEDGER_INVALID_ROLE' });
@@ -897,6 +907,7 @@ export async function upsertWorkLedgerCard({
   if (!cardId || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(String(cardId))) {
     throw Object.assign(new Error('missing or invalid cardId'), { code: 'LEDGER_MISSING_CARD_ID' });
   }
+  const cleanNote = truncLedgerNote(note);
   fs.mkdirSync(ledgerDir, { recursive: true });
   const ledgerPath = path.join(ledgerDir, `${role}.json`);
   return withLedgerLock(ledgerPath, async () => {
@@ -956,12 +967,13 @@ export async function upsertWorkLedgerCard({
         created_at: now,
         updated_at: now,
         checked_at: now,
-        note: '',
+        note: cleanNote,
       };
       ledger.items.push(card);
     } else {
       card.card_kind = 'task_worker';
       card.require_review = true;
+      if (cleanNote) card.note = cleanNote;
       card.current_attempt_id = String(attemptId);
       if (card.due === null && card.schedule_type !== 'ongoing' && card.schedule_type !== 'undecided') {
         card.schedule_type = 'undecided';
@@ -975,6 +987,62 @@ export async function upsertWorkLedgerCard({
       card.checked_at = now;
     }
     await atomicLedgerJson(ledgerPath, ledger, { mode: 0o660 });
+    return { ledgerPath, card };
+  });
+}
+
+export const LEDGER_CLOSE_STATUSES = Object.freeze(['done', 'dropped']);
+
+/**
+ * Terminally close a pipeline `task_worker` card (`done` on success,
+ * `dropped` on failure) under the shared flock lock (`${ledgerPath}.lock`),
+ * atomically persisting `status`, `closed_at`, `updated_at`, and `note`
+ * with mode 0660. `note`/`reason` are trimmed to 300 chars; an empty note
+ * keeps the existing card note.
+ */
+export async function closeWorkLedgerCard({
+  ledgerDir = process.env.NAIA_WORK_LEDGER_DIR ?? DEFAULT_WORK_LEDGER_DIR,
+  role,
+  cardId,
+  status,
+  reason = '',
+  workDir = '',
+  note = '',
+} = {}) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(String(role ?? ''))) {
+    throw Object.assign(new Error('invalid role'), { code: 'LEDGER_INVALID_ROLE' });
+  }
+  if (!cardId || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(String(cardId))) {
+    throw Object.assign(new Error('missing or invalid cardId'), { code: 'LEDGER_MISSING_CARD_ID' });
+  }
+  if (status !== 'done' && status !== 'dropped') {
+    throw Object.assign(new Error('status must be done|dropped'), { code: 'LEDGER_INVALID_CLOSE_STATUS' });
+  }
+  fs.mkdirSync(ledgerDir, { recursive: true });
+  const ledgerPath = path.join(ledgerDir, `${role}.json`);
+  return withLedgerLock(ledgerPath, async () => {
+    if (!fs.existsSync(ledgerPath)) {
+      throw Object.assign(new Error(`no ledger for role ${role}`), { code: 'LEDGER_CARD_NOT_FOUND' });
+    }
+    const parsed = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
+    if (!parsed || parsed.version !== 1 || parsed.role !== role || !Array.isArray(parsed.items)) {
+      throw Object.assign(new Error(`invalid existing ledger schema for ${role}`), { code: 'LEDGER_INVALID_SCHEMA' });
+    }
+    const card = parsed.items.find((i) => i && i.id === cardId);
+    if (!card) {
+      throw Object.assign(new Error(`card ${cardId} not found`), { code: 'LEDGER_CARD_NOT_FOUND' });
+    }
+    const now = new Date().toISOString();
+    card.status = status;
+    card.closed_at = now;
+    card.updated_at = now;
+    card.checked_at = now;
+    const cleanNote = truncLedgerNote(note);
+    if (cleanNote) card.note = cleanNote;
+    const cleanReason = truncLedgerNote(reason);
+    if (cleanReason) card.close_reason = cleanReason;
+    if (workDir) card.work_dir = String(workDir);
+    await atomicLedgerJson(ledgerPath, parsed, { mode: 0o660 });
     return { ledgerPath, card };
   });
 }
@@ -1604,6 +1672,21 @@ async function runCli(argv) {
         channel: opts.channel ?? 'pipeline',
         msgId: opts['msg-id'] ?? '',
         parentCardId: opts['parent-card-id'] || null,
+        note: opts.note ?? '',
+      });
+      console.log(JSON.stringify({ ok: true, ...res }));
+      process.exit(0);
+      break;
+    }
+    case 'close-ledger-card': {
+      const res = await closeWorkLedgerCard({
+        ledgerDir: opts['ledger-dir'] ?? process.env.NAIA_WORK_LEDGER_DIR ?? DEFAULT_WORK_LEDGER_DIR,
+        role: opts.role,
+        cardId: opts['card-id'],
+        status: opts.status,
+        reason: opts.reason ?? '',
+        workDir: opts['work-dir'] ?? '',
+        note: opts.note ?? '',
       });
       console.log(JSON.stringify({ ok: true, ...res }));
       process.exit(0);
@@ -1781,7 +1864,7 @@ async function runCli(argv) {
       break;
     }
     default: {
-      console.error('usage: pipeline-core.mjs {parse-brief|verdict|adjudicate-design|check-r2-scope|evaluate-design-loop|write-receipt|upsert-ledger-card|validate-deploy|sanitize|check-deps|check-diff-policy|snapshot-freeze|build-review-prompt|spec-back} [...]');
+      console.error('usage: pipeline-core.mjs {parse-brief|verdict|adjudicate-design|check-r2-scope|evaluate-design-loop|write-receipt|upsert-ledger-card|close-ledger-card|validate-deploy|sanitize|check-deps|check-diff-policy|snapshot-freeze|build-review-prompt|spec-back} [...]');
       process.exit(2);
     }
   }

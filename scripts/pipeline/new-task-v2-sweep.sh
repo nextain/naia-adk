@@ -292,7 +292,16 @@ cmd_finalize() {
   fi
   crash_after 3
 
-  # (d) mark finalization complete only after (a)(b)(c) all verified
+  # (d) close the canonical ledger card as dropped (best effort; never fails finalize).
+  fin_card="$(json_prop "$workdir/.launch/meta.json" card_id)"
+  if [[ -n "$fin_card" ]]; then
+    node "$SCRIPT_DIR/pipeline-core.mjs" close-ledger-card \
+      --ledger-dir "${meta_ledger:-${NAIA_WORK_LEDGER_DIR:-/var/lib/nextain-ax-portal/work-ledger}}" \
+      --role "$role" --card-id "$fin_card" --status dropped --reason "$reason" \
+      --work-dir "$workdir" >/dev/null 2>&1 || true
+  fi
+
+  # (e) mark finalization complete only after (a)(b)(c) all verified
   if [[ -f "$terminal" ]] && [[ -f "$root/inbox-v2/failed/$work_id.json" ]] \
     && { [[ -f "$wake_dir/$fail_file" || -f "$ack" || -f "$wake_dir/.archived/$fail_file" ]]; }; then
     TERMINAL_PATH="$terminal" /usr/bin/env node -e '
@@ -494,6 +503,22 @@ cmd_sweep() {
         fs.writeFileSync(process.argv[1], JSON.stringify(obj, null, 2) + "\n");
       ' "$terminal_tmp"
       mv -f "$terminal_tmp" "$workdir/.pipeline-terminal.json"
+      # Close the canonical ledger card as done (best effort; never fails sweep).
+      local done_card done_ledger
+      done_card="$(json_field "$env_file" card_id)"
+      if [[ -z "$done_card" && -f "$workdir/.launch/meta.json" ]]; then
+        done_card="$(json_prop "$workdir/.launch/meta.json" card_id)"
+      fi
+      done_ledger="$(json_field "$env_file" ledger_dir)"
+      if [[ -z "$done_ledger" && -f "$workdir/.launch/meta.json" ]]; then
+        done_ledger="$(json_prop "$workdir/.launch/meta.json" ledger_dir)"
+      fi
+      if [[ -n "$done_card" ]]; then
+        node "$SCRIPT_DIR/pipeline-core.mjs" close-ledger-card \
+          --ledger-dir "${done_ledger:-${NAIA_WORK_LEDGER_DIR:-/var/lib/nextain-ax-portal/work-ledger}}" \
+          --role "$role" --card-id "$done_card" --status done \
+          --work-dir "$workdir" >/dev/null 2>&1 || true
+      fi
       finalized=$((finalized + 1))
       continue
     fi

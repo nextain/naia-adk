@@ -150,6 +150,10 @@ describe("work-ledger core loader", () => {
       dropped: 0,
       overdue: 2,
       processing: 0,
+      byGroup: {
+        minho: { total: 3, inProgress: 2, pending: 0, interrupted: 0, done: 1 },
+        jina: { total: 1, inProgress: 1, pending: 0, interrupted: 0, done: 0 },
+      },
     })
 
     // Overdue active items sorted by earliest due first

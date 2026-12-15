@@ -371,8 +371,26 @@ if [[ -f "$LEDGER_MJS" && ( -n "${NAIA_WORK_LEDGER_CONFIG:-}" || -f "$WORK_ROOT/
   if [[ -n "${NAIA_WORK_LEDGER_CONFIG:-}" ]]; then LEDGER_ARGS+=(--config "$NAIA_WORK_LEDGER_CONFIG"); fi
   NAIA_WORK_LEDGER_DIR="$LEDGER_DIR" node "$LEDGER_MJS" "${LEDGER_ARGS[@]}" >/dev/null 2>&1 || true
 fi
+# Derive a concise summary note (<= 240 chars) from the sanitized brief
+# body: skip the header block (up to the first blank line), collapse
+# whitespace, and truncate. Empty when the brief carries headers only.
+NOTE=""
+if [[ -f "$W/.launch/brief" ]]; then
+  NOTE="$(node -e '
+    const fs = require("fs");
+    try {
+      const text = fs.readFileSync(process.argv[1], "utf8");
+      const lines = String(text).split("\n");
+      let i = 0;
+      while (i < lines.length && lines[i].trim() !== "") i += 1;
+      const body = lines.slice(i).join(" ").replace(/\s+/g, " ").trim();
+      process.stdout.write(body.slice(0, 240));
+    } catch {}
+  ' "$W/.launch/brief" 2>/dev/null || true)"
+fi
 UPSERT_ARGS=(upsert-ledger-card --ledger-dir "$LEDGER_DIR" --role "$ROLE" --card-id "$CARD" --attempt-id "$ATTEMPT_ID" --title "${TITLE:-$WORK_ID}" --stage "$STAGE" --work-id "$WORK_ID" --work-dir "$W" --channel "${ORIGIN_CH:-pipeline}" --msg-id "${ORIGIN_MSG:-$CARD}")
 if [[ -n "$PARENT_CARD_ID" ]]; then UPSERT_ARGS+=(--parent-card-id "$PARENT_CARD_ID"); fi
+if [[ -n "$NOTE" ]]; then UPSERT_ARGS+=(--note "$NOTE"); fi
 if ! node "$SCRIPT_DIR/pipeline-core.mjs" "${UPSERT_ARGS[@]}" >/dev/null; then
   echo "result: failed work_id=$WORK_ID reason=LEDGER_CARD_REGISTER_FAILED" >&2
   exit 1
