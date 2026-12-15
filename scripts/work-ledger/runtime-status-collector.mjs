@@ -748,11 +748,22 @@ export function collectHostStats(nowIso = new Date().toISOString(), options = {}
 }
 
 function probeSystemdUnits() {
+  if (process.platform !== "linux") {
+    return { ok: true, units: [], showBlocks: [] }
+  }
+  const env = { ...process.env }
+  if (typeof process.getuid === "function") {
+    const xdg = env.XDG_RUNTIME_DIR || `/run/user/${process.getuid()}`
+    env.XDG_RUNTIME_DIR = xdg
+    if (!env.DBUS_SESSION_BUS_ADDRESS) {
+      env.DBUS_SESSION_BUS_ADDRESS = `unix:path=${xdg}/bus`
+    }
+  }
   try {
     const listOut = execFileSync(
       "systemctl",
-      ["list-units", "--type=service,scope", "--state=running", "--no-legend", "--no-pager", "--plain"],
-      { encoding: "utf8", timeout: 5000 },
+      ["--user", "list-units", "--type=service,scope", "--state=running", "--no-legend", "--no-pager", "--plain"],
+      { encoding: "utf8", timeout: 5000, env },
     )
     const units = parseSystemctlUnits(listOut)
     if (units.length === 0) {
@@ -760,8 +771,8 @@ function probeSystemdUnits() {
     }
     const showOut = execFileSync(
       "systemctl",
-      ["show", "--no-pager", "--property=Id,Description,ExecMainStartTimestamp,MemoryCurrent,MainPID", ...units],
-      { encoding: "utf8", timeout: 5000 },
+      ["--user", "show", "--no-pager", "--property=Id,Description,ExecMainStartTimestamp,MemoryCurrent,MainPID", ...units],
+      { encoding: "utf8", timeout: 5000, env },
     )
     return { ok: true, units, showBlocks: parseSystemctlShowBlocks(showOut) }
   } catch {
