@@ -209,7 +209,7 @@ describe("세 겹(개인 일정 · 그룹 작업 일정 · 마일스톤) 켜고 
   it("네 겹(개인 · 그룹 작업 문서 · 마일스톤 · 실행 대기열)을 각각 켜고 끌 때 선택된 겹만 달력 칸에 나타난다", () => {
     const extracted = extractBoardSchedule(sampleSnapshot, "2026-10-22")
 
-    // 0) 기본 층(personal+milestone ON, work/company/queue OFF)에서는 작업·큐 항목이 달력에 배치되지 않는다
+    // 0) 기본 층(personal ONLY, milestone/work/company/queue OFF)에서는 마일스톤·작업·큐 항목이 달력에 배치되지 않는다
     const defaultPlaced = placeScheduleOnCalendar(baseCells, {
       layers: DEFAULT_SCHEDULE_LAYERS,
       personalItems: samplePersonal,
@@ -219,7 +219,7 @@ describe("세 겹(개인 일정 · 그룹 작업 일정 · 마일스톤) 켜고 
     const oct21Default = defaultPlaced.find((c) => c.date === "2026-10-21")!.events
     assert.deepEqual(
       oct21Default.map((e) => e.layer),
-      ["milestone", "personal"],
+      ["personal"],
     )
 
     // 1) 큐까지 모두 켠 상태: 10/21 칸에 마일스톤 + 개인 + 큐 작업 3개가 모두 들어간다
@@ -270,32 +270,32 @@ describe("세 겹(개인 일정 · 그룹 작업 일정 · 마일스톤) 켜고 
     writeStoredCalendarUnit("week", store)
     assert.equal(readStoredCalendarUnit(store), "week")
 
-    // 저장값이 비어 있으면 personal/milestone 만 켜진 기본값(company/work 끔, queue 끔)으로 시작한다
+    // 저장값이 비어 있으면 personal 만 켜진 기본값(milestone/company/work 끔, queue 끔)으로 시작한다
     assert.deepEqual(readStoredScheduleLayers(store), {
       personal: true,
       company: false,
       work: false,
-      milestone: true,
+      milestone: false,
       queue: false,
     })
 
     // 예전 저장값(company/queue 키 없음)을 읽으면 company: false, work: false, queue: false 로 시작한다
-    store.setItem(SCHEDULE_LAYERS_STORAGE_KEY, JSON.stringify({ personal: true, work: false, milestone: true }))
+    store.setItem(SCHEDULE_LAYERS_STORAGE_KEY, JSON.stringify({ personal: true, work: false, milestone: false }))
     assert.deepEqual(readStoredScheduleLayers(store), {
       personal: true,
       company: false,
       work: false,
-      milestone: true,
+      milestone: false,
       queue: false,
     })
 
     // company: false, queue: true 저장 후 읽기
-    writeStoredScheduleLayers({ personal: true, company: false, work: false, milestone: true, queue: true }, store)
+    writeStoredScheduleLayers({ personal: true, company: false, work: false, milestone: false, queue: true }, store)
     assert.deepEqual(readStoredScheduleLayers(store), {
       personal: true,
       company: false,
       work: false,
-      milestone: true,
+      milestone: false,
       queue: true,
     })
 
@@ -318,7 +318,7 @@ describe("세 겹(개인 일정 · 그룹 작업 일정 · 마일스톤) 켜고 
       personal: true,
       company: false,
       work: false,
-      milestone: true,
+      milestone: false,
       queue: false,
     })
     assert.equal(readStoredShowRegular(throwingStore), false)

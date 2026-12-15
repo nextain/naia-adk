@@ -12,6 +12,7 @@ import {
   decisionStatusBadgeClass,
   displayDecisionId,
   fetchDecisions,
+  formatDecisionTimestamp,
   isApprovalInvalidatedError,
   postDecisionComment,
   resolveDecisionItem,
@@ -82,6 +83,12 @@ function DecisionsRow({
   const docLink = item.kind === "approval" || item.kind === "work" ? decisionDocHref(item) : null
   const approvalCode = item.kind === "approval" ? extractDecisionApprovalCode(item) : null
   const displayId = item.displayId ?? displayDecisionId(item)
+  const requestIso = item.createdAt ?? item.updatedAt
+  const requestLabel = formatDecisionTimestamp(requestIso)
+  const updatedLabel =
+    item.updatedAt && item.createdAt && item.updatedAt !== item.createdAt
+      ? formatDecisionTimestamp(item.updatedAt)
+      : null
   const isPendingApproval = item.kind === "approval" && item.status === "pending"
   const handleCopyId = async () => {
     const ok = await copyTextToClipboard(displayId)
@@ -115,6 +122,17 @@ function DecisionsRow({
         <span className="min-w-0 flex-1 truncate text-sm font-medium text-white" title={item.title}>
           {item.title}
         </span>
+        {requestLabel && (
+          <time
+            dateTime={requestIso ?? undefined}
+            title={requestIso ?? undefined}
+            data-testid={`decision-page-time-${item.id}`}
+            className="shrink-0 text-xs font-medium text-neutral-300 tabular-nums"
+          >
+            {requestLabel}
+            {updatedLabel ? ` · ${updatedLabel}` : ""}
+          </time>
+        )}
         <button
           type="button"
           data-testid={`decision-copy-id-${item.id}`}
@@ -163,7 +181,7 @@ function DecisionsRow({
         <span>{item.kind}</span>
         {item.actor && <span>{item.actor}</span>}
         {item.method && <span className="font-mono">{item.method}</span>}
-        {item.updatedAt && <span>{new Date(item.updatedAt).toLocaleString()}</span>}
+        {updatedLabel && <span className="tabular-nums">{updatedLabel}</span>}
       </div>
       <div className="flex flex-wrap items-center gap-2 pt-1">
         {docLink &&

@@ -2,8 +2,10 @@
 //
 // Boots the REAL dashboard (`next dev`) and drives system Chrome over CDP with
 // Fetch-level API mocks. Verifies BOTH `/schedule` and `/messages` (Workspace
-// `일정` tab) default to personal + milestone ON only, and that toggling
-// company/work/queue (resp. agent/group/all) reveals items immediately.
+// `일정` tab) default to personal ONLY, and that toggling milestone/
+// company/work/queue (resp. milestone/agent/group/all) reveals items
+// immediately. Also verifies the WorkspaceDrawer `결재` tab renders visible
+// MM/DD HH:mm request timestamps on approval cards.
 // NEVER a hand-written HTML replica.
 //
 // Runs only when `NAIA_BROWSER_UT=1` (and a Chrome binary exists); otherwise it
@@ -141,6 +143,28 @@ const BOARD_BODY = {
   ],
 };
 const MESSENGER_CHANNELS = [{ id: "work", name: "업무-요청", kind: "channel", visibility: "public", unread: 0 }];
+const DECISIONS_BODY = {
+  pending: [
+    {
+      id: "ut-dec-1",
+      decisionId: "MAIL-UT0001",
+      kind: "approval",
+      status: "pending",
+      title: "UT 결재 요청",
+      detail: "UT 승인 요청 본문",
+      source: "messenger:업무-요청",
+      path: null,
+      url: null,
+      actor: "alpha",
+      method: "approval-code",
+      createdAt: "2026-12-16T06:42:00+09:00",
+      updatedAt: "2026-12-16T06:42:00+09:00",
+    },
+  ],
+  history: [],
+  counts: { total: 1, approvals: 1, workWaits: 0, publish: 0 },
+  warnings: [],
+};
 
 const b64 = (obj: unknown) => Buffer.from(JSON.stringify(obj)).toString("base64");
 function mockFor(url: string, method: string): { code: number; body: string } | null {
@@ -166,7 +190,7 @@ function mockFor(url: string, method: string): { code: number; body: string } | 
     return { code: 200, body: b64({ configured: false, available: false, items: [] }) };
   }
   if (p === "/api/portal/schedule/company" && method === "GET") return { code: 200, body: b64(COMPANY_BODY) };
-  if (p === "/api/portal/decisions" && method === "GET") return { code: 200, body: b64({ pending: [], history: [] }) };
+  if (p === "/api/portal/decisions" && method === "GET") return { code: 200, body: b64(DECISIONS_BODY) };
   if (p === "/api/portal" && method === "GET") return { code: 200, body: b64({ board: { port: 1 } }) };
   if (p === "/board-schedule" && method === "GET") return { code: 200, body: b64(BOARD_BODY) };
   if (p === "/schedule-personal" && method === "GET") return { code: 200, body: b64(PERSONAL_BODY) };
@@ -245,8 +269,8 @@ async function waitServerReady(port: number, timeoutMs: number): Promise<void> {
   }
 }
 
-describe("schedule default layers personal+milestone (real Chrome browser UT)", () => {
-  it("verifies /schedule + /messages workspace schedule defaults and toggles", { timeout: 2400000 }, async () => {
+describe("schedule default layers personal-only (real Chrome browser UT)", () => {
+  it("verifies /schedule + /messages workspace schedule defaults, toggles, and decision timestamps", { timeout: 2400000 }, async () => {
     if (process.env.NAIA_BROWSER_UT !== "1") {
       console.log("skip: set NAIA_BROWSER_UT=1 to run the real Chrome browser UT");
       return;
@@ -415,21 +439,26 @@ describe("schedule default layers personal+milestone (real Chrome browser UT)", 
         try {
           await waitFor(ws, `async () => !!document.querySelector('[data-testid="schedule-layer-personal"]')`, 180000, "schedule layer toggles");
           await waitFor(ws, hasText("UT 개인 검진"), 120000, "personal event renders");
-          await waitFor(ws, hasText("UT 마일스톤"), 120000, "milestone event renders");
           check("schedule/desktop: personal layer ON by default", (await evaluate(ws, pressed("schedule-layer-personal"))) === "true");
-          check("schedule/desktop: milestone layer ON by default", (await evaluate(ws, pressed("schedule-layer-milestone"))) === "true");
+          check("schedule/desktop: milestone layer OFF by default", (await evaluate(ws, pressed("schedule-layer-milestone"))) === "false");
           check("schedule/desktop: company layer OFF by default", (await evaluate(ws, pressed("schedule-layer-company"))) === "false");
           check("schedule/desktop: work layer OFF by default", (await evaluate(ws, pressed("schedule-layer-work"))) === "false");
           check("schedule/desktop: queue layer OFF by default", (await evaluate(ws, pressed("schedule-layer-queue"))) === "false");
           check("schedule/desktop: personal event visible", await evaluate(ws, hasText("UT 개인 검진")));
-          check("schedule/desktop: milestone event visible", await evaluate(ws, hasText("UT 마일스톤")));
+          check("schedule/desktop: milestone event hidden", !(await evaluate(ws, hasText("UT 마일스톤"))));
           check("schedule/desktop: company event hidden", !(await evaluate(ws, hasText("UT 전사 회의"))));
           check("schedule/desktop: work event hidden", !(await evaluate(ws, hasText("UT 작업 문서"))));
           check("schedule/desktop: queue event hidden", !(await evaluate(ws, hasText("UT 대기 작업"))));
           const v1 = await evaluate(ws, `async () => localStorage.getItem('portal.schedule.layers.v1')`);
           check("schedule/desktop: legacy v1 key untouched", v1 === null, `v1=${JSON.stringify(v1)}`);
+          const v2legacy = await evaluate(ws, `async () => localStorage.getItem('portal.schedule.layers.v2')`);
+          check("schedule/desktop: legacy v2 key untouched", v2legacy === null, `v2=${JSON.stringify(v2legacy)}`);
           await png(ws, "schedule-desktop-01-default.png");
 
+          await click(ws, "schedule-layer-milestone");
+          check("schedule/desktop: milestone toggle flips ON", (await evaluate(ws, pressed("schedule-layer-milestone"))) === "true");
+          await waitFor(ws, hasText("UT 마일스톤"), 15000, "milestone event reveals");
+          check("schedule/desktop: milestone event reveals immediately", await evaluate(ws, hasText("UT 마일스톤")));
           await click(ws, "schedule-layer-company");
           check("schedule/desktop: company toggle flips ON", (await evaluate(ws, pressed("schedule-layer-company"))) === "true");
           await waitFor(ws, hasText("UT 전사 회의"), 15000, "company event reveals");
@@ -440,8 +469,8 @@ describe("schedule default layers personal+milestone (real Chrome browser UT)", 
           await click(ws, "schedule-layer-queue");
           await waitFor(ws, hasText("UT 대기 작업"), 15000, "queue event reveals");
           check("schedule/desktop: queue event reveals immediately", await evaluate(ws, hasText("UT 대기 작업")));
-          const v2 = await evaluate(ws, `async () => localStorage.getItem('portal.schedule.layers.v2')`);
-          check("schedule/desktop: v2 key persists toggles", typeof v2 === "string" && v2.includes('"company":true'), `v2=${String(v2).slice(0, 160)}`);
+          const v3 = await evaluate(ws, `async () => localStorage.getItem('portal.schedule.layers.v3')`);
+          check("schedule/desktop: v3 key persists toggles", typeof v3 === "string" && v3.includes('"company":true'), `v3=${String(v3).slice(0, 160)}`);
           check("schedule/desktop: no horizontal overflow", (await evaluate(ws, noOverflow)) === true);
           await png(ws, "schedule-desktop-02-all-on.png");
         } finally {
@@ -455,19 +484,22 @@ describe("schedule default layers personal+milestone (real Chrome browser UT)", 
         try {
           await waitFor(ws, `async () => !!document.querySelector('[data-testid="schedule-layer-personal"]')`, 180000, "mobile schedule toggles");
           await waitFor(ws, hasText("UT 개인 검진"), 120000, "mobile personal event");
-          check("schedule/mobile: personal+milestone ON by default",
+          check("schedule/mobile: personal ON by default",
             (await evaluate(ws, pressed("schedule-layer-personal"))) === "true" &&
-            (await evaluate(ws, pressed("schedule-layer-milestone"))) === "true");
-          check("schedule/mobile: company+work+queue OFF by default",
+            (await evaluate(ws, pressed("schedule-layer-milestone"))) === "false");
+          check("schedule/mobile: milestone+company+work+queue OFF by default",
             (await evaluate(ws, pressed("schedule-layer-company"))) === "false" &&
             (await evaluate(ws, pressed("schedule-layer-work"))) === "false" &&
             (await evaluate(ws, pressed("schedule-layer-queue"))) === "false");
-          check("schedule/mobile: only personal+milestone visible",
+          check("schedule/mobile: only personal visible",
             (await evaluate(ws, hasText("UT 개인 검진"))) === true &&
-            (await evaluate(ws, hasText("UT 마일스톤"))) === true &&
+            (await evaluate(ws, hasText("UT 마일스톤"))) === false &&
             (await evaluate(ws, hasText("UT 전사 회의"))) === false &&
             (await evaluate(ws, hasText("UT 작업 문서"))) === false &&
             (await evaluate(ws, hasText("UT 대기 작업"))) === false);
+          await click(ws, "schedule-layer-milestone");
+          await waitFor(ws, hasText("UT 마일스톤"), 15000, "mobile milestone reveals");
+          check("schedule/mobile: milestone reveals on toggle", await evaluate(ws, hasText("UT 마일스톤")));
           await click(ws, "schedule-layer-work");
           await waitFor(ws, hasText("UT 작업 문서"), 15000, "mobile work reveals");
           check("schedule/mobile: work reveals on toggle", await evaluate(ws, hasText("UT 작업 문서")));
@@ -493,50 +525,68 @@ describe("schedule default layers personal+milestone (real Chrome browser UT)", 
           await waitFor(ws, `async () => !!document.querySelector('[data-testid="workspace-schedule-filter-personal"]')`, 60000, `${tag} schedule filter`);
           await waitFor(ws, hasText("UT 개인 검진"), 120000, `${tag} personal renders`);
           check(`${tag}: personal chip ON by default`, (await evaluate(ws, pressed("workspace-schedule-filter-personal"))) === "true");
-          check(`${tag}: milestone chip ON by default`, (await evaluate(ws, pressed("workspace-schedule-filter-milestone"))) === "true");
+          check(`${tag}: milestone chip OFF by default`, (await evaluate(ws, pressed("workspace-schedule-filter-milestone"))) === "false");
           check(`${tag}: agent chip OFF by default`, (await evaluate(ws, pressed("workspace-schedule-filter-agent"))) === "false");
           check(`${tag}: group chip OFF by default`, (await evaluate(ws, pressed("workspace-schedule-filter-group"))) === "false");
           check(`${tag}: all chip OFF by default`, (await evaluate(ws, pressed("workspace-schedule-filter-all"))) === "false");
           check(`${tag}: personal visible`, await evaluate(ws, hasText("UT 개인 검진")));
-          check(`${tag}: milestone visible`, await evaluate(ws, hasText("UT 출시 마일스톤")));
+          check(`${tag}: milestone hidden`, !(await evaluate(ws, hasText("UT 출시 마일스톤"))));
           check(`${tag}: agent hidden`, !(await evaluate(ws, hasText("UT 에이전트 점검"))));
           check(`${tag}: company hidden`, !(await evaluate(ws, hasText("UT 전사 회의"))));
           const wv1 = await evaluate(ws, `async () => localStorage.getItem('portal.workspace.scheduleLayers.v1')`);
-          check(`${tag}: no stored layers before toggle`, wv1 === null, `stored=${JSON.stringify(wv1)}`);
+          check(`${tag}: legacy v1 key untouched`, wv1 === null, `stored=${JSON.stringify(wv1)}`);
           await png(ws, `messages-${tag}-01-default.png`);
 
-          // `all` from the default (personal+milestone) turns all 4 ON at once.
+          // `all` from the personal-only default turns all 4 ON at once.
           await click(ws, "workspace-schedule-filter-all");
           check(`${tag}: all chip ON after click`, (await evaluate(ws, pressed("workspace-schedule-filter-all"))) === "true");
           await waitFor(ws, hasText("UT 에이전트 점검"), 15000, `${tag} agent visible with all ON`);
           await waitFor(ws, hasText("UT 전사 회의"), 15000, `${tag} company visible with all ON`);
+          await waitFor(ws, hasText("UT 출시 마일스톤"), 15000, `${tag} milestone visible with all ON`);
           check(`${tag}: everything visible with all ON`,
             (await evaluate(ws, hasText("UT 개인 검진"))) === true &&
             (await evaluate(ws, hasText("UT 출시 마일스톤"))) === true &&
             (await evaluate(ws, hasText("UT 에이전트 점검"))) === true &&
             (await evaluate(ws, hasText("UT 전사 회의"))) === true);
-          // Clicking `all` again resets back to the personal+milestone default.
+          // Clicking `all` again resets back to the personal-only default.
           await click(ws, "workspace-schedule-filter-all");
-          check(`${tag}: all resets to personal+milestone`,
+          check(`${tag}: all resets to personal-only`,
             (await evaluate(ws, pressed("workspace-schedule-filter-all"))) === "false" &&
             (await evaluate(ws, pressed("workspace-schedule-filter-personal"))) === "true" &&
-            (await evaluate(ws, pressed("workspace-schedule-filter-milestone"))) === "true" &&
+            (await evaluate(ws, pressed("workspace-schedule-filter-milestone"))) === "false" &&
             (await evaluate(ws, pressed("workspace-schedule-filter-agent"))) === "false" &&
             (await evaluate(ws, pressed("workspace-schedule-filter-group"))) === "false");
-          check(`${tag}: agent+company hidden after reset`,
+          check(`${tag}: milestone+agent+company hidden after reset`,
+            (await evaluate(ws, hasText("UT 출시 마일스톤"))) === false &&
             (await evaluate(ws, hasText("UT 에이전트 점검"))) === false &&
             (await evaluate(ws, hasText("UT 전사 회의"))) === false);
           // Individual toggles still reveal their layers one by one.
+          await click(ws, "workspace-schedule-filter-milestone");
+          await waitFor(ws, hasText("UT 출시 마일스톤"), 15000, `${tag} milestone reveals`);
+          check(`${tag}: milestone reveals on toggle`, await evaluate(ws, hasText("UT 출시 마일스톤")));
           await click(ws, "workspace-schedule-filter-agent");
           await waitFor(ws, hasText("UT 에이전트 점검"), 15000, `${tag} agent reveals`);
           check(`${tag}: agent reveals on toggle`, await evaluate(ws, hasText("UT 에이전트 점검")));
           await click(ws, "workspace-schedule-filter-group");
           await waitFor(ws, hasText("UT 전사 회의"), 15000, `${tag} company reveals`);
           check(`${tag}: company reveals on toggle`, await evaluate(ws, hasText("UT 전사 회의")));
-          const wv2 = await evaluate(ws, `async () => localStorage.getItem('portal.workspace.scheduleLayers.v1')`);
+          const wv2 = await evaluate(ws, `async () => localStorage.getItem('portal.workspace.scheduleLayers.v2')`);
           check(`${tag}: workspace layers persist under versioned key`, typeof wv2 === "string" && wv2.includes('"personal":true'), `stored=${String(wv2).slice(0, 160)}`);
           check(`${tag}: no horizontal overflow`, (await evaluate(ws, noOverflow)) === true);
           await png(ws, `messages-${tag}-02-toggled.png`);
+
+          // WorkspaceDrawer 결재(Decisions) tab: approval cards render visible MM/DD HH:mm request timestamps.
+          await click(ws, "workspace-tab-decisions");
+          await waitFor(ws, hasText("UT 결재 요청"), 60000, `${tag} decision renders`);
+          const decisionTimes = await evaluate(ws, `async () => [...document.querySelectorAll('[data-testid^="decision-time-"]')].map((el) => (el.textContent ?? "").trim())`);
+          check(`${tag}: decision timestamps render`, Array.isArray(decisionTimes) && decisionTimes.length >= 1, `found=${JSON.stringify(decisionTimes).slice(0, 160)}`);
+          check(`${tag}: decision timestamps are MM/DD HH:mm`,
+            Array.isArray(decisionTimes) && decisionTimes.length >= 1 &&
+            decisionTimes.every((t) => /^\d{2}\/\d{2} \d{2}:\d{2}$/.test(t)),
+            `found=${JSON.stringify(decisionTimes).slice(0, 160)}`);
+          check(`${tag}: decision request time 12/16 06:42 visible`, await evaluate(ws, hasText("12/16 06:42")));
+          check(`${tag}: decisions tab no horizontal overflow`, (await evaluate(ws, noOverflow)) === true);
+          await png(ws, `messages-${tag}-03-decisions.png`);
         } finally {
           try { await ws.call("Page.close"); } catch { /* ignore */ }
         }

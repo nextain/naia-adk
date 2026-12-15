@@ -4,7 +4,7 @@ import React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { DecisionsBadge } from "./DecisionsBadge"
 import { DecisionsDrawer, extractDecisionApprovalCode } from "./DecisionsDrawer"
-import type { DecisionsSnapshot } from "./decisions-client"
+import { formatDecisionTimestamp, type DecisionsSnapshot } from "./decisions-client"
 
 const snapshot: DecisionsSnapshot = {
   pending: [
@@ -290,6 +290,46 @@ describe("단일 앰버 결재/확인 배지 + 오른쪽 퀵 서랍", () => {
     assert.ok(html.includes('data-testid="decision-copy-code-approval:m-pair-1"'))
     assert.ok(html.includes(">PLAN-AAAAAA STEP-BBBBBB</code>"), "pair <code> must render full PLAN/STEP pair, not truncated PLAN-AAAAAA")
     assert.ok(!html.includes(">PLAN-AAAAAA</code>"), "pair <code> must not be truncated to PLAN-AAAAAA")
+  })
+
+  it("every approval card header shows a prominent unclipped MM/DD HH:mm request timestamp", () => {
+    const html = renderToStaticMarkup(<DecisionsDrawer open={true} onClose={() => {}} initialSnapshot={snapshot} />)
+    const expected = formatDecisionTimestamp("2026-11-27T00:00:00.000Z")!
+    assert.match(expected, /^\d{2}\/\d{2} \d{2}:\d{2}$/)
+    assert.ok(html.includes('data-testid="decision-time-approval:m1"'), "pending approval card must render decision-time-*")
+    assert.ok(html.includes(expected), `pending card must show formatted request time ${expected}`)
+    assert.ok(html.includes("tabular-nums"), "timestamp must use tabular-nums")
+    assert.ok(html.includes("shrink-0"), "timestamp must stay unclipped (shrink-0)")
+  })
+
+  it("updated history items show both request time and updated time", () => {
+    const historySnapshot: DecisionsSnapshot = {
+      pending: [
+        {
+          id: "approval:m-upd",
+          decisionId: "MAIL-AAAAAA",
+          kind: "approval",
+          status: "rejected",
+          title: "수정 후 거절",
+          detail: "사유",
+          source: null,
+          path: null,
+          url: null,
+          actor: "boss",
+          method: "approval-code",
+          createdAt: "2026-12-14T00:00:00.000Z",
+          updatedAt: "2026-12-14T00:05:00.000Z",
+        },
+      ],
+      history: [],
+      counts: { total: 1, approvals: 1, workWaits: 0, publish: 0 },
+      warnings: [],
+    }
+    const html = renderToStaticMarkup(<DecisionsDrawer open={true} onClose={() => {}} initialSnapshot={historySnapshot} />)
+    assert.ok(html.includes('data-testid="decision-time-approval:m-upd"'))
+    assert.ok(html.includes(formatDecisionTimestamp("2026-12-14T00:00:00.000Z")!))
+    assert.ok(html.includes('data-testid="decision-time-updated-approval:m-upd"'))
+    assert.ok(html.includes(formatDecisionTimestamp("2026-12-14T00:05:00.000Z")!))
   })
 
   it("extractDecisionApprovalCode surfaces the section-4 code, never superseded 2.요약 codes", () => {

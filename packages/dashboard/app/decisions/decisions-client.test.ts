@@ -4,6 +4,7 @@ import {
   decisionDocHref,
   decisionHref,
   decisionStatusBadgeClass,
+  formatDecisionTimestamp,
   isApprovalInvalidatedError,
   resolveDecisionItem,
   type DecisionItem,
@@ -53,6 +54,20 @@ describe("decisions-client (pure helpers)", () => {
     )
   })
 
+})
+
+describe("formatDecisionTimestamp (MM/DD HH:mm, 24h, Asia/Seoul)", () => {
+  it("formats valid ISO instants and guards invalid input with null", () => {
+    // 2026-12-16T06:42:00+09:00 (KST) -> 12/16 06:42
+    assert.equal(formatDecisionTimestamp("2026-12-16T06:42:00+09:00"), "12/16 06:42")
+    assert.equal(formatDecisionTimestamp("2026-12-15T21:42:00Z"), "12/16 06:42")
+    assert.match(formatDecisionTimestamp("2026-12-16T06:42:00+09:00")!, /^\d{2}\/\d{2} \d{2}:\d{2}$/)
+    assert.equal(formatDecisionTimestamp(null), null)
+    assert.equal(formatDecisionTimestamp(undefined), null)
+    assert.equal(formatDecisionTimestamp(""), null)
+    assert.equal(formatDecisionTimestamp("   "), null)
+    assert.equal(formatDecisionTimestamp("not-a-date"), null)
+  })
 })
 
 describe("resolveDecisionItem approval code", () => {

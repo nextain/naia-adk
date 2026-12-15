@@ -9,7 +9,7 @@ import {
   decisionFullText,
   parseAttachmentLines,
 } from "./DecisionFullDetail"
-import type { DecisionItem, DecisionsSnapshot } from "./decisions-client"
+import { formatDecisionTimestamp, type DecisionItem, type DecisionsSnapshot } from "./decisions-client"
 
 const LONG_BODY = [
   "1. 제목: [메일 발송] 고객 안내문 발송",
@@ -83,6 +83,17 @@ describe("승인 전문 시트 (DecisionFullDetailSheet)", () => {
     assert.ok(html.includes("fixed inset-0"))
     assert.ok(html.includes("sm:max-w-2xl"))
     assert.ok(html.includes("sm:rounded-2xl"))
+  })
+
+  it("전문 시트 상단에 요청 시각(decision-full-detail-time)이 뚜렷이 보인다", () => {
+    const item = mailItem()
+    const html = renderToStaticMarkup(
+      <DecisionFullDetailSheet item={item} approvalCode="MAIL-217BBD" busy={false} onClose={() => {}} onResolve={() => {}} />,
+    )
+    const expected = formatDecisionTimestamp("2026-12-10T00:00:00.000Z")!
+    assert.ok(html.includes('data-testid="decision-full-detail-time"'), "full detail sheet must render decision-full-detail-time")
+    assert.ok(html.includes(expected), `full detail sheet must show formatted request time ${expected}`)
+    assert.ok(html.includes("tabular-nums"), "full detail timestamp must use tabular-nums")
   })
 
   it("서랍 승인 행은 detail 길이에 관계없이 전문 보기 버튼을 항상 보인다", () => {

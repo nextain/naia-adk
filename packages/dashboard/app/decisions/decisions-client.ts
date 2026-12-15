@@ -104,6 +104,35 @@ export function decisionStatusBadgeClass(status: DecisionStatus): string {
 }
 
 /**
+ * Concise request timestamp for approval cards: `MM/DD HH:mm` (24h).
+ * Uses `Asia/Seoul` so SSR and browser renders agree; returns `null`
+ * for null/undefined/empty/invalid inputs.
+ */
+export function formatDecisionTimestamp(iso: string | null | undefined, locale?: "ko" | "en"): string | null {
+  void locale
+  if (typeof iso !== "string") return null
+  const trimmed = iso.trim()
+  if (!trimmed) return null
+  const dt = new Date(trimmed)
+  if (!Number.isFinite(dt.getTime())) return null
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Seoul",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(dt)
+  const map: Record<string, string> = {}
+  for (const part of parts) {
+    map[part.type] = part.value
+  }
+  if (!map.month || !map.day || !map.hour || !map.minute) return null
+  const hour = map.hour === "24" ? "00" : map.hour
+  return `${map.month}/${map.day} ${hour}:${map.minute}`
+}
+
+/**
  * Stable human-facing decision id, kept identical to the server value.
  * Approval code when present (pair ids read `PLAN/STEP` as `PLAN STEP`);
  * otherwise `DEC-<last-8>` for `approval:*`, `PUB-<first-8>` for publish keys.

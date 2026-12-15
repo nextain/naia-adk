@@ -7,6 +7,7 @@ import {
   decisionDocHref,
   decisionHref,
   fetchDecisions,
+  formatDecisionTimestamp,
   isApprovalInvalidatedError,
   resolveDecisionItem,
   decisionStatusBadgeClass,
@@ -113,6 +114,12 @@ function DecisionRow({
   const [withdrawError, setWithdrawError] = useState<string | null>(null)
   const href = decisionHref(item)
   const docLink = item.kind === "approval" ? decisionDocHref(item) : null
+  const requestIso = item.createdAt ?? item.updatedAt
+  const requestLabel = formatDecisionTimestamp(requestIso)
+  const updatedLabel =
+    item.updatedAt && item.createdAt && item.updatedAt !== item.createdAt
+      ? formatDecisionTimestamp(item.updatedAt)
+      : null
   const isExpandable = Boolean(item.detail && (item.detail.includes("\n") || item.detail.length > 100))
   const approvalCode = item.kind === "approval" ? extractDecisionApprovalCode(item) : null
   const displayId = item.displayId ?? displayDecisionId(item)
@@ -156,6 +163,26 @@ function DecisionRow({
         <span className="min-w-0 flex-1 truncate text-sm font-medium text-white" title={item.title}>
           {item.title}
         </span>
+        {requestLabel && (
+          <time
+            dateTime={requestIso ?? undefined}
+            title={requestIso ?? undefined}
+            data-testid={`decision-time-${item.id}`}
+            className="shrink-0 text-xs font-medium text-neutral-300 tabular-nums"
+          >
+            {requestLabel}
+          </time>
+        )}
+        {updatedLabel && (
+          <time
+            dateTime={item.updatedAt ?? undefined}
+            title={item.updatedAt ?? undefined}
+            data-testid={`decision-time-updated-${item.id}`}
+            className="shrink-0 text-xs font-medium text-neutral-500 tabular-nums"
+          >
+            {`· ${updatedLabel}`}
+          </time>
+        )}
         {item.status === "withdrawn" && (
           <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[0.625rem] font-semibold ${decisionStatusBadgeClass(item.status)}`}>
             {t("dec.withdrawn")}

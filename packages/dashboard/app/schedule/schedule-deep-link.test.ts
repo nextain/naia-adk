@@ -4,7 +4,7 @@ import { buildCalendarCells, DEFAULT_SCHEDULE_LAYERS, placeScheduleOnCalendar } 
 import { findLinkedEvent, readScheduleDeepLink, resolveDeepLink } from "./schedule-deep-link.ts"
 
 const cells = placeScheduleOnCalendar(buildCalendarCells("2026-11-12", "month", "2026-11-12"), {
-  layers: { ...DEFAULT_SCHEDULE_LAYERS, queue: true, work: true, company: true },
+  layers: { ...DEFAULT_SCHEDULE_LAYERS, queue: true, work: true, company: true, milestone: true },
   personalItems: [
     { id: "ps-1", title: "Planning", start: "2026-11-12 10:00", end: "2026-11-12 11:00", allDay: false, memo: "" },
     { id: "ps-2", title: "Trip", start: "2026-11-10", end: "2026-11-13", allDay: true, memo: "" },

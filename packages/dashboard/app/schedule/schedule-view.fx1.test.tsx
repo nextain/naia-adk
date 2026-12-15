@@ -42,7 +42,12 @@ describe("fx1 finding 3: ScheduleView follows the active locale", () => {
   it("en renders an ASCII period title and English milestone labels", () => {
     const html = renderToStaticMarkup(
       <I18nProvider initialLocale="en">
-        <ScheduleView hasBoard={true} initialAnchorDate="2026-11-18" initialBoardSchedule={board} />
+        <ScheduleView
+          hasBoard={true}
+          initialAnchorDate="2026-11-18"
+          initialBoardSchedule={board}
+          initialLayers={{ personal: true, company: false, work: false, milestone: true, queue: false }}
+        />
       </I18nProvider>,
     )
     assert.equal(periodTitleOf(html), "2026-11")
@@ -55,7 +60,12 @@ describe("fx1 finding 3: ScheduleView follows the active locale", () => {
   it("ko renders the Korean period title and Korean milestone labels", () => {
     const html = renderToStaticMarkup(
       <I18nProvider initialLocale="ko">
-        <ScheduleView hasBoard={true} initialAnchorDate="2026-11-18" initialBoardSchedule={board} />
+        <ScheduleView
+          hasBoard={true}
+          initialAnchorDate="2026-11-18"
+          initialBoardSchedule={board}
+          initialLayers={{ personal: true, company: false, work: false, milestone: true, queue: false }}
+        />
       </I18nProvider>,
     )
     assert.equal(periodTitleOf(html), "2026년 11월")

@@ -34,6 +34,7 @@ import {
   makeClientRequestId,
 } from "../work/work-ledger-view.ts"
 import type { DocTreeNode } from "../docs/markdown.ts"
+import { formatDecisionTimestamp } from "../decisions/decisions-client.ts"
 import { useLocale, useT } from "../i18n/provider.tsx"
 import type { Locale } from "../i18n/types.ts"
 
@@ -84,19 +85,19 @@ export interface WorkspaceScheduleLayers {
 
 export const DEFAULT_WORKSPACE_SCHEDULE_LAYERS: WorkspaceScheduleLayers = {
   personal: true,
-  milestone: true,
+  milestone: false,
   agent: false,
   group: false,
 }
 
-export const WORKSPACE_SCHEDULE_LAYERS_STORAGE_KEY = "portal.workspace.scheduleLayers.v1"
+export const WORKSPACE_SCHEDULE_LAYERS_STORAGE_KEY = "portal.workspace.scheduleLayers.v2"
 
 export function normalizeWorkspaceScheduleLayers(value: unknown): WorkspaceScheduleLayers {
   if (!value || typeof value !== "object") return { ...DEFAULT_WORKSPACE_SCHEDULE_LAYERS }
   const v = value as Record<string, unknown>
   return {
     personal: typeof v.personal === "boolean" ? v.personal : true,
-    milestone: typeof v.milestone === "boolean" ? v.milestone : true,
+    milestone: typeof v.milestone === "boolean" ? v.milestone : false,
     agent: typeof v.agent === "boolean" ? v.agent : false,
     group: typeof v.group === "boolean" ? v.group : false,
   }
@@ -149,6 +150,8 @@ export interface WorkspaceDecisionItem {
   title: string
   status: string
   kind?: string
+  createdAt?: string | null
+  updatedAt?: string | null
 }
 
 export interface WorkspaceWorkLiveThread {
@@ -1480,8 +1483,16 @@ export async function loadWorkspaceDecisions(
   const res = await fetchFn("/api/portal/decisions", { cache: "no-store" })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   const json = (await res.json()) as { pending?: WorkspaceDecisionItem[]; history?: WorkspaceDecisionItem[] }
-  const pending = Array.isArray(json?.pending) ? json.pending : []
-  const history = Array.isArray(json?.history) ? json.history.slice(0, 10) : []
+  const normalize = (item: WorkspaceDecisionItem): WorkspaceDecisionItem => ({
+    id: item.id,
+    title: item.title,
+    status: item.status,
+    ...(item.kind !== undefined ? { kind: item.kind } : {}),
+    ...((item.createdAt ?? null) !== null ? { createdAt: item.createdAt } : {}),
+    ...((item.updatedAt ?? null) !== null ? { updatedAt: item.updatedAt } : {}),
+  })
+  const pending = Array.isArray(json?.pending) ? json.pending.map(normalize) : []
+  const history = Array.isArray(json?.history) ? json.history.slice(0, 10).map(normalize) : []
   return { items: [...pending, ...history] }
 }
 
@@ -3505,7 +3516,10 @@ export function WorkspaceDrawer({
               <p className="text-xs text-neutral-500">{t("msg.wsDecisionsEmpty")}</p>
             )}
             <ul className="space-y-1.5">
-              {decisionItems.map((item) => (
+              {decisionItems.map((item) => {
+                const requestIso = item.createdAt ?? item.updatedAt ?? null
+                const requestLabel = formatDecisionTimestamp(requestIso)
+                return (
                 <li
                   key={item.id}
                   className="flex items-start justify-between gap-2 rounded-md border border-neutral-800/80 bg-neutral-900/40 px-2.5 py-2"
@@ -3517,6 +3531,16 @@ export function WorkspaceDrawer({
                         {item.status}
                       </span>
                       {item.kind && <span className="text-[0.8125rem] text-neutral-500">{item.kind}</span>}
+                      {requestLabel && (
+                        <time
+                          dateTime={requestIso ?? undefined}
+                          title={requestIso ?? undefined}
+                          data-testid={`decision-time-${item.id}`}
+                          className="shrink-0 whitespace-nowrap text-xs font-medium text-neutral-300 tabular-nums"
+                        >
+                          {requestLabel}
+                        </time>
+                      )}
                     </div>
                   </div>
                   {onCiteToChat && (
@@ -3534,7 +3558,8 @@ export function WorkspaceDrawer({
                     </button>
                   )}
                 </li>
-              ))}
+                )
+              })}
             </ul>
           </div>
         ) : (

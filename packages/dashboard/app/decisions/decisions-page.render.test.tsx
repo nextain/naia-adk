@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { I18nProvider } from "../i18n/provider.tsx"
 import DecisionsPage from "./page.tsx"
 import { DecisionsDrawer } from "./DecisionsDrawer.tsx"
-import type { DecisionsSnapshot } from "./decisions-client.ts"
+import { formatDecisionTimestamp, type DecisionsSnapshot } from "./decisions-client.ts"
 
 const require = createRequire(import.meta.url)
 const { SearchParamsContext } = require("next/dist/shared/lib/hooks-client-context.shared-runtime") as {
@@ -277,6 +277,43 @@ describe("DecisionsPage & DecisionsDrawer invalidated status, approval docLink, 
       assert.match(collectText(alert), /invalidated/i)
       // Stale pending item was removed by the refresh
       assert.equal(findNode(tree, (n) => n.props?.["data-testid"] === "decision-row-approval:m-pending"), null)
+    } finally {
+      globalThis.fetch = prevFetch
+    }
+  })
+
+  it("renders prominent MM/DD HH:mm request timestamps on pending and history cards (decision-page-time-*)", async () => {
+    const prevFetch = globalThis.fetch
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => sampleSnapshot,
+    })) as unknown as typeof fetch
+    try {
+      const h = createInteractiveHarness()
+      const render = () =>
+        h.renderTree(
+          <SearchParamsContext.Provider value={new URLSearchParams()}>
+            <I18nProvider initialLocale="en">
+              <DecisionsPage />
+            </I18nProvider>
+          </SearchParamsContext.Provider>,
+        )
+      let tree = render()
+      await h.flushEffects()
+      tree = render()
+      const pendingTime = findNode(tree, (n) => n.props?.["data-testid"] === "decision-page-time-approval:m-pending")
+      assert.ok(pendingTime, "pending card must render decision-page-time-* in its header")
+      assert.equal(collectText(pendingTime).trim(), formatDecisionTimestamp("2026-12-14T00:00:00Z"))
+      const historyTab = findNode(tree, (n) => n.props?.["data-testid"] === "decisions-main-tab-history")
+      assert.ok(historyTab)
+      historyTab.props.onClick()
+      tree = render()
+      const historyTime = findNode(tree, (n) => n.props?.["data-testid"] === "decision-page-time-approval:m-inv")
+      assert.ok(historyTime, "history card must render decision-page-time-* prominently, not only at the bottom")
+      const historyText = collectText(historyTime).trim()
+      assert.ok(historyText.includes(formatDecisionTimestamp("2026-12-14T00:00:00Z")!), `history card shows request time, got: ${historyText}`)
+      assert.ok(historyText.includes(formatDecisionTimestamp("2026-12-14T00:05:00Z")!), `history card shows updated time, got: ${historyText}`)
     } finally {
       globalThis.fetch = prevFetch
     }

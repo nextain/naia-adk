@@ -58,11 +58,11 @@ const mixed: WorkspaceScheduleItem[] = [
   milestone("m1", "v2 출시 마일스톤"),
 ]
 
-describe("Workspace 일정 층 기본값 (개인+마일스톤 ON)", () => {
-  it("기본 층은 개인+마일스톤 ON, 에이전트+그룹 OFF 이다", () => {
+describe("Workspace 일정 층 기본값 (개인일정만 ON)", () => {
+  it("기본 층은 개인만 ON, 마일스톤+에이전트+그룹 OFF 이다", () => {
     assert.deepEqual(DEFAULT_WORKSPACE_SCHEDULE_LAYERS, {
       personal: true,
-      milestone: true,
+      milestone: false,
       agent: false,
       group: false,
     })
@@ -107,29 +107,33 @@ describe("Workspace 일정 층 기본값 (개인+마일스톤 ON)", () => {
   it("normalize 는 빠진 키를 기본값으로 채운다", () => {
     assert.deepEqual(normalizeWorkspaceScheduleLayers({ personal: false }), {
       personal: false,
-      milestone: true,
+      milestone: false,
       agent: false,
       group: false,
     })
     assert.deepEqual(normalizeWorkspaceScheduleLayers(null), DEFAULT_WORKSPACE_SCHEDULE_LAYERS)
   })
 
-  it("기본 층에서는 개인+마일스톤만 보이고 에이전트+회사(그룹)는 숨겨진다", () => {
+  it("기본 층에서는 개인만 보이고 마일스톤·에이전트·회사(그룹)는 숨겨진다", () => {
     const visible = filterWorkspaceScheduleByLayers(mixed)
     assert.deepEqual(
       visible.map((x) => x.id),
-      ["p1", "m1"],
+      ["p1"],
     )
   })
 
   it("에이전트·그룹·마일스톤·개인 토글 ON/OFF 가 즉시 반영된다", () => {
     assert.deepEqual(
       filterWorkspaceScheduleByLayers(mixed, { ...DEFAULT_WORKSPACE_SCHEDULE_LAYERS, agent: true }).map((x) => x.id),
-      ["p1", "a1", "m1"],
+      ["p1", "a1"],
     )
     assert.deepEqual(
       filterWorkspaceScheduleByLayers(mixed, { ...DEFAULT_WORKSPACE_SCHEDULE_LAYERS, group: true }).map((x) => x.id),
-      ["p1", "m1", "c1"],
+      ["p1", "c1"],
+    )
+    assert.deepEqual(
+      filterWorkspaceScheduleByLayers(mixed, { ...DEFAULT_WORKSPACE_SCHEDULE_LAYERS, milestone: true }).map((x) => x.id),
+      ["p1", "m1"],
     )
     assert.deepEqual(
       filterWorkspaceScheduleByLayers(mixed, { personal: false, milestone: false, agent: true, group: true }).map(
@@ -157,7 +161,7 @@ describe("Workspace 일정 층 기본값 (개인+마일스톤 ON)", () => {
     )
   })
 
-  it("SSR 첫 렌더는 개인+마일스톤 칩 ON, 에이전트+그룹 OFF, 전체 OFF 이고 회사 항목이 숨겨진다", () => {
+  it("SSR 첫 렌더는 개인 칩만 ON, 마일스톤·에이전트+그룹 OFF, 전체 OFF 이고 마일스톤·회사 항목이 숨겨진다", () => {
     const html = renderToStaticMarkup(
       <I18nProvider initialLocale="ko">
         <WorkspaceDrawer
@@ -172,12 +176,12 @@ describe("Workspace 일정 층 기본값 (개인+마일스톤 ON)", () => {
     assert.ok(html.includes('data-testid="workspace-schedule-filter"'), "filter container must render")
     assert.ok(html.includes('data-testid="workspace-schedule-filter-milestone"'), "milestone chip must render")
     assert.match(html, /data-testid="workspace-schedule-filter-personal"[^>]*aria-pressed="true"/)
-    assert.match(html, /data-testid="workspace-schedule-filter-milestone"[^>]*aria-pressed="true"/)
+    assert.match(html, /data-testid="workspace-schedule-filter-milestone"[^>]*aria-pressed="false"/)
     assert.match(html, /data-testid="workspace-schedule-filter-agent"[^>]*aria-pressed="false"/)
     assert.match(html, /data-testid="workspace-schedule-filter-group"[^>]*aria-pressed="false"/)
     assert.match(html, /data-testid="workspace-schedule-filter-all"[^>]*aria-pressed="false"/)
     assert.ok(html.includes("치과 검진"), "personal item must render by default")
-    assert.ok(html.includes("v2 출시 마일스톤"), "milestone item must render by default")
+    assert.ok(!html.includes("v2 출시 마일스톤"), "milestone item must be hidden by default")
     assert.ok(!html.includes("전사 워크숍"), "company item must be hidden by default")
     assert.ok(!html.includes("에이전트 야간 점검"), "agent item must be hidden by default")
   })

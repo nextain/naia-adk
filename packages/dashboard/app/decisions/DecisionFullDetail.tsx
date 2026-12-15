@@ -9,6 +9,7 @@ import { DecisionCommentForm } from "./DecisionCommentForm"
 import {
   decisionStatusBadgeClass,
   displayDecisionId,
+  formatDecisionTimestamp,
   postDecisionComment,
   withdrawDecisionItem,
   type DecisionAction,
@@ -75,6 +76,12 @@ export function DecisionFullDetailSheet({ item, approvalCode, busy, onClose, onR
     : []
   const displayId = item.displayId ?? displayDecisionId(item)
   const isPending = item.status === "pending"
+  const requestIso = item.createdAt ?? item.updatedAt
+  const requestLabel = formatDecisionTimestamp(requestIso)
+  const updatedLabel =
+    item.updatedAt && item.createdAt && item.updatedAt !== item.createdAt
+      ? formatDecisionTimestamp(item.updatedAt)
+      : null
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -169,6 +176,22 @@ export function DecisionFullDetailSheet({ item, approvalCode, busy, onClose, onR
         </div>
 
         <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:max-h-[60vh]">
+          {requestLabel && (
+            <p data-testid="decision-full-detail-time" className="text-xs font-medium text-neutral-300 tabular-nums">
+              <time dateTime={requestIso ?? undefined} title={requestIso ?? undefined}>
+                {requestLabel}
+              </time>
+              {updatedLabel && (
+                <time
+                  dateTime={item.updatedAt ?? undefined}
+                  title={item.updatedAt ?? undefined}
+                  className="text-neutral-500"
+                >
+                  {` · ${updatedLabel}`}
+                </time>
+              )}
+            </p>
+          )}
           <p
             data-testid={`decision-full-text-${item.id}`}
             className="text-sm text-neutral-200 whitespace-pre-wrap break-words"

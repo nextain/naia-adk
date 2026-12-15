@@ -234,6 +234,17 @@ describe("7-pack item 4: decisions auto-refresh", () => {
     assert.equal(items.length, 11)
     assert.equal(items[0]?.id, "p1")
     assert.equal(items[10]?.id, "h9")
+
+    const timedFetch = (async () =>
+      new Response(
+        JSON.stringify({
+          pending: [{ id: "t1", title: "시간 승인", status: "pending", kind: "approval", createdAt: "2026-12-16T06:42:00+09:00", updatedAt: "2026-12-16T06:42:00+09:00" }],
+          history: [],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as unknown as typeof fetch
+    const timed = await loadWorkspaceDecisions(timedFetch)
+    assert.equal(timed.items[0]?.createdAt, "2026-12-16T06:42:00+09:00")
   })
 
   it("loadWorkspaceDecisions throws on HTTP error", async () => {
@@ -254,6 +265,26 @@ describe("7-pack item 4: decisions auto-refresh", () => {
     )
     assert.ok(html.includes("예산 승인"), "decision item must render")
     assert.ok(html.includes('data-testid="workspace-decisions-refresh"'), "refresh button must render")
+  })
+
+  it("decisions tab renders visible MM/DD HH:mm request timestamps (decision-time-*)", () => {
+    const html = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <WorkspaceDrawer
+          tab="decisions"
+          onTabChange={() => {}}
+          onClose={() => {}}
+          initialData={{
+            decisions: [
+              { id: "d2", title: "야간 배포 승인", status: "pending", kind: "approval", createdAt: "2026-12-16T06:42:00+09:00", updatedAt: "2026-12-16T06:42:00+09:00" },
+            ],
+          }}
+        />
+      </I18nProvider>,
+    )
+    assert.ok(html.includes('data-testid="decision-time-d2"'), "decision row must render decision-time-* timestamp")
+    assert.ok(html.includes("12/16 06:42"), "decision row must show MM/DD HH:mm request time")
+    assert.ok(html.includes("tabular-nums"), "timestamp must use tabular-nums")
   })
 })
 

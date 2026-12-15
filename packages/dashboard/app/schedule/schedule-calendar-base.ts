@@ -34,13 +34,13 @@ export const DEFAULT_SCHEDULE_LAYERS: ScheduleLayers = {
   personal: true,
   company: false,
   work: false,
-  milestone: true,
+  milestone: false,
   queue: false,
 }
 
 export const SCHEDULE_MODE_STORAGE_KEY = "portal.schedule.mode.v1"
 export const SCHEDULE_UNIT_STORAGE_KEY = "portal.schedule.unit.v1"
-export const SCHEDULE_LAYERS_STORAGE_KEY = "portal.schedule.layers.v2"
+export const SCHEDULE_LAYERS_STORAGE_KEY = "portal.schedule.layers.v3"
 export const SCHEDULE_WORK_FILTER_STORAGE_KEY = "portal.schedule.workFilter.v1"
 export const SCHEDULE_REGULAR_STORAGE_KEY = "portal.schedule.regular.v1"
 
@@ -99,7 +99,7 @@ export function normalizeScheduleLayers(value: unknown): ScheduleLayers {
     personal: typeof v.personal === "boolean" ? v.personal : true,
     company: typeof v.company === "boolean" ? v.company : false,
     work: typeof v.work === "boolean" ? v.work : false,
-    milestone: typeof v.milestone === "boolean" ? v.milestone : true,
+    milestone: typeof v.milestone === "boolean" ? v.milestone : false,
     queue: typeof v.queue === "boolean" ? v.queue : false,
   }
 }
