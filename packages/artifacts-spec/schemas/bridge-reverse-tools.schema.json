@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://naia-adk.dev/artifacts-spec/bridge-reverse-tools.schema.json",
   "title": "Bridge Reverse Tools Contract (bridge-reverse-tools/v1)",
-  "description": "JSON Schema for NAIA Bridge reverse WebSocket RPC envelopes (bridge.reverse_rpc.request / bridge.reverse_rpc.response) and all 10 bidirectional OPFS / Web Deploy tools.",
+  "description": "JSON Schema for NAIA Bridge reverse WebSocket RPC envelopes (bridge.reverse_rpc.request / bridge.reverse_rpc.response) and all 11 bidirectional OPFS / Web Deploy / Chat Context tools.",
   "oneOf": [
     { "$ref": "#/$defs/reverseRpcRequest" },
     { "$ref": "#/$defs/reverseRpcResponse" }
@@ -44,13 +44,13 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 512,
-      "pattern": "^(?!/)(?!.*\\\\)(?!^[A-Za-z]:)(?!.*(?:^|/)\\.\\.(?:/|$))[^\\u0000-\\u001f\\u007f]+$",
-      "description": "Non-empty relative POSIX OPFS path without leading slash, backslashes, Windows drive letters, '..' traversal, or control characters."
+      "pattern": "^(?!/)(?!.*\\\\)(?!^[A-Za-z]:)(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*%(?:2[eEfF]|5[cC]))[^\\u0000-\\u001f\\u007f\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u206f\\ufeff]+$",
+      "description": "Non-empty relative POSIX OPFS path without leading slash, backslashes, Windows drive letters, '..' traversal, percent-encoded traversal/separators, control characters, or Unicode BiDi/format controls."
     },
     "opfsOptionalPath": {
       "type": "string",
       "maxLength": 512,
-      "pattern": "^(|\\.|(?!/)(?!.*\\\\)(?!^[A-Za-z]:)(?!.*(?:^|/)\\.\\.(?:/|$))[^\\u0000-\\u001f\\u007f]+)$",
+      "pattern": "^(|\\.|(?!/)(?!.*\\\\)(?!^[A-Za-z]:)(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*%(?:2[eEfF]|5[cC]))[^\\u0000-\\u001f\\u007f\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u206f\\ufeff]+)$",
       "description": "Relative POSIX OPFS path; empty string or '.' denotes the OPFS root."
     },
     "encoding": {
@@ -76,7 +76,8 @@
         "opfs_pull",
         "opfs_preview",
         "opfs_delete",
-        "web_deploy"
+        "web_deploy",
+        "chat_history_read"
       ]
     },
     "tools": {
@@ -359,6 +360,70 @@
           },
           "additionalProperties": false
         }
+      },
+      "chat_history_read": {
+        "x-mcp-name": "mcp__naia__chat_history_read",
+        "x-cli-command": "naia-bridge chat history",
+        "x-default-risk-tier": "none",
+        "params": {
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9._:-]+$"
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 20
+            },
+            "includeRuntime": {
+              "type": "string",
+              "enum": ["all", "opfs", "bridge"],
+              "default": "all"
+            },
+            "maxChars": {
+              "type": "integer",
+              "minimum": 256,
+              "maximum": 32000,
+              "default": 12000
+            }
+          },
+          "additionalProperties": false
+        },
+        "result": {
+          "type": "object",
+          "required": ["messages", "truncated"],
+          "properties": {
+            "sessionId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9._:-]+$"
+            },
+            "messages": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["role", "content"],
+                "properties": {
+                  "id": { "type": "string" },
+                  "role": { "type": "string", "enum": ["user", "assistant", "system", "tool"] },
+                  "content": { "type": "string" },
+                  "runtime": { "type": "string", "enum": ["opfs", "bridge"] },
+                  "createdAt": { "type": "string", "format": "date-time" }
+                },
+                "additionalProperties": false
+              }
+            },
+            "truncated": { "type": "boolean" },
+            "totalChars": { "type": "integer", "minimum": 0 }
+          },
+          "additionalProperties": false
+        }
       }
     },
     "reverseRpcRequest": {
@@ -413,6 +478,10 @@
         {
           "if": { "properties": { "tool": { "const": "web_deploy" } }, "required": ["tool"] },
           "then": { "properties": { "params": { "$ref": "#/$defs/tools/web_deploy/params" } } }
+        },
+        {
+          "if": { "properties": { "tool": { "const": "chat_history_read" } }, "required": ["tool"] },
+          "then": { "properties": { "params": { "$ref": "#/$defs/tools/chat_history_read/params" } } }
         }
       ],
       "additionalProperties": false

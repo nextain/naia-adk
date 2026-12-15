@@ -25,7 +25,11 @@ export const MAX_BRIDGE_AGENTS_MD_BYTES = 2048;
 
 const VALID_ENCODINGS = new Set(["utf8", "base64"]);
 const VALID_DEPLOY_TARGETS = new Set(["preview", "production"]);
+const VALID_CHAT_RUNTIMES = new Set(["all", "opfs", "bridge"]);
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const UNICODE_BIDI_FORMAT_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/;
+const PERCENT_ENCODED_TRAVERSAL_RE = /%(?:2e|2f|5c)/i;
+const SESSION_ID_RE = /^[A-Za-z0-9._:-]+$/;
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:/;
 
 export const BRIDGE_TOOL_SPECS = Object.freeze({
@@ -99,6 +103,13 @@ export const BRIDGE_TOOL_SPECS = Object.freeze({
     description: "Deploy an OPFS web bundle to preview or production.",
     defaultRiskTier: "destructive",
   }),
+  chat_history_read: Object.freeze({
+    name: "chat_history_read",
+    mcpName: "mcp__naia__chat_history_read",
+    cliCommand: "naia-bridge chat history",
+    description: "Read prior OPFS and Bridge chat conversation history for context handoff.",
+    defaultRiskTier: "none",
+  }),
 });
 
 /**
@@ -128,6 +139,12 @@ export function normalizeOpfsPath(rawPath, opts = {}) {
   }
   if (CONTROL_CHAR_RE.test(rawPath)) {
     throw new Error("OPFS path must not contain NUL or control characters");
+  }
+  if (UNICODE_BIDI_FORMAT_RE.test(rawPath)) {
+    throw new Error("OPFS path must not contain Unicode BiDi or format control characters");
+  }
+  if (PERCENT_ENCODED_TRAVERSAL_RE.test(rawPath)) {
+    throw new Error("OPFS path must not contain percent-encoded traversal or separator sequences");
   }
   if (rawPath.includes("\\")) {
     throw new Error("OPFS path must use POSIX forward slashes and not contain backslashes");
@@ -188,6 +205,7 @@ export function classifyBridgeToolRisk(tool, params = {}) {
     case "opfs_read":
     case "opfs_stat":
     case "opfs_preview_status":
+    case "chat_history_read":
       return { riskTier: "none", requiresApproval: false, allowedScopes: [] };
 
     case "opfs_write":
@@ -228,19 +246,30 @@ export function classifyBridgeToolRisk(tool, params = {}) {
  * @param {unknown} value
  * @returns {string}
  */
-function canonicalizeJson(value) {
+function canonicalizeJson(value, seen = new Set()) {
+  if (value === undefined) {
+    return "undefined";
+  }
   if (value === null || typeof value !== "object") {
     return JSON.stringify(value);
   }
-  if (Array.isArray(value)) {
-    const items = value.map((item) => (item === undefined ? "null" : canonicalizeJson(item)));
-    return `[${items.join(",")}]`;
+  if (seen.has(value)) {
+    throw new TypeError("Circular reference in approval digest payload");
   }
-  const keys = Object.keys(value)
-    .filter((k) => value[k] !== undefined)
-    .sort();
-  const pairs = keys.map((k) => `${JSON.stringify(k)}:${canonicalizeJson(value[k])}`);
-  return `{${pairs.join(",")}}`;
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      const items = value.map((item) => (item === undefined ? "undefined" : canonicalizeJson(item, seen)));
+      return `[${items.join(",")}]`;
+    }
+    const keys = Object.keys(value)
+      .filter((k) => value[k] !== undefined)
+      .sort();
+    const pairs = keys.map((k) => `${JSON.stringify(k)}:${canonicalizeJson(value[k], seen)}`);
+    return `{${pairs.join(",")}}`;
+  } finally {
+    seen.delete(value);
+  }
 }
 
 /**
@@ -519,6 +548,38 @@ export function validateBridgeReverseToolCall(tool, params = {}) {
       if (err) return err;
       break;
     }
+
+    case "chat_history_read": {
+      err = checkAllowedKeys(params, new Set(["sessionId", "limit", "includeRuntime", "maxChars"]));
+      if (err) return err;
+      if (params.sessionId !== undefined) {
+        if (typeof params.sessionId !== "string") {
+          return fail("INVALID_TYPE", "Parameter 'sessionId' must be a string");
+        }
+        if (params.sessionId.length < 1 || params.sessionId.length > 128) {
+          return fail("INVALID_LENGTH", "Parameter 'sessionId' length must be between 1 and 128");
+        }
+        if (!SESSION_ID_RE.test(params.sessionId)) {
+          return fail("INVALID_SESSION_ID", "Parameter 'sessionId' must match /^[A-Za-z0-9._:-]+$/");
+        }
+      }
+      if (params.limit !== undefined) {
+        if (!Number.isInteger(params.limit) || params.limit < 1 || params.limit > 50) {
+          return fail("INVALID_RANGE", "Parameter 'limit' must be an integer between 1 and 50");
+        }
+      }
+      if (params.includeRuntime !== undefined) {
+        if (typeof params.includeRuntime !== "string" || !VALID_CHAT_RUNTIMES.has(params.includeRuntime)) {
+          return fail("INVALID_RUNTIME", "Parameter 'includeRuntime' must be 'all', 'opfs', or 'bridge'");
+        }
+      }
+      if (params.maxChars !== undefined) {
+        if (!Number.isInteger(params.maxChars) || params.maxChars < 256 || params.maxChars > 32000) {
+          return fail("INVALID_RANGE", "Parameter 'maxChars' must be an integer between 256 and 32000");
+        }
+      }
+      break;
+    }
   }
 
   return {
@@ -528,6 +589,89 @@ export function validateBridgeReverseToolCall(tool, params = {}) {
     risk: classifyBridgeToolRisk(tool, normalized),
     digest: computeBridgeApprovalDigest(tool, normalized),
   };
+}
+
+function assertAncestorsNotSymlink(targetPath) {
+  const resolved = path.resolve(targetPath);
+  const { root } = path.parse(resolved);
+  const rel = resolved.slice(root.length);
+  const parts = rel.split(path.sep).filter(Boolean);
+  let cur = root;
+  for (let i = 0; i < parts.length; i += 1) {
+    cur = path.join(cur, parts[i]);
+    let stat;
+    try {
+      stat = fs.lstatSync(cur);
+    } catch (err) {
+      if (err && err.code === "ENOENT") {
+        break;
+      }
+      throw err;
+    }
+    if (stat.isSymbolicLink()) {
+      const isDarwinRootAlias =
+        process.platform === "darwin" &&
+        i === 0 &&
+        (cur === "/var" || cur === "/tmp" || cur === "/etc");
+      if (!isDarwinRootAlias) {
+        throw new Error(`Refusing symlink ancestor path: ${cur}`);
+      }
+    } else if (i < parts.length - 1 && !stat.isDirectory()) {
+      throw new Error(`Expected directory ancestor but found non-directory: ${cur}`);
+    }
+  }
+}
+
+function assertPathWithinRealRoot(realRoot, targetPath) {
+  const realTarget = fs.realpathSync(targetPath);
+  const prefix = realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep;
+  if (realTarget !== realRoot && !realTarget.startsWith(prefix)) {
+    throw new Error(`Refusing path escaping workspace root: ${targetPath}`);
+  }
+  return realTarget;
+}
+
+function writeFileAtomicNoFollow(targetPath, content, realRoot) {
+  const dir = path.dirname(targetPath);
+  assertNotSymlink(dir, { expectDirectory: true });
+  assertPathWithinRealRoot(realRoot, dir);
+  assertNotSymlink(targetPath, { expectDirectory: false });
+
+  const base = path.basename(targetPath);
+  const tmpName = `.${base}.tmp-${process.pid}-${crypto.randomBytes(8).toString("hex")}`;
+  const tmpPath = path.join(dir, tmpName);
+
+  const openFlags =
+    fs.constants.O_WRONLY |
+    fs.constants.O_CREAT |
+    fs.constants.O_EXCL |
+    (fs.constants.O_NOFOLLOW ?? 0);
+
+  let fd;
+  try {
+    fd = fs.openSync(tmpPath, openFlags, 0o600);
+    fs.writeFileSync(fd, content, "utf8");
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
+
+    assertNotSymlink(targetPath, { expectDirectory: false });
+    fs.renameSync(tmpPath, targetPath);
+  } catch (err) {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore close error
+      }
+    }
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore cleanup error
+    }
+    throw err;
+  }
 }
 
 function assertNotSymlink(targetPath, { expectDirectory = false } = {}) {
@@ -582,11 +726,12 @@ description: Inspect browser shell OPFS files, run dry-run and real sync pushes,
 
 Use this workflow when working inside a NAIA Bridge Workspace connected to a browser shell via \`naia-bridge\`.
 
-## 1. Inspect Browser OPFS State (Read-Only, Risk: \`none\`)
+## 1. Pull Chat Context & Inspect Browser OPFS State (Read-Only, Risk: \`none\`)
 
-- **MCP**: \`mcp__naia__opfs_list\`, \`mcp__naia__opfs_stat\`, \`mcp__naia__opfs_read\`, \`mcp__naia__opfs_preview_status\`
+- **MCP**: \`mcp__naia__chat_history_read\`, \`mcp__naia__opfs_list\`, \`mcp__naia__opfs_stat\`, \`mcp__naia__opfs_read\`, \`mcp__naia__opfs_preview_status\`
 - **CLI**:
   \`\`\`bash
+  naia-bridge chat history --limit 20 --runtime all
   naia-bridge opfs list --path ""
   naia-bridge opfs stat --path index.html
   naia-bridge opfs read --path index.html
@@ -638,10 +783,10 @@ This directory is a NAIA Bridge Workspace paired with a browser shell via \`naia
 
 ## Reverse Tool Rules
 
-1. **Relative POSIX OPFS paths only**: never pass leading \`/\`, backslashes, drive letters, or \`..\` segments.
-2. **Inspect & dry-run first**: use \`opfs_list\`/\`opfs_stat\`/\`opfs_read\` and \`dryRun: true\` on \`opfs_push\` or \`web_deploy\` before mutating state.
+1. **Relative POSIX OPFS paths only**: never pass leading \`/\`, backslashes, drive letters, \`..\` segments, percent-encoded traversal, or Unicode BiDi/format chars.
+2. **Pull context & inspect first**: use \`chat_history_read\` (MCP \`mcp__naia__chat_history_read\` / CLI \`naia-bridge chat history\`) for prior OPFS/Bridge chat context, \`opfs_list\`/\`opfs_stat\`/\`opfs_read\` to inspect files, and \`dryRun: true\` on \`opfs_push\` or \`web_deploy\` before mutating state.
 3. **Respect risk tiers**:
-   - \`none\`: \`opfs_list\`, \`opfs_read\`, \`opfs_stat\`, \`opfs_preview_status\`, and \`dryRun: true\` calls.
+   - \`none\`: \`chat_history_read\`, \`opfs_list\`, \`opfs_read\`, \`opfs_stat\`, \`opfs_preview_status\`, and \`dryRun: true\` calls.
    - \`standard\` (\`once\` | \`session_exact\`): \`opfs_write\`, \`opfs_push\`, \`opfs_pull\`, \`opfs_preview\`, \`web_deploy\` (\`preview\`).
    - \`destructive\` (\`once\` only): \`opfs_delete\`, \`opfs_push\` (\`deleteExtraneous: true\`), \`web_deploy\` (\`production\`).
 4. **Payload limit**: keep individual file reads/writes within 10 MiB (\`10,485,760\` bytes).
@@ -668,10 +813,14 @@ export function initBridgeWorkspace(workspaceDir, opts = {}) {
   }
 
   const resolvedDir = path.resolve(workspaceDir);
+  assertAncestorsNotSymlink(resolvedDir);
   const rootCheck = assertNotSymlink(resolvedDir, { expectDirectory: true });
   if (!rootCheck.exists) {
     fs.mkdirSync(resolvedDir, { recursive: true });
   }
+  assertAncestorsNotSymlink(resolvedDir);
+  assertNotSymlink(resolvedDir, { expectDirectory: true });
+  const realRoot = fs.realpathSync(resolvedDir);
 
   const agentsDir = path.join(resolvedDir, ".agents");
   const skillsDir = path.join(agentsDir, "skills");
@@ -695,20 +844,26 @@ export function initBridgeWorkspace(workspaceDir, opts = {}) {
   const agentsMdCheck = assertNotSymlink(agentsMdPath, { expectDirectory: false });
 
   fs.mkdirSync(deploySkillDir, { recursive: true });
+  assertNotSymlink(agentsDir, { expectDirectory: true });
+  assertNotSymlink(skillsDir, { expectDirectory: true });
+  assertNotSymlink(deploySkillDir, { expectDirectory: true });
+  assertPathWithinRealRoot(realRoot, agentsDir);
+  assertPathWithinRealRoot(realRoot, skillsDir);
+  assertPathWithinRealRoot(realRoot, deploySkillDir);
 
   const created = [];
   const skipped = [];
 
-  fs.writeFileSync(workspaceJsonPath, buildBridgeWorkspaceJson(), "utf8");
+  writeFileAtomicNoFollow(workspaceJsonPath, buildBridgeWorkspaceJson(), realRoot);
   created.push(workspaceJsonRel);
 
-  fs.writeFileSync(skillMdPath, buildBridgeSkillMarkdown(), "utf8");
+  writeFileAtomicNoFollow(skillMdPath, buildBridgeSkillMarkdown(), realRoot);
   created.push(skillMdRel);
 
   if (agentsMdCheck.exists && !force) {
     skipped.push(agentsMdRel);
   } else {
-    fs.writeFileSync(agentsMdPath, buildBridgeAgentsMarkdown(), "utf8");
+    writeFileAtomicNoFollow(agentsMdPath, buildBridgeAgentsMarkdown(), realRoot);
     created.push(agentsMdRel);
   }
 

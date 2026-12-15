@@ -29,6 +29,7 @@ const EXPECTED_TOOLS = [
   "opfs_read",
   "opfs_stat",
   "opfs_preview_status",
+  "chat_history_read",
   "opfs_write",
   "opfs_push",
   "opfs_pull",
@@ -42,7 +43,7 @@ function makeTempDir(prefix = "bridge-adk-kit-") {
 }
 
 describe("bridge-reverse-tools.schema.json", () => {
-  it("parses cleanly as draft-2020-12 and declares all 10 tools and RPC envelopes", () => {
+  it("parses cleanly as draft-2020-12 and declares all 11 tools and RPC envelopes", () => {
     const raw = fs.readFileSync(SCHEMA_PATH, "utf8");
     const schema = JSON.parse(raw);
 
@@ -57,6 +58,21 @@ describe("bridge-reverse-tools.schema.json", () => {
     const definedTools = Object.keys(schema.$defs.tools);
     assert.deepEqual([...definedTools].sort(), [...EXPECTED_TOOLS].sort());
     assert.deepEqual(Object.keys(BRIDGE_TOOL_SPECS).sort(), [...EXPECTED_TOOLS].sort());
+
+    const rpcIfTools = schema.$defs.reverseRpcRequest.allOf.map((branch) => branch.if.properties.tool.const);
+    assert.deepEqual([...rpcIfTools].sort(), [...EXPECTED_TOOLS].sort());
+  });
+
+  it("maintains parity for all 11 tools across Korean and English guides", () => {
+    const koDoc = fs.readFileSync(path.join(REPO_ROOT, "docs/guides/bridge-workspace-adk.md"), "utf8");
+    const enDoc = fs.readFileSync(path.join(REPO_ROOT, "docs/guides/bridge-workspace-adk.en.md"), "utf8");
+    for (const tool of EXPECTED_TOOLS) {
+      const mcpName = BRIDGE_TOOL_SPECS[tool].mcpName;
+      assert.ok(koDoc.includes(`\`${tool}\``), `Korean guide missing tool ${tool}`);
+      assert.ok(koDoc.includes(`\`${mcpName}\``), `Korean guide missing MCP name ${mcpName}`);
+      assert.ok(enDoc.includes(`\`${tool}\``), `English guide missing tool ${tool}`);
+      assert.ok(enDoc.includes(`\`${mcpName}\``), `English guide missing MCP name ${mcpName}`);
+    }
   });
 });
 
@@ -86,6 +102,14 @@ describe("normalizeOpfsPath", () => {
       "bad\0file.txt",
       "bad\nfile.txt",
       "bad\x1ffile.txt",
+      "%2e%2e/secret",
+      "a/%2e%2e/b",
+      "a/%2E%2E/b",
+      "%2fetc/passwd",
+      "a%5cb",
+      "safe\u202Etxt",
+      "zero\u200Bwidth.txt",
+      "\uFEFFbom.txt",
       "a".repeat(513),
     ];
 
@@ -101,7 +125,7 @@ describe("normalizeOpfsPath", () => {
 });
 
 describe("validateBridgeReverseToolCall", () => {
-  it("accepts valid calls for all 10 tools", () => {
+  it("accepts valid calls for all 11 tools", () => {
     const validCases = [
       ["opfs_list", { path: "", recursive: true, maxEntries: 500 }],
       ["opfs_list", { path: "." }],
@@ -109,6 +133,10 @@ describe("validateBridgeReverseToolCall", () => {
       ["opfs_stat", { path: "src/index.html" }],
       ["opfs_preview_status", {}],
       ["opfs_preview_status", { previewId: "prev-1" }],
+      ["chat_history_read", {}],
+      ["chat_history_read", { sessionId: "sess_01:abc-2.0", limit: 20, includeRuntime: "all", maxChars: 12000 }],
+      ["chat_history_read", { limit: 1, includeRuntime: "opfs", maxChars: 256 }],
+      ["chat_history_read", { limit: 50, includeRuntime: "bridge", maxChars: 32000 }],
       ["opfs_write", { path: "dist/app.js", content: "console.log(1);", encoding: "utf8", createParents: true }],
       ["opfs_write", { path: "dist/bin.dat", content: Buffer.from("abc").toString("base64"), encoding: "base64" }],
       ["opfs_push", { sourcePath: "dist", targetPath: "", dryRun: true, exclude: ["node_modules", ".git"] }],
@@ -151,6 +179,17 @@ describe("validateBridgeReverseToolCall", () => {
       ["opfs_delete", { path: "../secret" }, "INVALID_PATH"],
       ["web_deploy", { target: "staging" }, "INVALID_TARGET"],
       ["web_deploy", { dryRun: "true" }, "INVALID_TYPE"],
+      ["chat_history_read", { extra: true }, "UNKNOWN_PARAM"],
+      ["chat_history_read", { sessionId: "" }, "INVALID_LENGTH"],
+      ["chat_history_read", { sessionId: "a".repeat(129) }, "INVALID_LENGTH"],
+      ["chat_history_read", { sessionId: "bad/session" }, "INVALID_SESSION_ID"],
+      ["chat_history_read", { sessionId: 123 }, "INVALID_TYPE"],
+      ["chat_history_read", { limit: 0 }, "INVALID_RANGE"],
+      ["chat_history_read", { limit: 51 }, "INVALID_RANGE"],
+      ["chat_history_read", { limit: 1.5 }, "INVALID_RANGE"],
+      ["chat_history_read", { includeRuntime: "local" }, "INVALID_RUNTIME"],
+      ["chat_history_read", { maxChars: 255 }, "INVALID_RANGE"],
+      ["chat_history_read", { maxChars: 32001 }, "INVALID_RANGE"],
     ];
 
     for (const [tool, params, expectedCode] of invalidCases) {
@@ -162,8 +201,8 @@ describe("validateBridgeReverseToolCall", () => {
 });
 
 describe("classifyBridgeToolRisk", () => {
-  it("classifies all 10 tools, escalations, and unknown tools fail-closed", () => {
-    const noneTools = ["opfs_list", "opfs_read", "opfs_stat", "opfs_preview_status"];
+  it("classifies all 11 tools, escalations, and unknown tools fail-closed", () => {
+    const noneTools = ["opfs_list", "opfs_read", "opfs_stat", "opfs_preview_status", "chat_history_read"];
     for (const t of noneTools) {
       assert.deepEqual(classifyBridgeToolRisk(t, {}), {
         riskTier: "none",
@@ -269,6 +308,40 @@ describe("computeBridgeApprovalDigest", () => {
     });
     assert.notEqual(d1, dChangedTool);
   });
+
+  it("throws TypeError on circular references and allows shared non-circular DAG objects", () => {
+    const cyclicObj = { a: 1 };
+    cyclicObj.self = cyclicObj;
+    assert.throws(
+      () => computeBridgeApprovalDigest("opfs_write", cyclicObj),
+      (err) => err instanceof TypeError && /Circular reference/i.test(err.message)
+    );
+
+    const cyclicArr = [];
+    cyclicArr.push(cyclicArr);
+    assert.throws(
+      () => computeBridgeApprovalDigest("opfs_push", { exclude: cyclicArr }),
+      (err) => err instanceof TypeError && /Circular reference/i.test(err.message)
+    );
+
+    const shared = { x: 1, y: 2 };
+    const dagDigest = computeBridgeApprovalDigest("opfs_push", { a: shared, b: shared });
+    assert.match(dagDigest, /^[0-9a-f]{64}$/);
+  });
+
+  it("produces distinct digests for [undefined] vs [null] while omitting undefined object keys", () => {
+    const dUndefined = computeBridgeApprovalDigest("opfs_push", { exclude: [undefined] });
+    const dNull = computeBridgeApprovalDigest("opfs_push", { exclude: [null] });
+    const dStringUndefined = computeBridgeApprovalDigest("opfs_push", { exclude: ["undefined"] });
+
+    assert.notEqual(dUndefined, dNull);
+    assert.notEqual(dUndefined, dStringUndefined);
+    assert.notEqual(dNull, dStringUndefined);
+
+    const dWithUndefinedKey = computeBridgeApprovalDigest("opfs_push", { sourcePath: "dist", dryRun: undefined });
+    const dWithoutKey = computeBridgeApprovalDigest("opfs_push", { sourcePath: "dist" });
+    assert.equal(dWithUndefinedKey, dWithoutKey);
+  });
 });
 
 describe("initBridgeWorkspace", () => {
@@ -286,14 +359,18 @@ describe("initBridgeWorkspace", () => {
       const wsJson = JSON.parse(fs.readFileSync(path.join(dir, ".agents/bridge-workspace.json"), "utf8"));
       assert.equal(wsJson.schema, BRIDGE_WORKSPACE_SCHEMA);
       assert.equal(wsJson.contractVersion, BRIDGE_REVERSE_TOOLS_SCHEMA);
-      assert.equal(wsJson.tools.length, 10);
+      assert.equal(wsJson.tools.length, 11);
+      assert.ok(wsJson.tools.some((t) => t.name === "chat_history_read"));
       assert.ok(typeof wsJson.generatedAt === "string");
 
       const skillMd = fs.readFileSync(path.join(dir, ".agents/skills/bridge-opfs-deploy/SKILL.md"), "utf8");
+      assert.match(skillMd, /mcp__naia__chat_history_read/);
+      assert.match(skillMd, /naia-bridge chat history/);
       assert.match(skillMd, /mcp__naia__opfs_push/);
       assert.match(skillMd, /naia-bridge web deploy/);
 
       const agentsMd = fs.readFileSync(path.join(dir, "AGENTS.md"), "utf8");
+      assert.match(agentsMd, /chat_history_read/);
       assert.ok(
         Buffer.byteLength(agentsMd, "utf8") <= MAX_BRIDGE_AGENTS_MD_BYTES,
         `AGENTS.md must be <= ${MAX_BRIDGE_AGENTS_MD_BYTES} bytes`
@@ -350,6 +427,16 @@ describe("initBridgeWorkspace", () => {
       fs.symlinkSync(externalAgents, path.join(ws3, ".agents"), "dir");
 
       assert.throws(() => initBridgeWorkspace(ws3), /symlink/i);
+
+      // Symlinked parent directory of workspaceDir (both existing and non-existing leaf)
+      const realParent = path.join(base, "real-parent");
+      const linkParent = path.join(base, "link-parent");
+      fs.mkdirSync(realParent);
+      fs.mkdirSync(path.join(realParent, "existing-child"));
+      fs.symlinkSync(realParent, linkParent, "dir");
+
+      assert.throws(() => initBridgeWorkspace(path.join(linkParent, "existing-child")), /symlink/i);
+      assert.throws(() => initBridgeWorkspace(path.join(linkParent, "new-child")), /symlink/i);
     } finally {
       fs.rmSync(base, { recursive: true, force: true });
     }
@@ -389,7 +476,7 @@ describe("CLI smoke tests", () => {
       const specOut = execFileSync(process.execPath, [CLI_PATH, "spec"], { encoding: "utf8" });
       const specJson = JSON.parse(specOut);
       assert.equal(specJson.schema, BRIDGE_REVERSE_TOOLS_SCHEMA);
-      assert.equal(specJson.tools.length, 10);
+      assert.equal(specJson.tools.length, 11);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
