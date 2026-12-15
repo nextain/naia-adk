@@ -78,11 +78,17 @@ interface PersonalItem {
   } | null
 }
 
-function dueFromPoll(items: PersonalItem[], now: number, fired: Record<string, number>): ActiveAlarm | null {
+export function dueFromPoll(items: PersonalItem[], now: number, fired: Record<string, number>): ActiveAlarm | null {
   for (const item of items) {
     const alarm = item.alarm
     if (!alarm || alarm.enabled !== true || alarm.firedAt) continue
-    if (fired[item.id]) continue
+    // Snooze is checked BEFORE the fired skip: a 5-minute snooze survives a
+    // page reload via localStorage, so a re-fired poll after reload must still
+    // become due once snoozedUntil elapses even though fired[item.id] exists.
+    const snoozedUntil = fired[`snooze:${item.id}`]
+    if (typeof snoozedUntil === "number") {
+      if (now < snoozedUntil) continue
+    } else if (fired[item.id]) continue
     let triggerMs: number | null = null
     if (alarm.triggerAt) triggerMs = parseLocalMs(alarm.triggerAt.replace("T", " "))
     else if (!item.allDay) {
@@ -90,8 +96,6 @@ function dueFromPoll(items: PersonalItem[], now: number, fired: Record<string, n
       if (startMs !== null) triggerMs = startMs - (alarm.beforeMinutes ?? 0) * 60_000
     }
     if (triggerMs === null) continue
-    const snoozedUntil = fired[`snooze:${item.id}`]
-    if (typeof snoozedUntil === "number" && now < snoozedUntil) continue
     if (triggerMs <= now && now - triggerMs <= 15 * 60_000) {
       return {
         id: item.id, title: item.title, when: item.start,
@@ -103,11 +107,14 @@ function dueFromPoll(items: PersonalItem[], now: number, fired: Record<string, n
 }
 
 /** Fire sound/vibration/TTS for an alarm; returns whether the chime started. */
-export function fireAlarmSignals(alarm: Pick<ActiveAlarm, "title" | "sound" | "vibrate" | "speakTitle">): boolean {
+export function fireAlarmSignals(
+  alarm: Pick<ActiveAlarm, "title" | "sound" | "vibrate" | "speakTitle">,
+  onBlocked?: () => void,
+): boolean {
   if (alarm.vibrate) vibrateAlarm()
   if (alarm.speakTitle && alarm.title.trim()) speakAlarmTitle(alarm.title)
   if (!alarm.sound) return false
-  return playAlarmChime()
+  return playAlarmChime(onBlocked)
 }
 
 export function ScheduleAlarmRunner() {
@@ -123,9 +130,15 @@ export function ScheduleAlarmRunner() {
     const fired = readJsonMap(FIRED_STORAGE_KEY)
     fired[alarm.id] = Date.now()
     writeJsonMap(FIRED_STORAGE_KEY, fired)
+    // Consume the snooze entry on (re-)fire so later polls don't double-fire.
+    const snoozeMap = readJsonMap(SNOOZE_STORAGE_KEY)
+    if (`snooze:${alarm.id}` in snoozeMap) {
+      delete snoozeMap[`snooze:${alarm.id}`]
+      writeJsonMap(SNOOZE_STORAGE_KEY, snoozeMap)
+    }
     setSnoozed(false)
     setActive(alarm)
-    const started = fireAlarmSignals(alarm)
+    const started = fireAlarmSignals(alarm, () => setSoundBlocked(true))
     setSoundBlocked(alarm.sound && !started)
   }, [])
 
@@ -220,6 +233,8 @@ export function ScheduleAlarmRunner() {
     window.setTimeout(() => {
       const latest = readJsonMap(SNOOZE_STORAGE_KEY)
       if (Date.now() < (latest[`snooze:${current.id}`] ?? Infinity)) return
+      // A poll may have already re-fired (and consumed the snooze entry): skip the double.
+      if (activeRef.current?.id === current.id) return
       trigger(current)
     }, 5 * 60_000)
     setSnoozed(true)
@@ -260,7 +275,10 @@ export function ScheduleAlarmRunner() {
           <button
             type="button"
             data-testid="schedule-alarm-sound-retry"
-            onClick={() => setSoundBlocked(!fireAlarmSignals(active))}
+            onClick={() => {
+              const started = fireAlarmSignals(active, () => setSoundBlocked(true))
+              setSoundBlocked(!started)
+            }}
             className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-amber-500/70 bg-amber-950/60 text-sm font-semibold text-amber-100"
           >
             {t("sched.alarmSoundRetry")}

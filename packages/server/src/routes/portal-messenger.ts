@@ -41,7 +41,8 @@ import {
   validatePairingBaseUrl,
   type MutablePairingContext,
 } from '../messenger-pairing.js'
-import { MessengerPushDispatcher, type PushSender } from '../messenger-push.js'
+import { MessengerPushDispatcher, createWebPushSender, resolveVapidConfig, type PushSender } from '../messenger-push.js'
+import { startScheduleAlarmWatcher } from '../schedule-alarm-watcher.js'
 import { validateNegativePromptsConfig, getActiveScopes, type NegativePromptsConfig } from '@naia-adk/core'
 import { loadProtectedGroupHandlesFromRoot } from '../portal-rbac.js'
 import { resolveTeamContext, listTeamMemberUserIds, assertTeamMemberInDb, type ResolvedTeamContext } from '../team-context.js'
@@ -191,6 +192,10 @@ export interface MessengerOptions {
   vapidPrivateKey?: string
   /** Optional VAPID subject override (defaults to NAIA_PUSH_VAPID_SUBJECT or mailto:noreply@localhost). */
   vapidSubject?: string
+  /** Personal schedule dir scanned by the schedule alarm watcher (defaults to NAIA_PERSONAL_SCHEDULE_DIR or the dashboard personal schedule data dir under adkRoot). */
+  personalScheduleDir?: string
+  /** Override the 30s schedule alarm watcher interval (primarily for tests). */
+  scheduleAlarmIntervalMs?: number
   /** Optional post-guard policy for agent messages (enforces negative-prompts banned phrases / table bans). */
   postGuard?: MessengerPostGuardOptions
   /** Shared WPS pairing context between /api/portal/messenger and /api/ext/pair. */
@@ -209,6 +214,12 @@ const ORPHAN_UPLOAD_MS = 24 * 3600_000
 /** NAIA_MESSENGER_ENABLED=0 (or false/off) leaves every messenger route and the response watch unregistered. */
 export function messengerEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return !/^(0|false|off)$/i.test((env.NAIA_MESSENGER_ENABLED ?? '').trim())
+}
+/** Default personal schedule dir for the schedule alarm watcher (mirrors the dashboard resolver). */
+export function defaultServerPersonalScheduleDir(root: string, env: NodeJS.ProcessEnv = process.env): string {
+  const dashboard = fs.existsSync(path.join(root, 'packages', 'dashboard', 'package.json'))
+    ? path.join(root, 'packages', 'dashboard') : root
+  return path.resolve(env.NAIA_PERSONAL_SCHEDULE_DIR?.trim() || path.join(dashboard, 'data', 'schedule', 'personal'))
 }
 // Same shape as the login gate's account names; the display name is never an identity.
 const ACCOUNT_KEY_RE = /^[a-z][a-z0-9-]{1,31}$/
@@ -1982,5 +1993,27 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
   timer.unref()
   const orphanTimer = setInterval(()=> {try {removeOrphanUploads()} catch(error) {app.log.error(error,'Messenger orphan cleanup failed')}},3600_000)
   orphanTimer.unref()
-  app.addHook('onClose',async ()=>{stopStreams();app.server.removeListener('messengerShutdown',stopStreams);clearInterval(timer);clearInterval(orphanTimer);pairingVault.clearAll();opts.pairingContext?.setStore(null);store.close()})
+  // Personal important-alarm watcher: scans the personal schedule dir every 30s and
+  // pushes due alarms via the same VAPID/push setup as messenger (no-op without a sender).
+  let stopScheduleAlarmWatcher: (() => void) | null = null
+  try {
+    const personalScheduleDir = opts.personalScheduleDir ?? defaultServerPersonalScheduleDir(root)
+    fs.mkdirSync(personalScheduleDir, { recursive: true })
+    const vapid = resolveVapidConfig(process.env, {
+      publicKey: opts.vapidPublicKey,
+      privateKey: opts.vapidPrivateKey,
+      subject: opts.vapidSubject,
+    })
+    stopScheduleAlarmWatcher = startScheduleAlarmWatcher({
+      dir: personalScheduleDir,
+      store,
+      sender: opts.pushSender ?? (vapid ? createWebPushSender(vapid) : null),
+      nowMs: now,
+      intervalMs: opts.scheduleAlarmIntervalMs,
+      logger: { warn: (obj, msg) => app.log.warn(obj, msg) },
+    })
+  } catch (error) {
+    app.log.warn({ message: String((error as Error)?.message ?? error) }, 'Schedule alarm watcher disabled: initialization failed')
+  }
+  app.addHook('onClose',async ()=>{stopStreams();app.server.removeListener('messengerShutdown',stopStreams);clearInterval(timer);clearInterval(orphanTimer);try {stopScheduleAlarmWatcher?.()} catch {} pairingVault.clearAll();opts.pairingContext?.setStore(null);store.close()})
 }

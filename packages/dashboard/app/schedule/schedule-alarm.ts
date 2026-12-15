@@ -10,12 +10,33 @@ export interface PlayAlarmOptions {
   lang?: string
 }
 
-export function playAlarmChime(): boolean {
+export function playAlarmChime(onBlocked?: () => void): boolean {
   try {
     const Ctx = window.AudioContext
       || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
-    if (!Ctx) return false
+    if (!Ctx) {
+      onBlocked?.()
+      return false
+    }
     const ctx = new Ctx()
+    // Autoplay policy can hand back a "suspended" context that never throws:
+    // report blocked synchronously so the retry button renders, and still
+    // attempt a best-effort resume() (the in-gesture retry path reaches "running").
+    if (ctx.state === "suspended") {
+      try {
+        const resumed = ctx.resume?.() as unknown
+        if (resumed && typeof (resumed as Promise<void>).then === "function") {
+          void (resumed as Promise<void>).catch(() => undefined)
+        }
+      } catch {
+        // resume() itself threw: blocked stands
+      }
+      onBlocked?.()
+      try { void ctx.close()?.catch(() => undefined) } catch {
+        // ignore close failures on a blocked context
+      }
+      return false
+    }
     const now = ctx.currentTime
     const freqs = [880, 660, 880, 990]
     freqs.forEach((freq, idx) => {
@@ -35,6 +56,7 @@ export function playAlarmChime(): boolean {
     window.setTimeout(() => { void ctx.close().catch(() => undefined) }, 1600)
     return true
   } catch {
+    onBlocked?.()
     return false
   }
 }

@@ -1,3 +1,4 @@
+import crypto from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import {
@@ -12,11 +13,27 @@ import {
   writePersonalScheduleAtomic,
   type PersonalScheduleItem,
 } from "@naia-adk/core"
-import { SCHEDULE_ALARM_PUSH_TTL_SECONDS, resolvePushTopicForSubscription, type PushSender } from "./messenger-push.js"
+import { SCHEDULE_ALARM_PUSH_TTL_SECONDS, type PushSender } from "./messenger-push.js"
 
 export const SCHEDULE_ALARM_WINDOW_MS = 15 * 60_000
 export const SCHEDULE_ALARM_INTERVAL_MS = 30_000
 export const SCHEDULE_ALARM_KIND = "schedule_alarm"
+
+/**
+ * Dedicated per-alarm Web Push collapse topic.
+ *
+ * Messenger pushes share one per-subscription topic (`ax-…` in
+ * `messenger-push.ts`); reusing it here would let a later messenger push
+ * overwrite a queued `schedule_alarm` push on an offline/sleeping device
+ * (and vice versa). Deriving the topic from the alarm id keeps each alarm
+ * collapsing only with itself. Matches the RFC 8030 Topic token rules
+ * (`[A-Za-z0-9_-]{1,32}`).
+ */
+export function resolveScheduleAlarmPushTopic(alarmId: string): string {
+  const digest = crypto.createHash("sha256").update(`schedule-alarm:${String(alarmId ?? "")}`, "utf8").digest("base64")
+  const urlSafe = digest.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+  return `sched-${urlSafe.slice(0, 20)}`
+}
 
 export interface ScheduleAlarmPayload {
   kind: typeof SCHEDULE_ALARM_KIND
@@ -137,7 +154,7 @@ export async function runScheduleAlarmPass(opts: ScheduleAlarmWatcherOptions): P
             await sender.sendNotification(
               { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
               payload,
-              { topic: resolvePushTopicForSubscription(sub.endpoint), TTL: SCHEDULE_ALARM_PUSH_TTL_SECONDS },
+              { topic: resolveScheduleAlarmPushTopic(item.id), TTL: SCHEDULE_ALARM_PUSH_TTL_SECONDS },
             )
           } catch (error) {
             const status = extractHttpStatus(error)

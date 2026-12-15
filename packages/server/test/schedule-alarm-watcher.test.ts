@@ -6,9 +6,10 @@ import { ensurePersonalScheduleDir, serializePersonalScheduleYaml } from "@naia-
 import {
   buildScheduleAlarmPayload,
   findDueScheduleAlarms,
+  resolveScheduleAlarmPushTopic,
   runScheduleAlarmPass,
 } from "../src/schedule-alarm-watcher.js"
-import { buildScheduleAlarmWebPushPayload } from "../src/messenger-push.js"
+import { buildScheduleAlarmWebPushPayload, resolvePushTopicForSubscription } from "../src/messenger-push.js"
 
 const dirs: string[] = []
 function tempDir(): string {
@@ -92,6 +93,42 @@ describe("schedule alarm watcher", () => {
     })
     expect(fired2).toBe(0)
     expect(sent2).toHaveLength(0)
+  })
+
+  it("uses a dedicated per-alarm push topic that never collides with the messenger collapse topic", async () => {
+    const dir = ensurePersonalScheduleDir(path.join(tempDir(), "sched"))
+    const now = new Date(2026, 11, 20, 9, 0, 0).getTime()
+    const start = toLocalInput(now + 5 * 60_000)
+    fs.writeFileSync(
+      path.join(dir, "luke.yaml"),
+      serializePersonalScheduleYaml("luke", [
+        { id: "ps-topic", title: "공항 출발", start, end: start, allDay: false, memo: "", alarm: { enabled: true, beforeMinutes: 10, sound: true, vibrate: true, speakTitle: false } },
+      ]),
+      { mode: 0o600 },
+    )
+    const endpoint = "https://push.test/e1"
+    const seen: Array<{ topic?: string }> = []
+    const store = {
+      listRawPushSubscriptionsForActors: () => [{ endpoint, p256dh: "p", auth: "a" }],
+    }
+    const sender = {
+      sendNotification: async (_sub: unknown, _payload: string, options?: { topic?: string }) => {
+        seen.push({ topic: options?.topic })
+      },
+    }
+    expect(await runScheduleAlarmPass({ dir, store, sender, nowMs: () => now })).toBe(1)
+    expect(seen).toHaveLength(1)
+    const topic = seen[0].topic ?? ""
+    // Strictly distinct from the shared messenger collapse topic for the same subscription.
+    expect(topic).not.toBe(resolvePushTopicForSubscription(endpoint))
+    expect(topic).toBe(resolveScheduleAlarmPushTopic("ps-topic"))
+    // RFC 8030 Topic token rules: 1-32 chars from [A-Za-z0-9_-].
+    expect(topic.length).toBeGreaterThan(0)
+    expect(topic.length).toBeLessThanOrEqual(32)
+    expect(topic).toMatch(/^[A-Za-z0-9_-]+$/)
+    // Stable per alarm, distinct per alarm.
+    expect(resolveScheduleAlarmPushTopic("ps-topic")).toBe(topic)
+    expect(resolveScheduleAlarmPushTopic("ps-other")).not.toBe(topic)
   })
 
   it("treats a missing push setup as a no-op without touching files", async () => {
