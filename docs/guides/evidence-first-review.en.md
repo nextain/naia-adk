@@ -9,6 +9,10 @@
 - Canonical rule entry: `.agents/context/agents-rules.json` (`conventions.evidence_first_review`)
 - Planning-stage counterpart: [Design-Stage Adversarial Review Depth & Anti-Bloat Guide](design-review-depth.en.md)
 
+### Browser Evidence for UI/Screen Tasks
+
+Execution evidence for UI/screen tasks must include a FINDING-UI-LEVEL-REVIEW visual/browser review. Inspect real rendered evidence at desktop (>=1280px) and mobile (390px) using the [SC screen specification markup mockup gate](sc-screen-mockup-gate.en.md).
+
 ## 1. Execution-Proven Adversarial Review (`interrogate` Pattern)
 
 The reviewer's job is to try to break the change through real execution rather than passive reading.

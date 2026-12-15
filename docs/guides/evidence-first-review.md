@@ -9,6 +9,10 @@
 - 규칙 정본: `.agents/context/agents-rules.json` (`conventions.evidence_first_review`)
 - 설계 단계 대응 가이드: [설계 단계 적대 리뷰 깊이 및 복잡도 증가 방지(Anti-Bloat) 가이드](design-review-depth.md)
 
+### UI/화면 작업의 브라우저 증거
+
+UI/화면 작업은 실행 증거에 FINDING-UI-LEVEL-REVIEW 시각·브라우저 리뷰를 포함해야 합니다. 데스크톱 (>=1280px)과 모바일 (390px)의 실제 렌더 증거를 확인하고, 기준은 [SC 화면 명세 마크업 목업 게이트](sc-screen-mockup-gate.md)를 따릅니다.
+
 ## 1. 실행 증명 적대적 리뷰 (`interrogate` 패턴)
 
 리뷰의 목표는 "이 변경을 실제로 깨뜨릴 수 있는가?"를 실행으로 검증하는 것입니다.

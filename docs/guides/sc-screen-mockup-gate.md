@@ -26,6 +26,17 @@ Planning 순서는 다음과 같습니다.
 
 요청자가 목업을 확인하고 동의하기 전에는 구현을 시작하지 않습니다. 요청자가 서면으로 목업 면제를 명시한 경우에만 이 게이트를 건너뛸 수 있습니다. 이 게이트는 review-pass planning에서 차단 렌즈로 검사합니다.
 
+## UI 수준 리뷰 통과 게이트 (Development & Integration Review)
+
+UI 화면·페이지·레이아웃·컴포넌트 변경이 있는 작업은 코드 전용 diff와 단위 시험만으로 development 또는 integration 리뷰를 통과할 수 없습니다. 순수 백엔드/API/CLI/인프라 작업은 명시적으로 UI/SC impact: none이라고 적습니다.
+
+리뷰어는 PASS 또는 CLEAN 판정 전에 FINDING-UI-LEVEL-REVIEW 차단 증거를 직접 확인해야 합니다. 빠진 증거가 있으면 NOT_CLEAN입니다.
+
+1. 실제 브라우저 렌더 및 스크린샷: 데스크톱 (>=1280px) 및 모바일 (390px) 렌더 스크린샷을 제출하고, 포착되지 않은 콘솔/런타임 오류가 0건임을 확인합니다.
+2. 1:1 시각·구조 패리티: 승인된 SC 목업과 비교해 정보 위계, 레이아웃 밀도, 주요 CTA, 문구와 클릭 전이를 대조합니다. 오래된 레거시 화면/위젯이나 구조 이탈이 없어야 합니다.
+3. 핵심 UI 상태 및 레이아웃 무결성: Default/populated, Empty, Loading/in-progress, Error/permission-denied 상태를 검증하고 잘림, 겹침, 가로 넘침, 고장 난 컨트롤이 없어야 합니다.
+4. 독립 리뷰어 검증: 리뷰어가 실제 렌더 증거(스크린샷 또는 라이브 미리보기 탐침)를 직접 확인합니다. 코드 검사만으로 PASS를 승인해서는 안 됩니다.
+
 ## 체크리스트
 
 - [ ] UI/SC 작업의 범위와 주요 화면·흐름을 정리했는가? 예외라면 계획에 `UI/SC impact: none`을 적었는가?
@@ -34,3 +45,4 @@ Planning 순서는 다음과 같습니다.
 - [ ] Default/populated, Empty, Loading/in-progress, Error/permission-denied 상태를 확인했는가?
 - [ ] 민감 데이터는 인증 뒤에만 두고 일반 목업에는 합성 데이터를 사용했는가?
 - [ ] 요청자의 시각 확인을 받고 Planning `FREEZE` 뒤에 Tier-2 구현을 시작했는가?
+- [ ] Development/Integration 리뷰에서 FINDING-UI-LEVEL-REVIEW를 통과했는가: 데스크톱/모바일 실제 렌더 증거와 오류 0건, 승인 목업 1:1 패리티, 네 가지 핵심 상태 및 레이아웃 무결성, 독립 리뷰어의 실제 증거 확인을 모두 갖췄는가? 예외라면 UI/SC impact: none이라고 적었는가?
