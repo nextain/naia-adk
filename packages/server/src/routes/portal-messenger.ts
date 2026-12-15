@@ -1018,8 +1018,21 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
         if (!owner || owner.author_id !== actor(req).id || owner.author_kind !== actor(req).kind || owner.message_id) throw failure(403,'Unattached upload owner required')
       }
     }
+    // A revised approval may name the pending cards it replaces; each id is a
+    // bare message id, an `approval:<id>`, or a plan code (max 20, 128 chars).
+    let supersedeIds: string[] | undefined;
+    if (body.supersede_message_ids !== undefined) {
+      if (!Array.isArray(body.supersede_message_ids) || body.supersede_message_ids.length > 20) throw failure(400, 'Invalid supersede_message_ids');
+      supersedeIds = [];
+      for (const item of body.supersede_message_ids) {
+        if (typeof item !== 'string') throw failure(400, 'Invalid supersede_message_ids');
+        const trimmed = item.trim();
+        if (!trimmed || trimmed.length > 128) throw failure(400, 'Invalid supersede_message_ids');
+        if (!supersedeIds.includes(trimmed)) supersedeIds.push(trimmed);
+      }
+    }
     // A message may be attachments only; the uploads were checked above.
-    const { message, existed, resolvedApproval } = store.createMessageWithStatus(
+    const { message, existed, resolvedApproval, withdrawnApprovals } = store.createMessageWithStatus(
       id(req),
       actor(req),
       body.body,
@@ -1030,6 +1043,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
         txnId: body.txn_id,
         taskId: body.task_id,
         attachmentIds: body.attachment_ids,
+        ...(supersedeIds !== undefined ? { supersedeIds } : {}),
       },
     )
     if (existed) {
@@ -1127,7 +1141,32 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
         )
       }
     }
-    return result
+    // A revised request withdraws the requester's earlier pending cards: push
+    // each one off the pending list and mirror the take-back in the audit log.
+    const withdrawn = withdrawnApprovals ?? []
+    for (const w of withdrawn) {
+      const withdrawnMsg = store.message(w.messageId, who)
+      if (withdrawnMsg) publish('approval', withdrawnMsg)
+      try {
+        await appendDecisionAudit(effectiveRootOf(req), messengerApprovalAuditEntry({
+          messageId: w.messageId,
+          body: w.body,
+          planCode: w.planCode,
+          stepCode: w.stepCode,
+          action: 'withdraw',
+          outcome: 'withdrawn',
+          actor: who.id,
+          via: 'messenger-supersede',
+          comment: `superseded by ${message.id}`,
+        }), process.env, teamSlugOf(req))
+      } catch (error) {
+        app.log.warn(
+          { messageId: w.messageId, error: String((error as any)?.message ?? error) },
+          'Messenger supersede audit mirror failed',
+        )
+      }
+    }
+    return withdrawn.length > 0 ? { ...result, withdrawn_approval_ids: withdrawn.map((w) => w.messageId) } : result
   })
   app.patch('/messages/:id', async req => {
     const body = req.body as any

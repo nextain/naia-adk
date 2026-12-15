@@ -307,6 +307,80 @@ test('CLI humans / read --humans / messages pass filter query params and reject 
  assert.equal((await invoke(['humans','--limit','999'])).code,1);
 });
 
+test('client.withdraw resolves ULID/prefixed/code ids and sends reason', async t => {
+ const seen=[];
+ const server=createServer(async(req,res)=>{
+  let body=''; for await (const chunk of req) body+=chunk;
+  seen.push({url:req.url,token:req.headers['x-ax-agent-token'],body:body?JSON.parse(body):null});
+  res.setHeader('Content-Type','application/json'); res.end(JSON.stringify({ok:true}));
+ });
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>server.close());
+ const client=createClient({url:`http://127.0.0.1:${server.address().port}`,token:'test-only',env:{}});
+ const ulid='01M9XZ16JQN13858FG8D1GC2AQ';
+ await client.withdraw(ulid);
+ await client.withdraw(`approval:${ulid}`);
+ await client.withdraw('MAIL-AB12CD',{reason:'방향 변경'});
+ await client.withdraw('channel-approval:MAIL-AB12CD');
+ await assert.rejects(()=>client.withdraw('   '),/회수할/);
+ assert.deepEqual(seen.map(s=>s.url),[
+  `/api/portal/decisions/${encodeURIComponent(`approval:${ulid}`)}/withdraw`,
+  `/api/portal/decisions/${encodeURIComponent(`approval:${ulid}`)}/withdraw`,
+  `/api/portal/decisions/${encodeURIComponent('channel-approval:MAIL-AB12CD')}/withdraw`,
+  `/api/portal/decisions/${encodeURIComponent('channel-approval:MAIL-AB12CD')}/withdraw`,
+ ]);
+ assert.deepEqual(seen.map(s=>s.body),[{},{},{reason:'방향 변경'},{}]);
+ assert.ok(seen.every(s=>s.token==='test-only'));
+});
+
+test('CLI withdraw passes id/code through, keeps --reason, and rejects bad arity', async t => {
+ const seen=[];
+ const server=createServer(async(req,res)=>{
+  let body=''; for await (const chunk of req) body+=chunk;
+  seen.push({url:req.url,body:body?JSON.parse(body):null});
+  res.setHeader('Content-Type','application/json'); res.end(JSON.stringify({ok:true,item:{status:'withdrawn'}}));
+ });
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>server.close());
+ const invoke=args=>new Promise(resolve=>{const child=spawn(process.execPath,[fileURLToPath(new URL('./msg.mjs',import.meta.url)),...args],{env:{PATH:process.env.PATH,NAIA_MESSENGER_URL:`http://127.0.0.1:${server.address().port}`,NAIA_MESSENGER_TOKEN:'test-only'}});let stdout='',stderr='';child.stdout.on('data',b=>stdout+=b);child.stderr.on('data',b=>stderr+=b);child.on('close',code=>resolve({code,stdout,stderr}));});
+ const ulid='01M9XZ16JQN13858FG8D1GC2AQ';
+ const r1=await invoke(['withdraw',ulid,'--reason','방향 변경']);
+ assert.equal(r1.code,0,r1.stderr);
+ assert.equal(JSON.parse(r1.stdout).item.status,'withdrawn');
+ assert.equal(seen.at(-1).url,`/api/portal/decisions/${encodeURIComponent(`approval:${ulid}`)}/withdraw`);
+ assert.deepEqual(seen.at(-1).body,{reason:'방향 변경'});
+ const r2=await invoke(['withdraw','MAIL-AB12CD']);
+ assert.equal(r2.code,0,r2.stderr);
+ assert.equal(seen.at(-1).url,`/api/portal/decisions/${encodeURIComponent('channel-approval:MAIL-AB12CD')}/withdraw`);
+ assert.deepEqual(seen.at(-1).body,{});
+ assert.equal((await invoke(['withdraw'])).code,1);
+ const bad=await invoke(['withdraw',ulid,'--supersede','other']);
+ assert.equal(bad.code,1);assert.match(bad.stderr,/msg\.mjs/);
+ assert.equal((await invoke(['withdraw',ulid,'--since','m0'])).code,1);
+ assert.equal((await invoke(['post','자유','-','어딘가','--reason','x'])).code,1);
+});
+
+test('CLI post --supersede sends supersede_message_ids, deduped and trimmed', async t => {
+ let posted;
+ const server=createServer(async(req,res)=>{
+  const url=new URL(req.url,'http://localhost');
+  const path=url.pathname.replace('/api/portal/messenger','');
+  res.setHeader('Content-Type','application/json');
+  if(path==='/channels') return res.end(JSON.stringify([{id:'c',name:'자유'}]));
+  if(path==='/channels/c/messages'&&req.method==='POST') {let body='';for await (const chunk of req) body+=chunk;posted=JSON.parse(body);return res.end(JSON.stringify({id:'new',...posted}));}
+  res.statusCode=404;res.end('{}');
+ });
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>server.close());
+ const client=createClient({url:`http://127.0.0.1:${server.address().port}`,token:'test-only',env:{}});
+ const dir=temporary(),file=join(dir,'body.md');writeFileSync(file,'| 표 | 허용 |');
+ await client.post('자유','-',file,[],{supersedeIds:['id1','id2']});
+ assert.deepEqual(posted.supersede_message_ids,['id1','id2']);
+ await client.post('자유','-',file);
+ assert.equal(posted.supersede_message_ids,undefined);
+ const invoke=args=>new Promise(resolve=>{const child=spawn(process.execPath,[fileURLToPath(new URL('./msg.mjs',import.meta.url)),...args],{env:{PATH:process.env.PATH,NAIA_MESSENGER_URL:`http://127.0.0.1:${server.address().port}`,NAIA_MESSENGER_TOKEN:'test-only'}});let stdout='',stderr='';child.stdout.on('data',b=>stdout+=b);child.stderr.on('data',b=>stderr+=b);child.on('close',code=>resolve({code,stdout,stderr}));});
+ const r=await invoke(['post','자유','-',file,'--supersede','id1, id2 ,id1']);
+ assert.equal(r.code,0,r.stderr);
+ assert.deepEqual(posted.supersede_message_ids,['id1','id2']);
+});
+
 test('CLI timeline passes query params, formats --pretty, and validates flags', async t => {
  const seen=[];
  const server=createServer((req,res)=>{

@@ -357,6 +357,48 @@ export function isApprovalForm(body: string, env: NodeJS.ProcessEnv = process.en
     && /2\.\s*요약:/.test(body)
     && docLine !== null && approvalDocPattern(env).test(docLine);
 }
+/** A pending approval the requester took back by posting a revised request. */
+export interface WithdrawnApproval {
+  messageId: string;
+  planCode: string;
+  stepCode: string;
+  body: string;
+}
+/** First `3. 문서:` URL of an approval form body (raw, unnormalized). */
+export function extractApprovalDocUrl(body: string): string | null {
+  const match = String(body ?? '').match(/^3\.\s*문서:\s*(https?:\/\/\S+)/m);
+  return match ? match[1] : null;
+}
+/**
+ * Normalized approval document URL for supersede matching: scheme+host
+ * lowercased, query/fragment stripped, trailing punctuation and slashes
+ * removed, path case preserved.
+ */
+export function normalizeApprovalDocUrl(body: string): string | null {
+  const raw = extractApprovalDocUrl(body);
+  if (!raw) return null;
+  let url = raw.replace(/[.,;:)>\\\]]+$/, '');
+  const hashAt = url.indexOf('#');
+  if (hashAt >= 0) url = url.slice(0, hashAt);
+  const queryAt = url.indexOf('?');
+  if (queryAt >= 0) url = url.slice(0, queryAt);
+  url = url.replace(/\/+$/, '');
+  const schemeEnd = url.indexOf('://');
+  if (schemeEnd < 0) return null;
+  const scheme = url.slice(0, schemeEnd).toLowerCase();
+  const rest = url.slice(schemeEnd + 3);
+  const slashAt = rest.indexOf('/');
+  const host = (slashAt < 0 ? rest : rest.slice(0, slashAt)).toLowerCase();
+  if (!host) return null;
+  return `${scheme}://${host}${slashAt < 0 ? '' : rest.slice(slashAt)}`;
+}
+/** Normalized `1. 제목:` line for supersede matching (whitespace collapsed, lowercased). */
+export function normalizeApprovalTitle(body: string): string | null {
+  const match = String(body ?? '').match(/^1\.\s*제목:\s*(.+)$/m);
+  if (!match) return null;
+  const norm = match[1].replace(/\s+/g, ' ').trim().toLowerCase();
+  return norm ? norm : null;
+}
 // Same channel and document rule as scripts/messenger/msg.mjs validateApproval: approval forms live only in this channel.
 export const APPROVAL_CHANNEL = '업무-요청';
 export interface ParsedHumanApprovalText {
@@ -1877,15 +1919,15 @@ export class MessengerStore {
     body: string,
     replyTo?: string,
     allowEmptyBody = false,
-    opts?: { threadRootId?: string; threadTitle?: string; threadOwnerAgentId?: string | null; txnId?: string; taskId?: string; skipTextApproval?: boolean; attachmentIds?: string[] },
-  ): { message: MessengerMessage; existed: boolean; resolvedApproval?: ResolvedApprovalResult } {
+    opts?: { threadRootId?: string; threadTitle?: string; threadOwnerAgentId?: string | null; txnId?: string; taskId?: string; skipTextApproval?: boolean; attachmentIds?: string[]; supersedeIds?: string[] },
+  ): { message: MessengerMessage; existed: boolean; resolvedApproval?: ResolvedApprovalResult; withdrawnApprovals: WithdrawnApproval[] } {
     if (typeof body !== 'string' || (!allowEmptyBody && !body.trim()) || [...body].length > 64000) fail('Invalid message body');
     if (!this.db.prepare('SELECT id FROM channels WHERE id=? AND deleted_at IS NULL').get(channelId)) fail('Channel not found',404);
     if (opts?.txnId !== undefined && !SAFE_BRIDGE_ID_RE.test(opts.txnId)) fail('Invalid txn_id');
     if (opts?.taskId !== undefined && !SAFE_BRIDGE_ID_RE.test(opts.taskId)) fail('Invalid task_id');
     if (opts?.txnId) {
       const existing = this.findMessageByTxn(channelId, author, opts.txnId);
-      if (existing) return { message: existing, existed: true };
+      if (existing) return { message: existing, existed: true, withdrawnApprovals: [] };
     }
     const parent = replyTo ? this.message(replyTo,author) : undefined;
     if (replyTo && (!parent || parent.channel_id !== channelId)) fail('Invalid reply target');
@@ -1912,6 +1954,7 @@ export class MessengerStore {
     const id = ulid(this.now());
     const sp = `sp_msg_${++this.savepointSeq}`;
     let resolvedApproval: ResolvedApprovalResult | undefined;
+    let withdrawnApprovals: WithdrawnApproval[] = [];
     this.db.exec(`SAVEPOINT ${sp}`);
     try {
       try {
@@ -1930,7 +1973,7 @@ export class MessengerStore {
           this.db.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
           this.db.exec(`RELEASE SAVEPOINT ${sp}`);
           const existing = this.findMessageByTxn(channelId, author, opts!.txnId!);
-          if (existing) return { message: existing, existed: true };
+          if (existing) return { message: existing, existed: true, withdrawnApprovals: [] };
         }
         throw err;
       }
@@ -1945,12 +1988,23 @@ export class MessengerStore {
       const formFlag = isApprovalCh && isApprovalForm(body);
       const codes = isApprovalCh ? extractApprovalCodes(body, formFlag) : null;
       if (codes) {
-        let target = formFlag ? id : undefined;
+        let target: string | undefined = formFlag ? id : undefined;
+        let targetBody: string | undefined = formFlag ? body : undefined;
         if (!target) {
-          const previous = this.db.prepare('SELECT id,body,author_id,author_kind FROM messages WHERE channel_id=? AND id<? AND deleted_at IS NULL ORDER BY id DESC LIMIT 1').get(channelId,id);
-          if (previous && previous.author_id === author.id && previous.author_kind === author.kind && isApprovalForm(String(previous.body))) target = String(previous.id);
+          const previous = this.db.prepare('SELECT id,body,author_id,author_kind FROM messages WHERE channel_id=? AND id<? AND deleted_at IS NULL ORDER BY id DESC LIMIT 1').get(channelId,id) as any;
+          if (previous && previous.author_id === author.id && previous.author_kind === author.kind && isApprovalForm(String(previous.body))) {
+            target = String(previous.id);
+            targetBody = String(previous.body);
+          }
         }
-        if (target) this.db.prepare('INSERT OR IGNORE INTO approvals(message_id,plan_code,step_code) VALUES (?,?,?)').run(target,codes.planCode,codes.stepCode);
+        let isNewApproval = false;
+        if (target) {
+          const inserted = this.db.prepare('INSERT OR IGNORE INTO approvals(message_id,plan_code,step_code) VALUES (?,?,?)').run(target,codes.planCode,codes.stepCode);
+          isNewApproval = Number(inserted.changes ?? 0) > 0;
+        }
+        if (target && isNewApproval && targetBody !== undefined) {
+          withdrawnApprovals = this.withdrawSupersededApprovals(channelId, author, target, targetBody, codes.planCode, opts?.supersedeIds);
+        }
       }
         if (!opts?.skipTextApproval && author.kind === 'human' && isApprovalCh && !formFlag) {
         // P1-3: only a pristine (never edited, never deleted) form accepts a
@@ -2049,7 +2103,80 @@ export class MessengerStore {
       try { this.db.exec(`RELEASE SAVEPOINT ${sp}`); } catch {}
       throw err;
     }
-    return { message: this.message(id,author)!, existed: false, ...(resolvedApproval ? { resolvedApproval } : {}) };
+    return { message: this.message(id,author)!, existed: false, ...(resolvedApproval ? { resolvedApproval } : {}), withdrawnApprovals };
+  }
+  /**
+   * Approval supersede: when the same requester registers a revised approval,
+   * their own earlier pending approvals for the same target are withdrawn.
+   * Explicit `supersedeIds` (bare message id, `approval:<id>`, or plan code)
+   * always win; otherwise prior pendings by the same author match when the new
+   * form shares the normalized doc URL, the exact plan code, or the normalized
+   * title. Never touches another author's rows, unrelated same-author rows,
+   * or already-decided rows. Runs inside the caller's savepoint: a 403 throws
+   * before any write, so the whole post fails closed.
+   */
+  private withdrawSupersededApprovals(
+    channelId: string,
+    author: MessengerAuthor,
+    target: string,
+    targetBody: string,
+    planCode: string,
+    supersedeIds?: string[],
+  ): WithdrawnApproval[] {
+    const matched = new Map<string, WithdrawnApproval>();
+    const pendingInChannel = (extraWhere: string, ...extraParams: Array<string | number>) => this.db.prepare(
+      `SELECT a.message_id AS messageId, a.plan_code AS planCode, a.step_code AS stepCode, m.body AS body, m.author_id AS authorId, m.author_kind AS authorKind FROM approvals a JOIN messages m ON m.id=a.message_id WHERE m.channel_id=? AND a.message_id!=? AND a.status='pending' AND m.deleted_at IS NULL ${extraWhere}`,
+    ).all(channelId, target, ...extraParams) as Array<{ messageId: string; planCode: string; stepCode: string; body: string; authorId: string; authorKind: string }>;
+    // A. Explicit supersede: same channel, still pending, not deleted.
+    const explicitIds = Array.isArray(supersedeIds)
+      ? [...new Set(supersedeIds.map((v) => String(v ?? '').trim()).filter((v) => v))]
+      : [];
+    if (explicitIds.length > 0) {
+      const rows = pendingInChannel('');
+      for (const rawSid of explicitIds) {
+        const bare = rawSid.startsWith('approval:') ? rawSid.slice('approval:'.length).trim() : rawSid;
+        for (const row of rows) {
+          const messageId = String(row.messageId);
+          const rowPlan = String(row.planCode);
+          if (messageId !== bare && messageId !== rawSid && rowPlan !== rawSid && rowPlan !== bare) continue;
+          // Only the requester may take back their own card; people may
+          // withdraw any pending approval.
+          if (author.kind === 'agent' && String(row.authorId) !== author.id) fail('Only the requester may withdraw', 403);
+          if (!matched.has(messageId)) {
+            matched.set(messageId, { messageId, planCode: rowPlan, stepCode: String(row.stepCode), body: String(row.body) });
+          }
+        }
+      }
+    }
+    // B. Automatic supersede: same author, same approval target.
+    const targetDoc = normalizeApprovalDocUrl(targetBody);
+    const targetTitle = normalizeApprovalTitle(targetBody);
+    const targetCode = String(planCode ?? '').trim();
+    if (targetDoc !== null || targetCode !== '' || (targetTitle !== null && targetTitle !== '')) {
+      const rows = pendingInChannel('AND m.author_id=? AND m.author_kind=?', author.id, author.kind);
+      for (const row of rows) {
+        const messageId = String(row.messageId);
+        if (matched.has(messageId)) continue;
+        const rowBody = String(row.body);
+        const rowDoc = normalizeApprovalDocUrl(rowBody);
+        const rowTitle = normalizeApprovalTitle(rowBody);
+        const docMatch = targetDoc !== null && rowDoc !== null && rowDoc === targetDoc;
+        const codeMatch = targetCode !== '' && String(row.planCode) === targetCode;
+        const titleMatch = targetTitle !== null && targetTitle !== '' && rowTitle === targetTitle;
+        if (docMatch || codeMatch || titleMatch) {
+          matched.set(messageId, { messageId, planCode: String(row.planCode), stepCode: String(row.stepCode), body: rowBody });
+        }
+      }
+    }
+    if (matched.size === 0) return [];
+    const withdrawStmt = this.db.prepare("UPDATE approvals SET status='withdrawn',decided_by=?,decided_at=? WHERE message_id=? AND status='pending'");
+    const decidedAt = this.now();
+    const withdrawn: WithdrawnApproval[] = [];
+    for (const row of matched.values()) {
+      const changed = withdrawStmt.run(author.id, decidedAt, row.messageId);
+      if (Number(changed.changes ?? 0) > 0) withdrawn.push(row);
+    }
+    return withdrawn;
   }
   /** allowEmptyBody: the caller has already checked the attachments this message carries. */
   createMessage(
