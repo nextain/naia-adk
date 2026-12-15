@@ -343,6 +343,14 @@ describe('GET /api/portal/messenger/timeline (HTTP integration)', () => {
     expect((await app.inject({ method: 'GET', url: `${url}/timeline?order=asc&cursor=1700000000000:abc&since=1700000000000`, headers: jina })).statusCode).toBe(400)
     expect((await app.inject({ method: 'GET', url: `${url}/timeline?exclude_deleted=maybe`, headers: jina })).statusCode).toBe(400)
     expect((await app.inject({ method: 'GET', url: `${url}/timeline?channel_id=${pub1.id}&channelId=${pub2.id}`, headers: jina })).statusCode).toBe(400)
+    // Overlong cursor/before/since (>128 chars) must reject with 400 instead of silently truncating
+    const overlongCursor = `1700000000000:${'a'.repeat(60)}${'!'.repeat(80)}`
+    expect((await app.inject({ method: 'GET', url: `${url}/timeline?cursor=${encodeURIComponent(overlongCursor)}`, headers: jina })).statusCode).toBe(400)
+    expect((await app.inject({ method: 'GET', url: `${url}/timeline?before=${encodeURIComponent(overlongCursor)}`, headers: jina })).statusCode).toBe(400)
+    expect((await app.inject({ method: 'GET', url: `${url}/timeline?since=${encodeURIComponent(overlongCursor)}`, headers: jina })).statusCode).toBe(400)
+    // Also reject valid-prefix cursor whose total length exceeds 128 chars
+    const validPrefixOverlong = `${m3.created_at}:${m3.id}${'x'.repeat(120)}`
+    expect((await app.inject({ method: 'GET', url: `${url}/timeline?cursor=${encodeURIComponent(validPrefixOverlong)}`, headers: jina })).statusCode).toBe(400)
 
     // Ensure m2 is returned when unfiltered
     const allJina = (await app.inject({ method: 'GET', url: `${url}/timeline`, headers: jina })).json()

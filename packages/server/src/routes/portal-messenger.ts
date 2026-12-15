@@ -521,6 +521,15 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     }
   })
   const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/
+  const strictStringParam = (q: any, key: string, maxLen: number): string | undefined => {
+    const val = q?.[key]
+    if (val === undefined) return undefined
+    if (typeof val !== 'string') throw failure(400, `Invalid ${key}`)
+    const trimmed = val.trim()
+    if (!trimmed) return undefined
+    if (trimmed.length > maxLen) throw failure(400, `Invalid ${key}`)
+    return trimmed
+  }
   const parseEpochMsParam = (q: any, key: string): { ts: number; id?: string } | undefined => {
     const val = q?.[key]
     if (val === undefined) return undefined
@@ -528,7 +537,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
       if (!Number.isFinite(val) || val < 0) throw failure(400, `Invalid ${key}`)
       return { ts: Math.trunc(val) }
     }
-    const raw = singleStringParam(q, key, 128)
+    const raw = strictStringParam(q, key, 128)
     if (raw === undefined) return undefined
     if (/^\d{1,15}$/.test(raw)) return { ts: Number(raw) }
     const composite = /^(\d{1,15}):([A-Za-z0-9_-]{1,64})$/.exec(raw)
@@ -540,7 +549,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     throw failure(400, `Invalid ${key}`)
   }
   const parseCompositeCursorParam = (q: any, key: string): { ts: number; id: string } | undefined => {
-    const raw = singleStringParam(q, key, 128)
+    const raw = strictStringParam(q, key, 128)
     if (raw === undefined) return undefined
     const m = /^(\d{1,15}):([A-Za-z0-9_-]{1,64})$/.exec(raw)
     if (!m) throw failure(400, `Invalid ${key}`)
@@ -558,24 +567,24 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     const sinceParsed = parseEpochMsParam(q, 'since')
     const beforeParsed = parseEpochMsParam(q, 'before')
     const cursorParsed = parseCompositeCursorParam(q, 'cursor')
-    const rawKind = singleStringParam(q, 'author_kind', 32)
+    const rawKind = strictStringParam(q, 'author_kind', 32)
     if (rawKind !== undefined && rawKind !== 'human' && rawKind !== 'agent') {
       throw failure(400, 'Invalid author_kind')
     }
-    const rawOrder = singleStringParam(q, 'order', 16)
+    const rawOrder = strictStringParam(q, 'order', 16)
     if (rawOrder !== undefined && rawOrder !== 'asc' && rawOrder !== 'desc') {
       throw failure(400, 'Invalid order')
     }
     const order = (rawOrder as 'asc' | 'desc' | undefined) ?? 'desc'
-    const rawExcludeDeleted = singleStringParam(q, 'exclude_deleted', 16)
+    const rawExcludeDeleted = strictStringParam(q, 'exclude_deleted', 16)
     let excludeDeleted = true
     if (rawExcludeDeleted !== undefined) {
       if (rawExcludeDeleted === 'true' || rawExcludeDeleted === '1') excludeDeleted = true
       else if (rawExcludeDeleted === 'false' || rawExcludeDeleted === '0') excludeDeleted = false
       else throw failure(400, 'Invalid exclude_deleted')
     }
-    const chSnake = singleStringParam(q, 'channel_id', 128)
-    const chCamel = singleStringParam(q, 'channelId', 128)
+    const chSnake = strictStringParam(q, 'channel_id', 128)
+    const chCamel = strictStringParam(q, 'channelId', 128)
     if (chSnake && chCamel && chSnake !== chCamel) throw failure(400, 'Conflicting channel_id and channelId')
     const rawChannelId = chSnake ?? chCamel
 
