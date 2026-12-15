@@ -8,6 +8,7 @@
 - Mirrors the `development`-stage [Evidence-First Code Review Guide](evidence-first-review.en.md) and defines the clean handoff boundary from frozen design into implementation, cross-model code review, and real regression testing.
 - Canonical rule entry: `.agents/context/agents-rules.json` (`conventions.design_review_depth`)
 - Related guides: [architecture-fit-before-fix.md](architecture-fit-before-fix.md), [evidence-first-review.en.md](evidence-first-review.en.md)
+- CSS micro-tweaks may be deferred as `[IMPL-NOTE]`, while UI/SC planning specs require a markup-level mockup before `FREEZE` per the [SC screen mockup gate](sc-screen-mockup-gate.md).
 
 ## 1. In-Scope / Blocking Design Review Criteria
 

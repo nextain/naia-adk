@@ -83,11 +83,12 @@ and **boundary interfaces** every branch depends on.
      security, state machines, schemas, **Anti-Bloat**, round cap 2–3 / max 5).
    - **`FREEZE` gate**: freeze the design and task plan only after achieving
      **2 consecutive clean rounds (`0 CRITICAL / 0 arch-contract HIGH`)**.
-2. **Fix boundaries from top-level planning down to design**:
+2. **SC screen mockup gate**: any task creating or materially changing a UI screen, page, modal/drawer flow, or SC screen spec follows the [SC screen markup mockup gate](sc-screen-mockup-gate.md): `SC text outline → clickable markup mockup → requester visual sign-off → planning FREEZE → Tier-2 implementation`. Do not begin implementation before requester confirmation. Explicit exemptions state `UI/SC impact: none` in the plan.
+3. **Fix boundaries from top-level planning down to design**:
    - In the `top-level planning (PC) → screens/scenarios (SP/UC) →
      requirements (RQ) → feature design (FE)` order, first separate and
      define the common modules and inter-branch boundary interfaces.
-3. **Interface specification items**:
+4. **Interface specification items**:
    - **API shape**: function/endpoint/CLI command names, arguments/parameters,
      return formats.
    - **Data shape (schemas)**: input/output objects and JSON/YAML schemas,
@@ -95,7 +96,7 @@ and **boundary interfaces** every branch depends on.
    - **Contracts and failure rules**: pre/post conditions, error codes and
      exception handling, structured debug logging and retention policy
      ([debug mode and logging principles](debug-logging.md)).
-4. **Early implementation and test freeze**:
+5. **Early implementation and test freeze**:
    - Implement common utilities, schemas, types, and port-adapter boundaries
      first and pass unit and contract tests on them.
    - Do not open parallel branches while the boundary is unstable. Start the

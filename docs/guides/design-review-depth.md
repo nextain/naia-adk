@@ -8,6 +8,7 @@
 - 구현(`development`) 단계의 [실행 증명 기반 코드 리뷰 가이드](evidence-first-review.md)와 대칭을 이루며, 설계 문서 확정 뒤 2층 구현·교차 모델 코드 리뷰·실제 회귀 테스트로 안전하게 이관하는 경계를 정의합니다.
 - 규칙 정본: `.agents/context/agents-rules.json` (`conventions.design_review_depth`)
 - 연관 가이드: [architecture-fit-before-fix.md](architecture-fit-before-fix.md), [evidence-first-review.md](evidence-first-review.md)
+- CSS 미세 조정은 `[IMPL-NOTE]`로 이관할 수 있지만, UI/SC planning 명세는 [SC 화면 목업 게이트](sc-screen-mockup-gate.md)에 따라 마크업 목업을 갖춘 뒤 `FREEZE`해야 합니다.
 
 ## 1. 설계 리뷰 차단 대상 (In-Scope / Blocking)
 
