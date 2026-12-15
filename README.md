@@ -13,6 +13,20 @@ workspace state at a glance.
 
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
+## 1-Line Quickstart
+
+Verify the local harness in under 3 seconds (offline, zero dependencies, zero global config changes):
+
+```bash
+node scripts/quickstart.mjs --demo
+```
+
+This checks prerequisites (`Node >= 22`, `git`), scaffolds an isolated sandbox (`tier-profile.example.json`, `ORIGIN.md`, `format: v2` brief), and runs deterministic smoke checks against `scripts/pipeline/pipeline-core.mjs` and `.agents/hooks/policies/mail-command-classifier.cjs`. Pass `--dir <path>` to keep the scaffolded sandbox on disk, or `--check` to verify without writing files.
+
+**Canonical Governance & Architecture Docs:**
+- [PRINCIPLES.md](PRINCIPLES.md) ([한국어](PRINCIPLES.ko.md)) — 6 foundational principles, mandatory post-integration adversarial audit, Permanent vs. Transitional HITL, design loop-breakers, and evidence axioms.
+- [ARCHITECTURE.md](ARCHITECTURE.md) ([한국어](ARCHITECTURE.ko.md)) — SDD × DDD orthogonal context map, blind adversarial review & `Spec-back` loop, unified `/work` ledger & 3-layer `WorkerPanel`, and OSS vs. instance boundary.
+
 ## Up and running in 5 minutes
 
 You need **Node 22+** and **pnpm 9+**.
