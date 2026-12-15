@@ -155,6 +155,7 @@ import {
   isValidOverlaySource,
   overlayDbPath,
 } from "../doc-overlay-store.js"
+import { createDocSyncService, type DocSyncOptions, type DocSyncService } from "../doc-sync.js"
 
 export type FileKind = "doc" | "image" | "video" | "audio" | "pdf" | "text" | "other"
 
@@ -1483,6 +1484,8 @@ export interface PortalOptions {
   messengerTokensFile?: string
   /** Post guard options forwarded from `config.messenger?.postGuard`. */
   postGuard?: MessengerPostGuardOptions
+  docSync?: DocSyncService
+  docSyncOptions?: DocSyncOptions
 }
 
 // 로그인 게이트가 확인한 사람 계정 키 모양(메신저 게이트와 같은 규칙).
@@ -1517,6 +1520,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
   const requestRootOf = (req: FastifyRequest): string => (req as any).portalTeamCtx?.tenantRoot ?? root
   const beforeRenameHook = opts?.beforeRename
   const beforeAssetWriteHook = opts?.beforeAssetWrite
+  const docSyncService = opts?.docSync ?? createDocSyncService(opts?.docSyncOptions)
 
   // Raw-byte parser for image uploads (POST /doc-assets only).
   app.addContentTypeParser("application/octet-stream", { parseAs: "buffer" }, (_req, body, parsed) => parsed(null, body))
@@ -3920,6 +3924,19 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     } catch {
       return reply.code(503).send({ error: "Overlay unavailable" })
     }
+  })
+
+  // POST /api/portal/docs/sync — request an immediate docs checkout refresh.
+  app.post("/docs/sync", async (req, reply) => {
+    reply.header("Cache-Control", "private, no-store")
+    if (!checkWriteSecurity(req, reply, false)) return
+    if (isPublicProxyRequest(req)) return reply.code(403).send({ error: "Forbidden" })
+    const res = await docSyncService.sync()
+    if (res.ok) return reply.code(200).send(res)
+    if (res.status === "timeout") {
+      return reply.code(504).send({ ok: false, status: "timeout", error: res.error, durationMs: res.durationMs })
+    }
+    return reply.code(502).send({ ok: false, status: "error", error: res.error, durationMs: res.durationMs })
   })
 
   // GET /api/portal/decisions — unified human-review inbox (single source of truth).

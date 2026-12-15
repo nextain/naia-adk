@@ -22,6 +22,7 @@ import {
   TrustDecision,
 } from "./security.js"
 import type { FolderCheckContext } from "./view-folders.js"
+import type { DocSyncOptions, DocSyncService } from "./doc-sync.js"
 
 export interface ServerConfig {
   root: string
@@ -32,6 +33,8 @@ export interface ServerConfig {
   beforeAssetWriteHook?: () => Promise<void> | void
   publishFault?: PublishFault
   messenger?: MessengerOptions
+  docSync?: DocSyncService
+  docSyncOptions?: DocSyncOptions
 }
 
 export function getExpectedPort(app: FastifyInstance, configPort: number): number {
@@ -154,6 +157,8 @@ export async function createServer(config: ServerConfig) {
     messengerDbPath: resolvedMessengerDbPath,
     messengerTokensFile: config.messenger?.tokensFile,
     postGuard: config.messenger?.postGuard,
+    docSync: config.docSync,
+    docSyncOptions: config.docSyncOptions,
   })
   app.register(portalPublishRoutes, {
     prefix: "/api/portal/publish",
