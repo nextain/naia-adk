@@ -783,6 +783,8 @@ export const ko = {
   "msg.pwaPushPromptLater": "나중에",
   "msg.unreadJumpPrev": "이전 미읽음으로 이동",
   "msg.unreadJumpNext": "다음 미읽음으로 이동",
+  "msg.unreadJumpCountLabel": "미읽음 뱃지 {count}곳",
+  "msg.unreadJumpNextChannel": "다음 뱃지({count})",
   "settings.skills.title": "에이전트 스킬",
   "settings.skills.description": "내부 에이전트 스킬 목록과 정의를 확인합니다.",
   "settings.skills.open": "스킬 목록 열기",

@@ -2475,6 +2475,12 @@ export interface UnreadSidebarTarget {
   id: string
   channelId: string
   unread: number
+  mentions?: number
+}
+
+export interface UnreadSidebarTargetOptions {
+  excludeChannelId?: string | null
+  excludeThreadId?: string | null
 }
 
 export function unreadTargetSelector(target: UnreadSidebarTarget): string {
@@ -2484,11 +2490,14 @@ export function unreadTargetSelector(target: UnreadSidebarTarget): string {
 }
 
 export function collectUnreadSidebarTargets(
-  channels: ReadonlyArray<{ id: string; unread?: number }>,
+  channels: ReadonlyArray<{ id: string; unread?: number; unread_mentions_count?: number }>,
   threads: ReadonlyArray<{ id: string; channel_id: string; unread?: number }>,
   unreadByChannel: Record<string, number> = {},
   threadUnreadByRoot: Record<string, number> = {},
+  options?: UnreadSidebarTargetOptions,
 ): UnreadSidebarTarget[] {
+  const excludeChannelId = options?.excludeChannelId ?? null
+  const excludeThreadId = options?.excludeThreadId ?? null
   const targets: UnreadSidebarTarget[] = []
   const threadsByChannel = new Map<string, Array<{ id: string; channel_id: string; unread?: number }>>()
   for (const th of threads) {
@@ -2499,15 +2508,25 @@ export function collectUnreadSidebarTargets(
   const visitedThreadIds = new Set<string>()
   for (const ch of channels) {
     const chUnread = unreadByChannel[ch.id] ?? ch.unread ?? 0
-    if (chUnread > 0) {
-      targets.push({ kind: "channel", id: ch.id, channelId: ch.id, unread: chUnread })
+    const chMentions = ch.unread_mentions_count ?? 0
+    if (
+      (chUnread > 0 || chMentions > 0) &&
+      !(excludeChannelId !== null && ch.id === excludeChannelId)
+    ) {
+      targets.push({
+        kind: "channel",
+        id: ch.id,
+        channelId: ch.id,
+        unread: Math.max(chUnread, chMentions),
+        ...(chMentions > 0 ? { mentions: chMentions } : {}),
+      })
     }
     const chThreads = threadsByChannel.get(ch.id)
     if (chThreads) {
       for (const th of chThreads) {
         visitedThreadIds.add(th.id)
         const thUnread = threadUnreadByRoot[th.id] ?? th.unread ?? 0
-        if (thUnread > 0) {
+        if (thUnread > 0 && !(excludeThreadId !== null && th.id === excludeThreadId)) {
           targets.push({ kind: "thread", id: th.id, channelId: th.channel_id, unread: thUnread })
         }
       }
@@ -2516,7 +2535,7 @@ export function collectUnreadSidebarTargets(
   for (const th of threads) {
     if (visitedThreadIds.has(th.id)) continue
     const thUnread = threadUnreadByRoot[th.id] ?? th.unread ?? 0
-    if (thUnread > 0) {
+    if (thUnread > 0 && !(excludeThreadId !== null && th.id === excludeThreadId)) {
       targets.push({ kind: "thread", id: th.id, channelId: th.channel_id, unread: thUnread })
     }
   }
