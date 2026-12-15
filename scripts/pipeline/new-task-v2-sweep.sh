@@ -35,11 +35,23 @@ unit_query() {
     return 0
   fi
   local out
-  if ! out="$(systemctl --user show "$unit" -p LoadState -p ActiveState -p Description --value 2>/dev/null)"; then
+  if ! out="$(systemctl --user show "$unit" -p LoadState -p ActiveState -p Description 2>/dev/null)"; then
     echo "QUERY_FAILED"
     return 0
   fi
-  echo "$out" | paste -sd':' -
+  local load="" active="" desc="" has_kv=0 line
+  while IFS= read -r line; do
+    case "$line" in
+      LoadState=*) load="${line#LoadState=}"; has_kv=1 ;;
+      ActiveState=*) active="${line#ActiveState=}"; has_kv=1 ;;
+      Description=*) desc="${line#Description=}"; has_kv=1 ;;
+    esac
+  done <<< "$out"
+  if [[ "$has_kv" == "1" ]]; then
+    printf '%s:%s:%s\n' "$load" "$active" "$desc"
+  else
+    echo "$out" | paste -sd':' -
+  fi
 }
 
 reset_failed_unit() {

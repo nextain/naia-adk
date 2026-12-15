@@ -343,18 +343,26 @@ test('classifier matches attempt_id as a whole token', () => {
   assert.equal(out.trim(), 'state=UNKNOWN reason=unmatched');
 });
 
-test('unit query invokes the user systemd manager', () => {
+test('unit query invokes the user systemd manager and parses Key=Value regardless of systemd property order', () => {
   const dir = tmp();
   const capture = path.join(dir, 'systemctl-args');
   const stub = path.join(dir, 'systemctl');
-  const script = `#!/usr/bin/env bash\nprintf '%s\\n' "$*" > "${capture}"\nprintf 'loaded\\nactive\\ndesc\\n'\n`;
+  // Real systemd outputs Description before LoadState and ActiveState, and Description may contain colons
+  const script = `#!/usr/bin/env bash\nprintf '%s\\n' "$*" > "${capture}"\nif [[ "$*" == *"unit-running"* ]]; then\n  printf 'Description=naia-pipeline attempt_id=w1 role=editor kind=w: extra\\nLoadState=loaded\\nActiveState=active\\n'\nelse\n  printf 'Description=unit-x.service\\nLoadState=not-found\\nActiveState=inactive\\n'\nfi\n`;
   fs.writeFileSync(stub, script);
   fs.chmodSync(stub, 0o755);
   const W = path.join(dir, 'work');
   fs.mkdirSync(W);
   const env = { ...process.env, PATH: `${dir}:${process.env.PATH}` };
-  execFileSync('bash', [path.join(HERE, 'new-task-v2-sweep.sh'), 'classify', '--workdir', W, '--attempt', 'w1', '--kind', 'w', '--unit', 'unit-x'], { encoding: 'utf8', env });
+  const notSub = execFileSync('bash', [path.join(HERE, 'new-task-v2-sweep.sh'), 'classify', '--workdir', W, '--attempt', 'w1', '--kind', 'q', '--unit', 'unit-x'], { encoding: 'utf8', env });
   assert.match(fs.readFileSync(capture, 'utf8'), /^--user show unit-x/);
+  assert.doesNotMatch(fs.readFileSync(capture, 'utf8'), /--value/);
+  assert.equal(notSub.trim(), 'state=NOT_SUBMITTED');
+  const starting = execFileSync('bash', [path.join(HERE, 'new-task-v2-sweep.sh'), 'classify', '--workdir', W, '--attempt', 'w1', '--kind', 'w', '--unit', 'unit-running'], { encoding: 'utf8', env });
+  assert.equal(starting.trim(), 'state=STARTING');
+  fs.writeFileSync(path.join(W, '.w-entered.json'), JSON.stringify({ attempt_id: 'w1' }));
+  const running = execFileSync('bash', [path.join(HERE, 'new-task-v2-sweep.sh'), 'classify', '--workdir', W, '--attempt', 'w1', '--kind', 'w', '--unit', 'unit-running'], { encoding: 'utf8', env });
+  assert.equal(running.trim(), 'state=RUNNING');
 });
 
 // ---------------------------------------------------------------------------
