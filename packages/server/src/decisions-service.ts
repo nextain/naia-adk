@@ -27,11 +27,12 @@ export type DecisionStatus =
   | "pending"
   | "approved"
   | "rejected"
+  | "withdrawn"
   | "acknowledged"
   | "resolved"
   | "expired"
   | "invalidated"
-export type DecisionAction = "approve" | "reject" | "acknowledge"
+export type DecisionAction = "approve" | "reject" | "acknowledge" | "comment" | "withdraw"
 
 export interface DecisionAttachment {
   id: string
@@ -45,6 +46,8 @@ export interface DecisionItem {
   id: string
   /** Explicit linkage id used for cross-source dedup. */
   decisionId: string
+  /** Stable human-facing id for copy/share (`MAIL-*`, `PLAN-* *`, `DEC-*`, `PUB-*`). */
+  displayId: string
   kind: DecisionKind
   status: DecisionStatus
   title: string
@@ -187,6 +190,30 @@ function formatApprovalCodeLabel(planCode: unknown, stepCode: unknown): string {
   return step ? `${plan} ${step}` : plan
 }
 
+/**
+ * UX bundle: stable human-facing id shared with the dashboard client.
+ * Approval code when present (pair decisionIds read `PLAN/STEP` as `PLAN STEP`,
+ * matching the card code label); otherwise `DEC-<last-8>` for `approval:*`,
+ * `PUB-<first-8>` for publish keys, `DEC-<last-8>` fallback.
+ */
+export function decisionDisplayId(id: string, decisionId: string, kind: DecisionKind): string {
+  const did = String(decisionId ?? "").trim()
+  if (kind === "approval" && did) return did.replace("/", " ")
+  if (id.startsWith("publish:")) {
+    const key = id.slice("publish:".length)
+    return `PUB-${key.slice(0, 8).toUpperCase()}`
+  }
+  const tail = id.includes(":") ? id.slice(id.lastIndexOf(":") + 1) : id
+  return `DEC-${tail.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(-8)}`
+}
+
+/**
+ * task_id marker for opinion replies posted via the comment endpoint.
+ * The channel-code parser skips these so an opinion can never flip a
+ * pending card (the structured path uses `skipTextApproval` instead).
+ */
+export const DECISION_COMMENT_TASK_ID = "decision-comment"
+
 // --- messenger approvals (pending + decided, preserved) ---------------------
 
 function readApprovalItems(
@@ -232,10 +259,11 @@ function readApprovalItems(
           const titleMatch = body.match(/^1\.\s*제목:\s*(.+)$/m)
           const codeLabel = formatApprovalCodeLabel(row.plan_code, row.step_code)
           const formInvalid = row.edited_at != null || row.deleted_at != null
-          const status: DecisionStatus = formInvalid ? "invalidated" : row.status === "approved" ? "approved" : row.status === "rejected" ? "rejected" : "pending"
+          const status: DecisionStatus = formInvalid ? "invalidated" : row.status === "approved" ? "approved" : row.status === "rejected" ? "rejected" : row.status === "withdrawn" ? "withdrawn" : "pending"
           const item: DecisionItem = {
             id: `approval:${String(row.message_id)}`,
             decisionId: formatApprovalDecisionId(row.plan_code, row.step_code),
+            displayId: decisionDisplayId(`approval:${String(row.message_id)}`, formatApprovalDecisionId(row.plan_code, row.step_code), "approval"),
             kind: "approval", status,
             title: oneLine(titleMatch ? titleMatch[1].trim() : body.split("\n").find(Boolean) ?? codeLabel),
             detail: formatApprovalDetail(body, `${codeLabel} · ${oneLine(String(row.channel_id ?? ""), 80)}`),
@@ -304,10 +332,12 @@ function readApprovalItems(
         : formEdited || formDeleted ? "invalidated"
         : dbStatus === "approved" ? "approved"
         : dbStatus === "rejected" ? "rejected"
+        : dbStatus === "withdrawn" ? "withdrawn"
         : "pending"
       const item: DecisionItem = {
         id: `approval:${messageId}`,
         decisionId: formatApprovalDecisionId(row.plan_code, row.step_code),
+        displayId: decisionDisplayId(`approval:${messageId}`, formatApprovalDecisionId(row.plan_code, row.step_code), "approval"),
         kind: "approval",
         status: terminal,
         title: oneLine(rawTitle) || codeLabel,
@@ -348,6 +378,8 @@ export interface ChannelApprovalMessageRow {
   edited_at?: number | null
   edit_version?: number | null
   deleted_at?: number | null
+  /** UX bundle: comment-endpoint marker (`decision-comment`) — never a decision. */
+  task_id?: string | null
 }
 
 const CHANNEL_APPROVAL_CHANNEL_ID = "업무-요청"
@@ -702,14 +734,15 @@ function parseChannelCodeApprovalsDetailed(rows: readonly ChannelApprovalMessage
     // live approval. The first decisive human reply decides: pristine replies
     // approve/reject, edited/deleted replies invalidate (fail closed).
     const codeTokenRe = new RegExp(`(?<![A-Z0-9-])${escapeRegExp(code)}(?![A-Z0-9-])`)
-    let status: "pending" | "approved" | "rejected" | "invalidated" = "pending"
+    let status: "pending" | "approved" | "rejected" | "withdrawn" | "invalidated" = "pending"
     let actor = String(row.author_id ?? "")
     let updatedAt = reqIso
 
     for (let k = i + 1; k < rows.length; k += 1) {
       const cand = rows[k]
-      // Security invariant: ONLY human messages may approve or reject a code.
-      if (!cand || cand.author_kind !== "human") continue
+      if (!cand) continue
+      // UX bundle: opinion replies from the comment endpoint are never decisions.
+      if (cand.task_id === DECISION_COMMENT_TASK_ID) continue
       const candMs = rowCreatedAtMs(cand.created_at)
       if (reqMs !== null && candMs !== null && candMs < reqMs) continue
       const candBody = String(cand.body ?? "")
@@ -717,6 +750,24 @@ function parseChannelCodeApprovalsDetailed(rows: readonly ChannelApprovalMessage
       const contextId = contextMessageId
       const directReply = Boolean(contextId && String(cand.reply_to_id ?? '') === contextId)
       if (!cleaned || !codeTokenRe.test(cleaned)) continue
+      // UX bundle: `회수 <code>` takes the card back (human, or the agent that
+      // posted the request). Checked before approve/reject so a bare withdraw
+      // line can never read as an approval; anyone else's is ignored.
+      const withdrawRemainder = cleaned.replace(codeTokenRe, '').trim().replace(/[.!~\s]+$/u, '')
+      if (/^회수$/.test(withdrawRemainder)) {
+        const isRequester = String(cand.author_id ?? "") === String(row.author_id ?? "")
+        if (cand.author_kind === "human" || (cand.author_kind === "agent" && isRequester)) {
+          const candEdited = (cand.edited_at !== null && cand.edited_at !== undefined) || Number(cand.edit_version ?? 0) > 0
+          const candDeleted = cand.deleted_at !== null && cand.deleted_at !== undefined
+          status = candEdited || candDeleted ? "invalidated" : "withdrawn"
+          actor = String(cand.author_id ?? "")
+          updatedAt = (candMs !== null ? msToIso(candMs) : null) ?? reqIso
+          break
+        }
+        continue
+      }
+      // Security invariant: ONLY human messages may approve or reject a code.
+      if (cand.author_kind !== "human") continue
       const decisionText = cleaned.replace(codeTokenRe, '').trim()
       const decision = classifyApprovalDecision(cleaned, true)
       if (/승인할지|반려할지|승인할까|반려할까|고민중|고민 중/.test(cleaned)) continue
@@ -743,6 +794,7 @@ function parseChannelCodeApprovalsDetailed(rows: readonly ChannelApprovalMessage
     const item: DecisionItem = {
       id: `channel-approval:${code}`,
       decisionId: code,
+      displayId: decisionDisplayId(`channel-approval:${code}`, code, "approval"),
       kind: "approval",
       status,
       title: oneLine(rawTitle, 160) || code,
@@ -810,9 +862,12 @@ function readChannelCodeApprovalItems(
     // P1-3: read edit/delete markers too (spec: channel message query carries
     // edited_at/edit_version/deleted_at); deleted rows stay visible so the
     // parser can expose them as invalidated instead of dropping them.
+    const hasTaskIdCol = (
+      db.prepare("PRAGMA table_info(messages)").all() as Array<{ name?: string }>
+    ).some((c) => c.name === "task_id")
     const rows = db
       .prepare(
-        `SELECT id, author_id, author_kind, body, reply_to_id, created_at, edited_at, edit_version, deleted_at
+        `SELECT id, author_id, author_kind, body, reply_to_id, created_at, edited_at, edit_version, deleted_at${hasTaskIdCol ? ", task_id" : ""}
          FROM messages
          WHERE channel_id = ?
          ORDER BY id ASC`,
@@ -920,6 +975,7 @@ function scanPublishReviewItems(
     const item: DecisionItem = {
       id: `publish:${review.review_id}`,
       decisionId: review.review_id,
+      displayId: decisionDisplayId(`publish:${review.review_id}`, review.review_id, "publish_review"),
       kind: "publish_review",
       status: "pending",
       title: `게시 확인: ${titleOf(review.slug)}`,
@@ -950,6 +1006,7 @@ function scanPublishReviewItems(
     history.push({
       id: `publish:${approval.review_id}`,
       decisionId: approval.review_id,
+      displayId: decisionDisplayId(`publish:${approval.review_id}`, approval.review_id, "publish_review"),
       kind: "publish_review",
       status: "approved",
       title: `게시 승인: ${titleOf(approval.slug)}`,
@@ -1028,17 +1085,19 @@ function decidedRowAuditEntry(row: any): DecisionAuditEntry | null {
   if (!messageId) return null
   const status = String(row?.status ?? "")
   const invalidated = status === "invalidated"
-  if (!invalidated && status !== "approved" && status !== "rejected") return null
+  if (!invalidated && status !== "approved" && status !== "rejected" && status !== "withdrawn") return null
   const body = String(row?.body ?? "")
   const titleMatch = body.match(/^1\.\s*제목:\s*(.+)$/m)
   const title = oneLine(titleMatch ? titleMatch[1].trim() : body.split("\n").find(Boolean) || messageId)
+  const action: DecisionAction = invalidated ? "acknowledge" : status === "approved" ? "approve" : status === "withdrawn" ? "withdraw" : "reject"
+  const outcome: DecisionStatus = invalidated ? "invalidated" : status === "approved" ? "approved" : status === "withdrawn" ? "withdrawn" : status === "rejected" ? "rejected" : "invalidated"
   return {
     at: msToIso(row?.decided_at) ?? new Date().toISOString(),
     id: `approval:${messageId}`,
     decisionId: formatApprovalDecisionId(row?.plan_code, row?.step_code),
     kind: "approval",
-    action: invalidated ? "acknowledge" : status === "approved" ? "approve" : "reject",
-    outcome: invalidated ? "invalidated" : status,
+    action,
+    outcome,
     actor: String(row?.decided_by ?? row?.author_id ?? "dashboard"),
     via: "backfill",
     title,
@@ -1231,6 +1290,7 @@ function auditOutcomeToHistory(entry: DecisionAuditEntry): DecisionItem {
   return {
     id: entry.id,
     decisionId: entry.decisionId,
+    displayId: decisionDisplayId(entry.id, entry.decisionId, entry.kind),
     kind: entry.kind,
     status: entry.outcome,
     title: entry.title,
@@ -1301,8 +1361,9 @@ export async function collectDecisions(
     history.push(auditOutcomeToHistory(entry))
   }
 
-  // Anything the audit log already resolved drops out of pending.
-  const resolvedIds = new Set(auditEntries.filter((e) => typeof e.id !== "string" || !e.id.startsWith("publish:")).map((e) => e.id))
+  // Anything the audit log already resolved drops out of pending. Opinion
+  // entries (`comment`) never resolve: the card stays open by design.
+  const resolvedIds = new Set(auditEntries.filter((e) => (typeof e.id !== "string" || !e.id.startsWith("publish:")) && e.action !== "comment").map((e) => e.id))
   const open = pending.filter((item) => !resolvedIds.has(item.id))
 
   const counts: DecisionCounts = {
@@ -1335,6 +1396,8 @@ const TERMINAL: Record<DecisionAction, DecisionStatus> = {
   approve: "approved",
   reject: "rejected",
   acknowledge: "acknowledged",
+  comment: "pending",
+  withdraw: "withdrawn",
 }
 
 function cleanActor(actor: unknown): string {
@@ -1431,6 +1494,7 @@ export async function resolveDecisionItem(
         const item: DecisionItem = {
           id: canonicalId,
           decisionId: formatApprovalDecisionId(after.plan_code, after.step_code),
+          displayId: decisionDisplayId(canonicalId, formatApprovalDecisionId(after.plan_code, after.step_code), "approval"),
           kind: "approval",
           status: action === "acknowledge" ? "acknowledged" : after.status === "approved" ? "approved" : after.status === "rejected" ? "rejected" : outcome,
           title,
@@ -1526,4 +1590,317 @@ export async function resolveDecisionItem(
   }
 
   fail("Unknown decision item", 404)
+}
+
+// --- opinion + withdraw (UX bundle) -------------------------------------------
+
+export interface CommentOptions {
+  actor?: string
+  via?: string
+  comment: string
+  env?: NodeJS.ProcessEnv | Record<string, string | undefined>
+  dbPath?: string
+  teamSlug?: string | null
+}
+
+export interface WithdrawOptions {
+  actor?: string
+  actorKind?: string
+  via?: string
+  reason?: string
+  env?: NodeJS.ProcessEnv | Record<string, string | undefined>
+  dbPath?: string
+  teamSlug?: string | null
+}
+
+/** `@author [displayId] comment`, skipping parts the opinion already carries. */
+function formatCommentBody(requestAuthorId: string, displayId: string, comment: string): string {
+  const authorTag = `@${requestAuthorId}`
+  const idTag = `[${displayId}]`
+  const prefix = [
+    comment.includes(authorTag) ? null : authorTag,
+    comment.includes(idTag) ? null : idTag,
+  ].filter((part): part is string => part !== null)
+  return prefix.length > 0 ? `${prefix.join(" ")} ${comment}` : comment
+}
+
+function structuredApprovalRow(store: MessengerStore, messageId: string, effectiveSlug: string | null): any {
+  return effectiveSlug
+    ? store.db
+        .prepare(
+          "SELECT a.message_id, a.status, a.plan_code, a.step_code, m.channel_id, m.author_id, m.body, m.created_at, m.edited_at, m.edit_version, m.deleted_at FROM approvals a JOIN messages m ON m.id = a.message_id JOIN channels c ON c.id = m.channel_id WHERE a.message_id=? AND c.team_slug=?",
+        )
+        .get(messageId, effectiveSlug)
+    : store.db
+        .prepare(
+          "SELECT a.message_id, a.status, a.plan_code, a.step_code, m.channel_id, m.author_id, m.body, m.created_at, m.edited_at, m.edit_version, m.deleted_at FROM approvals a JOIN messages m ON m.id = a.message_id JOIN channels c ON c.id = m.channel_id WHERE a.message_id=? AND c.team_slug IS NULL",
+        )
+        .get(messageId)
+}
+
+function channelApprovalRows(store: MessengerStore, channelId: string): ChannelApprovalMessageRow[] {
+  let hasTaskIdCol = false
+  try {
+    hasTaskIdCol = (
+      store.db.prepare("PRAGMA table_info(messages)").all() as Array<{ name?: string }>
+    ).some((c) => c.name === "task_id")
+  } catch {}
+  return store.db
+    .prepare(
+      `SELECT id, author_id, author_kind, body, reply_to_id, created_at, edited_at, edit_version, deleted_at${hasTaskIdCol ? ", task_id" : ""}
+       FROM messages
+       WHERE channel_id = ?
+       ORDER BY id ASC`,
+    )
+    .all(channelId) as unknown as ChannelApprovalMessageRow[]
+}
+
+function wakeForComment(store: MessengerStore, root: string, dbPath: string, env: NodeJS.ProcessEnv | Record<string, string | undefined>, posted: unknown): void {
+  try {
+    new MessengerWatch(store, defaultWakeSpoolDir(dbPath, env), Date.now, env.NAIA_DASHBOARD_PUBLIC_URL ?? "http://localhost:3242", { adkRoot: root, env })
+      .onMessage(posted as any)
+  } catch {}
+}
+
+/**
+ * Post an opinion on a pending approval without touching its status.
+ * Human-only (the route enforces `verifiedMessengerAccount`).
+ */
+export async function commentDecisionItem(
+  root: string,
+  id: string,
+  opts: CommentOptions,
+): Promise<DecisionItem> {
+  const comment = typeof opts.comment === "string" ? opts.comment.trim().slice(0, 2000) : ""
+  if (!comment) fail("Comment required", 400)
+  const messengerActor = verifiedMessengerActorName(opts.actor, "human")
+  const via = typeof opts.via === "string" && opts.via ? opts.via.slice(0, 160) : "dashboard"
+  const at = new Date().toISOString()
+  const env = opts.env ?? process.env
+  const effectiveSlug = opts.teamSlug ?? inferTenantSlugFromRoot(root)
+  const dbPath = opts.dbPath ?? messengerDbPath(root, env)
+  if (!fs.existsSync(dbPath)) fail("Messenger unavailable", 503)
+  const store = new MessengerStore(dbPath)
+  try {
+    const targetApprovalChannelId = resolveApprovalChannelId(store.db, effectiveSlug)
+    if (id.startsWith("approval:")) {
+      const messageId = id.slice("approval:".length)
+      if (!messageId) fail("Unknown decision item", 404)
+      const row = structuredApprovalRow(store, messageId, effectiveSlug)
+      if (!row) fail("Unknown decision item", 404)
+      const invalidated =
+        String(row.status ?? "") === "invalidated_by_edit" ||
+        String(row.status ?? "") === "invalidated_by_delete" ||
+        (row.edited_at !== null && row.edited_at !== undefined) ||
+        Number(row.edit_version ?? 0) > 0 ||
+        (row.deleted_at !== null && row.deleted_at !== undefined)
+      if (invalidated) fail("APPROVAL_INVALIDATED", 409)
+      const canonicalId = `approval:${String(row.message_id)}`
+      const decisionId = formatApprovalDecisionId(row.plan_code, row.step_code)
+      const displayId = decisionDisplayId(canonicalId, decisionId, "approval")
+      const replyBody = formatCommentBody(String(row.author_id ?? ""), displayId, comment)
+      // skipTextApproval: an opinion must never decide the form it discusses.
+      const posted = store.createMessageWithStatus(
+        String(row.channel_id),
+        { id: messengerActor, kind: "human" },
+        replyBody,
+        String(row.message_id),
+        false,
+        { skipTextApproval: true, taskId: DECISION_COMMENT_TASK_ID },
+      ).message
+      store.addEvent("message", { ...posted, team_slug: effectiveSlug })
+      wakeForComment(store, root, dbPath, env, posted)
+      const titleMatch = String(row.body ?? "").match(/^1\.\s*제목:\s*(.+)$/m)
+      const title = oneLine((titleMatch ? titleMatch[1].trim() : String(row.body ?? "").split("\n").find(Boolean)) || String(row.message_id))
+      const status: DecisionStatus =
+        String(row.status ?? "") === "approved" ? "approved"
+        : String(row.status ?? "") === "rejected" ? "rejected"
+        : String(row.status ?? "") === "withdrawn" ? "withdrawn"
+        : "pending"
+      const item: DecisionItem = {
+        id: canonicalId,
+        decisionId,
+        displayId,
+        kind: "approval",
+        status,
+        title,
+        detail: comment,
+        fullDetail: formatFullDetail(String(row.body ?? ""), title),
+        attachments: queryDecisionAttachments(store.db, String(row.message_id), effectiveSlug),
+        source: `messenger:${String(row.channel_id ?? "")}`,
+        path: null,
+        url: extractApprovalDocUrl(String(row.body ?? "")),
+        actor: messengerActor,
+        method: "approval-code",
+        createdAt: msToIso((row as any).created_at),
+        updatedAt: at,
+      }
+      await appendDecisionAudit(root, { at, id: canonicalId, decisionId, kind: "approval", action: "comment", outcome: status, actor: messengerActor, via, title, comment }, env, effectiveSlug)
+      return item
+    }
+    if (id.startsWith("channel-approval:")) {
+      const code = id.slice("channel-approval:".length).trim()
+      if (!code) fail("Unknown decision item", 404)
+      if (!targetApprovalChannelId) fail("Unknown decision item", 404)
+      const channelRows = channelApprovalRows(store, targetApprovalChannelId)
+      const parsed = parseChannelCodeApprovalsDetailed(channelRows)
+      const matched = parsed.find((entry) => entry.code === code)
+      if (!matched) fail("Unknown decision item", 404)
+      if (matched.item.status === "invalidated") fail("APPROVAL_INVALIDATED", 409)
+      const requestAuthor = String(channelRows.find((r) => String(r.id) === matched.messageId)?.author_id ?? matched.item.actor ?? "")
+      const displayId = decisionDisplayId(`channel-approval:${code}`, code, "approval")
+      const replyTarget = matched.contextMessageId ?? matched.messageId
+      const replyBody = formatCommentBody(requestAuthor, displayId, comment)
+      const posted = store.createMessageWithStatus(
+        targetApprovalChannelId,
+        { id: messengerActor, kind: "human" },
+        replyBody,
+        replyTarget,
+        false,
+        { skipTextApproval: true, taskId: DECISION_COMMENT_TASK_ID },
+      ).message
+      store.addEvent("message", { ...posted, team_slug: effectiveSlug })
+      wakeForComment(store, root, dbPath, env, posted)
+      const item: DecisionItem = {
+        ...matched.item,
+        id: `channel-approval:${code}`,
+        status: matched.item.status,
+        detail: comment,
+        attachments: queryDecisionAttachments(store.db, matched.contextMessageId ?? matched.messageId, effectiveSlug),
+        actor: messengerActor,
+        updatedAt: at,
+      }
+      await appendDecisionAudit(root, { at, id: `channel-approval:${code}`, decisionId: code, kind: "approval", action: "comment", outcome: matched.item.status, actor: messengerActor, via, title: matched.item.title, comment }, env, effectiveSlug)
+      return item
+    }
+    return fail("Comment is only supported for approval items", 400)
+  } finally {
+    try {
+      store.close()
+    } catch {}
+  }
+}
+
+/**
+ * Take back a pending approval. A verified person, or the agent that posted
+ * the request itself, may withdraw; anyone else gets 403, decided or
+ * invalidated cards get 409. `decideApproval`'s human-only approve/reject
+ * invariant is untouched.
+ */
+export async function withdrawDecisionItem(
+  root: string,
+  id: string,
+  opts: WithdrawOptions,
+): Promise<DecisionItem> {
+  const reason = typeof opts.reason === "string" && opts.reason.trim() ? opts.reason.trim().slice(0, 2000) : null
+  const via = typeof opts.via === "string" && opts.via ? opts.via.slice(0, 160) : "dashboard"
+  const at = new Date().toISOString()
+  const env = opts.env ?? process.env
+  const effectiveSlug = opts.teamSlug ?? inferTenantSlugFromRoot(root)
+  const dbPath = opts.dbPath ?? messengerDbPath(root, env)
+  if (!fs.existsSync(dbPath)) fail("Messenger unavailable", 503)
+  const store = new MessengerStore(dbPath)
+  try {
+    const targetApprovalChannelId = resolveApprovalChannelId(store.db, effectiveSlug)
+    if (id.startsWith("approval:")) {
+      const messageId = id.slice("approval:".length)
+      if (!messageId) fail("Unknown decision item", 404)
+      const row = structuredApprovalRow(store, messageId, effectiveSlug)
+      if (!row) fail("Unknown decision item", 404)
+      const rowStatus = String(row.status ?? "pending")
+      if (rowStatus === "invalidated_by_edit" || rowStatus === "invalidated_by_delete") fail("APPROVAL_INVALIDATED", 409)
+      if ((row.edited_at !== null && row.edited_at !== undefined) || Number(row.edit_version ?? 0) > 0) fail("APPROVAL_INVALIDATED", 409)
+      if (row.deleted_at !== null && row.deleted_at !== undefined) fail("APPROVAL_INVALIDATED", 409)
+      if (rowStatus !== "pending") fail("Approval already decided", 409)
+      let actorId: string
+      let actorKind: "human" | "agent"
+      if (opts.actorKind === "agent") {
+        actorId = typeof opts.actor === "string" ? opts.actor.trim() : ""
+        if (!actorId) fail("Human identity required", 401)
+        if (actorId !== String(row.author_id ?? "")) fail("Only the requester may withdraw", 403)
+        actorKind = "agent"
+      } else {
+        actorId = verifiedMessengerActorName(opts.actor, "human")
+        actorKind = "human"
+      }
+      const withdrawn = store.withdrawApproval(String(row.message_id), { id: actorId, kind: actorKind })
+      store.addEvent("approval", { ...withdrawn.message, team_slug: effectiveSlug })
+      const canonicalId = `approval:${String(row.message_id)}`
+      const decisionId = formatApprovalDecisionId(row.plan_code, row.step_code)
+      const displayId = decisionDisplayId(canonicalId, decisionId, "approval")
+      const titleMatch = String(row.body ?? "").match(/^1\.\s*제목:\s*(.+)$/m)
+      const title = oneLine((titleMatch ? titleMatch[1].trim() : String(row.body ?? "").split("\n").find(Boolean)) || String(row.message_id))
+      const item: DecisionItem = {
+        id: canonicalId,
+        decisionId,
+        displayId,
+        kind: "approval",
+        status: "withdrawn",
+        title,
+        detail: reason,
+        fullDetail: formatFullDetail(String(row.body ?? ""), title),
+        attachments: queryDecisionAttachments(store.db, String(row.message_id), effectiveSlug),
+        source: `messenger:${String(row.channel_id ?? "")}`,
+        path: null,
+        url: extractApprovalDocUrl(String(row.body ?? "")),
+        actor: actorId,
+        method: "approval-code",
+        createdAt: msToIso((row as any).created_at),
+        updatedAt: at,
+      }
+      await appendDecisionAudit(root, { at, id: canonicalId, decisionId, kind: "approval", action: "withdraw", outcome: "withdrawn", actor: actorId, via, title, comment: reason }, env, effectiveSlug)
+      return item
+    }
+    if (id.startsWith("channel-approval:")) {
+      const code = id.slice("channel-approval:".length).trim()
+      if (!code) fail("Unknown decision item", 404)
+      if (!targetApprovalChannelId) fail("Unknown decision item", 404)
+      const rows = channelApprovalRows(store, targetApprovalChannelId)
+      const parsed = parseChannelCodeApprovalsDetailed(rows)
+      const matched = parsed.find((entry) => entry.code === code)
+      if (!matched) fail("Unknown decision item", 404)
+      if (matched.item.status === "invalidated") fail("APPROVAL_INVALIDATED", 409)
+      if (matched.item.status !== "pending") fail("Approval already decided", 409)
+      const requestAuthor = String(rows.find((r) => String(r.id) === matched.messageId)?.author_id ?? "")
+      let actorId: string
+      let actorKind: "human" | "agent"
+      if (opts.actorKind === "agent") {
+        actorId = typeof opts.actor === "string" ? opts.actor.trim() : ""
+        if (!actorId) fail("Human identity required", 401)
+        if (!requestAuthor || actorId !== requestAuthor) fail("Only the requester may withdraw", 403)
+        actorKind = "agent"
+      } else {
+        actorId = verifiedMessengerActorName(opts.actor, "human")
+        actorKind = "human"
+      }
+      // The withdraw line is read back by the channel parser (`회수 <code>`
+      // from a person or the original requester); skipTextApproval keeps it
+      // out of the structured approval path on the write side.
+      const posted = store.createMessageWithStatus(
+        targetApprovalChannelId,
+        { id: actorId, kind: actorKind },
+        `회수 ${code}`,
+        undefined,
+        false,
+        { skipTextApproval: true },
+      ).message
+      store.addEvent("message", { ...posted, team_slug: effectiveSlug })
+      const item: DecisionItem = {
+        ...matched.item,
+        id: `channel-approval:${code}`,
+        status: "withdrawn",
+        detail: reason,
+        attachments: queryDecisionAttachments(store.db, matched.contextMessageId ?? matched.messageId, effectiveSlug),
+        actor: actorId,
+        updatedAt: at,
+      }
+      await appendDecisionAudit(root, { at, id: `channel-approval:${code}`, decisionId: code, kind: "approval", action: "withdraw", outcome: "withdrawn", actor: actorId, via, title: matched.item.title, comment: reason }, env, effectiveSlug)
+      return item
+    }
+    return fail("Withdraw is only supported for approval items", 400)
+  } finally {
+    try {
+      store.close()
+    } catch {}
+  }
 }

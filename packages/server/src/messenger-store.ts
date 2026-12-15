@@ -517,7 +517,7 @@ export class MessengerStore {
       CREATE TABLE IF NOT EXISTS read_cursors(channel_id TEXT NOT NULL REFERENCES channels(id),reader_id TEXT NOT NULL,reader_kind TEXT NOT NULL CHECK(reader_kind IN ('human','agent')),last_message_id TEXT NOT NULL REFERENCES messages(id),updated_at INTEGER NOT NULL,PRIMARY KEY(channel_id,reader_id,reader_kind));
       CREATE TABLE IF NOT EXISTS thread_read_cursors(thread_root_id TEXT NOT NULL,reader_id TEXT NOT NULL,reader_kind TEXT NOT NULL CHECK(reader_kind IN ('human','agent')),last_message_id TEXT NOT NULL,updated_at INTEGER NOT NULL,PRIMARY KEY(thread_root_id,reader_id,reader_kind));
       CREATE TABLE IF NOT EXISTS attachments(id TEXT PRIMARY KEY,message_id TEXT REFERENCES messages(id),name TEXT NOT NULL,mime TEXT NOT NULL,size INTEGER NOT NULL,sha256 TEXT NOT NULL,path TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS approvals(message_id TEXT PRIMARY KEY REFERENCES messages(id),plan_code TEXT NOT NULL,step_code TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected','invalidated_by_edit','invalidated_by_delete')),decided_by TEXT,decided_at INTEGER,approved_body_sha256 TEXT DEFAULT NULL,decision_method TEXT DEFAULT NULL CHECK(decision_method IS NULL OR decision_method IN ('button','code','reply_allowlist')),decision_message_id TEXT DEFAULT NULL REFERENCES messages(id));
+      CREATE TABLE IF NOT EXISTS approvals(message_id TEXT PRIMARY KEY REFERENCES messages(id),plan_code TEXT NOT NULL,step_code TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected','withdrawn','invalidated_by_edit','invalidated_by_delete')),decided_by TEXT,decided_at INTEGER,approved_body_sha256 TEXT DEFAULT NULL,decision_method TEXT DEFAULT NULL CHECK(decision_method IS NULL OR decision_method IN ('button','code','reply_allowlist')),decision_message_id TEXT DEFAULT NULL REFERENCES messages(id));
       CREATE TABLE IF NOT EXISTS watch_state(message_id TEXT NOT NULL REFERENCES messages(id),target_id TEXT NOT NULL,stage TEXT NOT NULL DEFAULT 'none',updated_at INTEGER NOT NULL,PRIMARY KEY(message_id,target_id));
       CREATE TABLE IF NOT EXISTS human_names(id TEXT PRIMARY KEY,name TEXT NOT NULL,updated_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS messenger_events(id INTEGER PRIMARY KEY AUTOINCREMENT,type TEXT NOT NULL,data TEXT NOT NULL,created_at INTEGER NOT NULL);
@@ -909,13 +909,15 @@ export class MessengerStore {
    * the table so 'invalidated_by_edit'/'invalidated_by_delete' fit, preserving
    * every row (zero backfill of historical already-edited forms happens here;
    * backfillSingleCodeApprovals refuses edited forms on its own).
+   * UX bundle: the same rebuild also admits 'withdrawn' (pending approvals the
+   * requester took back) without touching any existing row.
    */
   private migrateApprovalsColumns() {
     const cols = this.db.prepare('PRAGMA table_info(approvals)').all() as Array<{ name: string }>;
     if (cols.length === 0) return;
     const tableRow = this.db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='approvals'").get() as { sql?: string } | undefined;
     const tableSql = String(tableRow?.sql ?? '');
-    const needsCheckWidening = !/invalidated_by_edit/.test(tableSql);
+    const needsCheckWidening = !/invalidated_by_edit/.test(tableSql) || !/withdrawn/.test(tableSql);
     const hasBodySha = cols.some(c => c.name === 'approved_body_sha256');
     const hasMethod = cols.some(c => c.name === 'decision_method');
     const hasDecisionMsg = cols.some(c => c.name === 'decision_message_id');
@@ -924,7 +926,7 @@ export class MessengerStore {
     try {
       this.db.exec('BEGIN IMMEDIATE');
       try {
-        this.db.exec(`CREATE TABLE approvals_new(message_id TEXT PRIMARY KEY REFERENCES messages(id),plan_code TEXT NOT NULL,step_code TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected','invalidated_by_edit','invalidated_by_delete')),decided_by TEXT,decided_at INTEGER,approved_body_sha256 TEXT DEFAULT NULL,decision_method TEXT DEFAULT NULL CHECK(decision_method IS NULL OR decision_method IN ('button','code','reply_allowlist')),decision_message_id TEXT DEFAULT NULL REFERENCES messages(id))`);
+        this.db.exec(`CREATE TABLE approvals_new(message_id TEXT PRIMARY KEY REFERENCES messages(id),plan_code TEXT NOT NULL,step_code TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected','withdrawn','invalidated_by_edit','invalidated_by_delete')),decided_by TEXT,decided_at INTEGER,approved_body_sha256 TEXT DEFAULT NULL,decision_method TEXT DEFAULT NULL CHECK(decision_method IS NULL OR decision_method IN ('button','code','reply_allowlist')),decision_message_id TEXT DEFAULT NULL REFERENCES messages(id))`);
         const copyCols = ['message_id', 'plan_code', 'step_code', 'status', 'decided_by', 'decided_at'];
         if (hasBodySha) copyCols.push('approved_body_sha256');
         if (hasMethod) copyCols.push('decision_method');
@@ -2473,6 +2475,28 @@ export class MessengerStore {
       if (!changed.changes) fail('Approval already decided',409);
       this.db.exec('COMMIT');
       return {message: this.message(id,author)!};
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+  /**
+   * UX bundle: take back a still-pending approval without deciding it.
+   * Only a person, or the agent that posted the request itself, may withdraw;
+   * other agents get 403. Decided/invalidated forms are terminal (409).
+   * `decideApproval`'s human-only approve/reject invariant is untouched.
+   */
+  withdrawApproval(id: string, actor: MessengerAuthor) {
+    const message = this.message(id,actor);
+    if (!message?.approval || !this.isApprovalChannelId(message.channel_id) || !isApprovalForm(message.body)) fail('Approval form required');
+    if (actor.kind !== 'human' && !(actor.kind === 'agent' && actor.id === message.author_id)) fail('Only the requester may withdraw',403);
+    if (message.approval.status === 'invalidated_by_edit' || message.approval.status === 'invalidated_by_delete') fail('APPROVAL_INVALIDATED',409);
+    if (message.approval.status !== 'pending') fail('Approval already decided',409);
+    if ((message.edited_at !== null && message.edited_at !== undefined) || Number(message.edit_version ?? 0) > 0) fail('APPROVAL_INVALIDATED',409);
+    if (message.deleted_at !== null && message.deleted_at !== undefined) fail('APPROVAL_INVALIDATED',409);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const changed = this.db.prepare("UPDATE approvals SET status='withdrawn',decided_by=?,decided_at=? WHERE message_id=? AND status='pending'").run(actor.id,this.now(),id);
+      if (!changed.changes) fail('Approval already decided',409);
+      this.db.exec('COMMIT');
+      return {message: this.message(id,actor)!};
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
   addEvent(type: string, data: unknown) {

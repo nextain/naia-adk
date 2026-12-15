@@ -25,7 +25,7 @@ export function ApprovalCodeConfirm({ expectedCode, busy, testIdPrefix, onConfir
     : typed.trim() !== ""
   return (
     <div data-testid={`${testIdPrefix}-confirm`} className="mt-2 flex w-full flex-col gap-1.5">
-      <label htmlFor={`${testIdPrefix}-confirm-input`} className="text-[11px] text-neutral-400">
+      <label htmlFor={`${testIdPrefix}-confirm-input`} className="text-[0.6875rem] text-neutral-400">
         {t("msg.approvalConfirmPrompt")}
       </label>
       <div className="flex flex-wrap items-center gap-2">

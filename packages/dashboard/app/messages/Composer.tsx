@@ -705,7 +705,7 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
                 <span className="flex items-center gap-1.5 min-w-0 truncate">
                   <span>@{r.id}</span>
                   {r.kind === "group" && (
-                    <span className="rounded bg-blue-950/80 border border-blue-800/60 px-1 py-0 text-[10px] text-blue-300">
+                    <span className="rounded bg-blue-950/80 border border-blue-800/60 px-1 py-0 text-[0.625rem] text-blue-300">
                       {locale === "en" ? "Group" : "그룹"}
                     </span>
                   )}
@@ -887,7 +887,7 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
           <SendHorizontal className="w-4 h-4" />
         </button>
       </div>
-      <div className="mt-1 hidden sm:block text-[11px] text-neutral-500">{S.keyHint}</div>
+      <div className="mt-1 hidden sm:block text-[0.6875rem] text-neutral-500">{S.keyHint}</div>
       {uploading > 0 && <div role="status" className="mt-1 text-xs text-neutral-400">{S.uploading}</div>}
       {queuedNotice && (
         <div role="status" data-testid="composer-queued" className="mt-1 text-xs text-amber-300">

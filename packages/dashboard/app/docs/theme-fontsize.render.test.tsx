@@ -384,7 +384,7 @@ describe("Nav 및 RootLayout 렌더·WCAG AA 대비 시험", () => {
   })
 })
 
-describe("P0 묶음 A — 글자 크기 상한 확대 (2xl 24px, 3xl 28px)", () => {
+describe("P0 묶음 A — 글자 크기 비례 확대 (md 16px · 3xl 루트 24px/본문 26px)", () => {
   it("theme-prefs는 2xl(24px)과 3xl(28px) 단계를 지원하고 globals.css에도 정의된다", async () => {
     const { readFileSync } = await import("node:fs")
     const prefs = await import("../theme-prefs.ts")
@@ -406,11 +406,11 @@ describe("P0 묶음 A — 글자 크기 상한 확대 (2xl 24px, 3xl 28px)", () 
     const css = readFileSync(new URL("../globals.css", import.meta.url), "utf8")
     const expectedScale: Array<[string, number, number]> = [
       ["sm", 14, 14],
-      ["md", 15, 16],
-      ["lg", 16, 18],
-      ["xl", 17, 20],
-      ["2xl", 18, 24],
-      ["3xl", 18, 28],
+      ["md", 16, 16],
+      ["lg", 18, 18],
+      ["xl", 20, 20],
+      ["2xl", 22, 24],
+      ["3xl", 24, 26],
     ]
     for (const [step, rootPx, bodyPx] of expectedScale) {
       const blockMatch = css.match(new RegExp(`html\\[data-font-size="${step}"\\]\\s*\\{([^}]*)\\}`))
@@ -420,7 +420,7 @@ describe("P0 묶음 A — 글자 크기 상한 확대 (2xl 24px, 3xl 28px)", () 
       assert.ok(rootMatch, `globals.css ${step} must define root font-size`)
       const parsedRootPx = Number(rootMatch[1])
       assert.equal(parsedRootPx, rootPx, `globals.css ${step} root font-size must be ${rootPx}px`)
-      assert.ok(parsedRootPx <= 18, `globals.css ${step} root font-size must be <= 18px`)
+      assert.ok(parsedRootPx <= 24, `globals.css ${step} root font-size must be <= 24px`)
       assert.match(
         block,
         new RegExp(`--naia-body-font-size:\\s*${bodyPx}px`),

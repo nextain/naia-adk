@@ -18,6 +18,7 @@ import {
   appendDocsRbacAuditLog,
   isDocPathRestrictedForCaller,
   PortalRbacError,
+  verifiedAgentRoleFromRequest,
   type PortalRbacContext,
 } from "../portal-rbac.js"
 import {
@@ -143,7 +144,9 @@ import {
 } from "../company-schedule-feedback.js"
 import {
   collectDecisions,
+  commentDecisionItem,
   resolveDecisionItem,
+  withdrawDecisionItem,
 } from "../decisions-service.js"
 import { resolveTeamContext, resolveTenantOverridePath, TeamContextError, type ResolvedTeamContext } from "../team-context.js"
 import {
@@ -3977,6 +3980,91 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       const status = typeof err?.statusCode === "number" ? err.statusCode : 500
       if (status === 500) throw err
       return reply.code(status).send({ error: err?.message ?? "Failed to resolve" })
+    }
+  })
+
+  // POST /api/portal/decisions/:id/comment — opinion on an approval.
+  // The approval status never changes: the reply is fenced off from the
+  // approval-text path (skipTextApproval + comment marker) so an opinion
+  // can never decide the card it discusses.
+  app.post("/decisions/:id/comment", async (req, reply) => {
+    if (!checkWriteSecurity(req, reply, true)) {
+      return
+    }
+    if (isPublicProxyRequest(req)) {
+      return reply.code(403).send({ error: "Forbidden" })
+    }
+    const { id } = req.params as { id: string }
+    if (!id || typeof id !== "string" || id.length > 512) {
+      return reply.code(400).send({ error: "Invalid id" })
+    }
+    const actor = verifiedMessengerAccount(req)
+    if (!actor) {
+      return reply.code(401).send({ error: "Human identity required" })
+    }
+    const body = req.body as { comment?: unknown } | undefined
+    try {
+      const item = await commentDecisionItem(effectiveRootOf(req), id, {
+        actor,
+        via: "portal-decisions",
+        comment: typeof body?.comment === "string" ? body.comment : "",
+        dbPath: opts?.messengerDbPath,
+        teamSlug: teamSlugOf(req),
+      })
+      return reply.send({ ok: true, item })
+    } catch (err: any) {
+      const status = typeof err?.statusCode === "number" ? err.statusCode : 500
+      if (status === 500) throw err
+      return reply.code(status).send({ error: err?.message ?? "Failed to comment" })
+    }
+  })
+
+  // POST /api/portal/decisions/:id/withdraw — take back a pending approval.
+  // A verified person, or the agent that posted the request itself (agent
+  // token role must equal the request author), may withdraw.
+  app.post("/decisions/:id/withdraw", async (req, reply) => {
+    if (!checkWriteSecurity(req, reply, true)) {
+      return
+    }
+    if (isPublicProxyRequest(req)) {
+      return reply.code(403).send({ error: "Forbidden" })
+    }
+    const { id } = req.params as { id: string }
+    if (!id || typeof id !== "string" || id.length > 512) {
+      return reply.code(400).send({ error: "Invalid id" })
+    }
+    let actor: string | null = verifiedMessengerAccount(req)
+    let actorKind = "human"
+    if (!actor) {
+      try {
+        const role = verifiedAgentRoleFromRequest(req, opts?.messengerTokensFile)
+        if (role) {
+          actor = role
+          actorKind = "agent"
+        }
+      } catch (err: any) {
+        const status = typeof err?.statusCode === "number" ? err.statusCode : 401
+        return reply.code(status).send({ error: err?.message ?? "Human identity required" })
+      }
+    }
+    if (!actor) {
+      return reply.code(401).send({ error: "Human identity required" })
+    }
+    const body = req.body as { reason?: unknown } | undefined
+    try {
+      const item = await withdrawDecisionItem(effectiveRootOf(req), id, {
+        actor,
+        actorKind,
+        via: "portal-decisions",
+        reason: typeof body?.reason === "string" ? body.reason : undefined,
+        dbPath: opts?.messengerDbPath,
+        teamSlug: teamSlugOf(req),
+      })
+      return reply.send({ ok: true, item })
+    } catch (err: any) {
+      const status = typeof err?.statusCode === "number" ? err.statusCode : 500
+      if (status === 500) throw err
+      return reply.code(status).send({ error: err?.message ?? "Failed to withdraw" })
     }
   })
 

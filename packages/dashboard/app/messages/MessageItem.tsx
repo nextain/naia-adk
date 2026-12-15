@@ -180,7 +180,7 @@ export function ActorAvatar({
   const label = authorLabel(id).slice(0, 1)
   const sizeClass =
     size === "sm"
-      ? "w-5 h-5 text-[11px]"
+      ? "w-5 h-5 text-[0.6875rem]"
       : size === "lg"
         ? "w-12 h-12 text-lg"
         : size === "xl"
@@ -306,7 +306,7 @@ export function ReactionBar({
   const pickerInner = (
     <>
       <div>
-        <div className="mb-1 px-1 text-[10px] font-semibold uppercase tracking-wide text-neutral-400">
+        <div className="mb-1 px-1 text-[0.625rem] font-semibold uppercase tracking-wide text-neutral-400">
           {t("msg.reactionSectionWork")}
         </div>
         <div className="grid grid-cols-4 gap-1">
@@ -327,14 +327,14 @@ export function ReactionBar({
                 className="flex flex-col items-center justify-center rounded-md px-1 py-1 hover:bg-neutral-800 transition-colors"
               >
                 <span className="text-base leading-none">{opt.emoji}</span>
-                <span className="mt-0.5 max-w-full truncate text-[10px] text-neutral-400">{label}</span>
+                <span className="mt-0.5 max-w-full truncate text-[0.625rem] text-neutral-400">{label}</span>
               </button>
             )
           })}
         </div>
       </div>
       <div className="border-t border-neutral-800 pt-1.5">
-        <div className="mb-1 px-1 text-[10px] font-semibold uppercase tracking-wide text-neutral-400">
+        <div className="mb-1 px-1 text-[0.625rem] font-semibold uppercase tracking-wide text-neutral-400">
           {t("msg.reactionSectionTeam")}
         </div>
         <div className="flex gap-1">
@@ -1001,10 +1001,10 @@ function MessageItemImpl({
               )}
               {managedChannels.length > 0 && (
                 <div className="mt-2 border-t border-neutral-800 pt-2">
-                  <div className="text-[11px] font-medium text-neutral-400">{t("msg.profileManagedChannels")}</div>
+                  <div className="text-[0.6875rem] font-medium text-neutral-400">{t("msg.profileManagedChannels")}</div>
                   <div className="mt-1 flex flex-wrap gap-1">
                     {managedChannels.map((ch) => (
-                      <span key={ch.id} className="rounded bg-neutral-900 border border-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300">
+                      <span key={ch.id} className="rounded bg-neutral-900 border border-neutral-800 px-1.5 py-0.5 text-[0.6875rem] text-neutral-300">
                         #{ch.name}
                       </span>
                     ))}
@@ -1055,13 +1055,13 @@ function MessageItemImpl({
         <div className="flex items-baseline gap-2 flex-wrap">
           <span className="text-sm font-semibold text-neutral-100">{messageAuthorLabel(message)}</span>
           {message.author_kind === "agent" && (
-            <span className="px-1.5 rounded bg-sky-950/70 border border-sky-800/70 text-[10px] leading-4 text-sky-300">{S.agent}</span>
+            <span className="px-1.5 rounded bg-sky-950/70 border border-sky-800/70 text-[0.625rem] leading-4 text-sky-300">{S.agent}</span>
           )}
           <time dateTime={message.created_at} className="text-xs text-neutral-500">
             {formatMessageTime(message.created_at, now, locale)}
           </time>
           {isEdited && (
-            <span data-testid="msg-edited-badge" className="text-[11px] text-neutral-500">
+            <span data-testid="msg-edited-badge" className="text-[0.6875rem] text-neutral-500">
               {t("msg.edited")}
             </span>
           )}
@@ -1072,7 +1072,7 @@ function MessageItemImpl({
               <a
                 href={href}
                 data-testid="msg-task-link"
-                className="px-1.5 rounded bg-indigo-950/70 border border-indigo-800/70 text-[10px] leading-4 text-indigo-300 hover:text-indigo-100 hover:border-indigo-600 transition-colors"
+                className="px-1.5 rounded bg-indigo-950/70 border border-indigo-800/70 text-[0.625rem] leading-4 text-indigo-300 hover:text-indigo-100 hover:border-indigo-600 transition-colors"
               >
                 {tid}
               </a>
@@ -1081,7 +1081,7 @@ function MessageItemImpl({
           {message.delivery_status === "queued" && (
             <span
               data-testid="msg-queued-badge"
-              className="px-1.5 rounded bg-amber-950/70 border border-amber-800/70 text-[10px] leading-4 text-amber-300"
+              className="px-1.5 rounded bg-amber-950/70 border border-amber-800/70 text-[0.625rem] leading-4 text-amber-300"
             >
               {locale === "en" ? "Queued" : "전송 대기 중"}
             </span>
@@ -1194,7 +1194,7 @@ function MessageItemImpl({
                     href={attachmentHref(a, teamSlug)}
                     download={a.name}
                     data-testid="msg-attachment"
-                    className="inline-flex items-center gap-1 text-[11px] text-neutral-400 hover:text-neutral-200 truncate"
+                    className="inline-flex items-center gap-1 text-[0.6875rem] text-neutral-400 hover:text-neutral-200 truncate"
                   >
                     <Download className="w-3 h-3 shrink-0" />
                     <span className="truncate">{a.name}</span>

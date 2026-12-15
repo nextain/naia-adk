@@ -7,6 +7,7 @@ export type DecisionStatus =
   | "pending"
   | "approved"
   | "rejected"
+  | "withdrawn"
   | "acknowledged"
   | "resolved"
   | "expired"
@@ -23,6 +24,8 @@ export interface DecisionAttachment {
 export interface DecisionItem {
   id: string
   decisionId: string
+  /** Stable human-facing id for copy/share (`MAIL-*`, `PLAN-* *`, `DEC-*`, `PUB-*`). */
+  displayId?: string | null
   kind: DecisionKind
   status: DecisionStatus
   title: string
@@ -89,6 +92,8 @@ export function decisionStatusBadgeClass(status: DecisionStatus): string {
       return "border-emerald-800/70 bg-emerald-950/60 text-emerald-300"
     case "rejected":
       return "border-rose-700/70 bg-rose-950/60 text-rose-300"
+    case "withdrawn":
+      return "border-neutral-600 bg-neutral-900/60 text-neutral-300"
     case "invalidated":
       return "border-red-700/70 bg-red-950/60 text-red-300"
     case "expired":
@@ -96,6 +101,21 @@ export function decisionStatusBadgeClass(status: DecisionStatus): string {
     default:
       return "border-amber-700/70 bg-amber-950/60 text-amber-300"
   }
+}
+
+/**
+ * Stable human-facing decision id, kept identical to the server value.
+ * Approval code when present (pair ids read `PLAN/STEP` as `PLAN STEP`);
+ * otherwise `DEC-<last-8>` for `approval:*`, `PUB-<first-8>` for publish keys.
+ */
+export function displayDecisionId(item: Pick<DecisionItem, "id" | "decisionId" | "kind">): string {
+  const did = (item.decisionId ?? "").trim()
+  if (item.kind === "approval" && did) return did.replace("/", " ")
+  if (item.id.startsWith("publish:")) {
+    return `PUB-${item.id.slice("publish:".length, "publish:".length + 8).toUpperCase()}`
+  }
+  const tail = item.id.includes(":") ? item.id.slice(item.id.lastIndexOf(":") + 1) : item.id
+  return `DEC-${tail.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(-8)}`
 }
 
 export function isApprovalInvalidatedError(
@@ -131,6 +151,49 @@ export async function resolveDecisionItem(
   } catch {
     return { ok: false, status: 0, error: "resolve network" }
   }
+}
+
+export type PostDecisionCommentResult =
+  | { ok: true; item: DecisionItem }
+  | { ok: false; status: number; error: string }
+
+async function postDecisionAction(
+  id: string,
+  action: "comment" | "withdraw",
+  payload: Record<string, unknown>,
+  opts: { fetchFn?: typeof fetch } = {},
+): Promise<PostDecisionCommentResult> {
+  const fetchFn = opts.fetchFn ?? fetch
+  try {
+    const res = await fetchFn(`/api/portal/decisions/${encodeURIComponent(id)}/${action}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    })
+    const json = (await res.json().catch(() => ({}))) as { item?: DecisionItem; error?: string }
+    if (!res.ok || !json.item) {
+      return { ok: false, status: res.status, error: json.error ?? `${action} ${res.status}` }
+    }
+    return { ok: true, item: json.item }
+  } catch {
+    return { ok: false, status: 0, error: `${action} network` }
+  }
+}
+
+export async function postDecisionComment(
+  id: string,
+  comment: string,
+  opts: { fetchFn?: typeof fetch } = {},
+): Promise<PostDecisionCommentResult> {
+  return postDecisionAction(id, "comment", { comment }, opts)
+}
+
+export async function withdrawDecisionItem(
+  id: string,
+  reason?: string,
+  opts: { fetchFn?: typeof fetch } = {},
+): Promise<PostDecisionCommentResult> {
+  return postDecisionAction(id, "withdraw", reason ? { reason } : {}, opts)
 }
 
 export function decisionDocHref(item: DecisionItem): { href: string; external: boolean } | null {

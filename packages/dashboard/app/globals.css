@@ -24,28 +24,28 @@ html[data-font-size="sm"] {
 }
 
 html[data-font-size="md"] {
-  font-size: 15px;
+  font-size: 16px;
   --naia-body-font-size: 16px;
 }
 
 html[data-font-size="lg"] {
-  font-size: 16px;
+  font-size: 18px;
   --naia-body-font-size: 18px;
 }
 
 html[data-font-size="xl"] {
-  font-size: 17px;
+  font-size: 20px;
   --naia-body-font-size: 20px;
 }
 
 html[data-font-size="2xl"] {
-  font-size: 18px;
+  font-size: 22px;
   --naia-body-font-size: 24px;
 }
 
 html[data-font-size="3xl"] {
-  font-size: 18px;
-  --naia-body-font-size: 28px;
+  font-size: 24px;
+  --naia-body-font-size: 26px;
 }
 
 html[data-theme="light"] {
