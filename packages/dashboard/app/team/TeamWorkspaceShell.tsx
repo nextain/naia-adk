@@ -11,12 +11,21 @@ import {
   type TeamMemberItem,
   type TeamModelRouting,
 } from "./TeamAdminSettingsPanel"
+import {
+  TEAM_FEATURE_DISABLED_CLASS,
+  resolveTeamFeatureGates,
+  type TeamFeatureGates,
+} from "./featureGates"
 
 export interface TeamWorkspaceShellProps {
   slug: string
   locale?: Locale
   initialSettingsOpen?: boolean
   showMessenger?: boolean
+  /** F1-B: optional Gate 3 unlocks for testing. Defaults keep Gate 2 `disabled` gray UI. */
+  featureGates?: Partial<TeamFeatureGates>
+  /** F1-B: connected preset agent count. The `#일반` notice shows while this is 0. */
+  presetAgentCount?: number
 }
 
 interface LoadedTeamAdminState {
@@ -46,8 +55,11 @@ export function TeamWorkspaceShell({
   locale = "ko",
   initialSettingsOpen = false,
   showMessenger = true,
+  featureGates,
+  presetAgentCount = 0,
 }: TeamWorkspaceShellProps) {
   const dict = getDict(locale)
+  const gates = resolveTeamFeatureGates(featureGates)
   const [settingsOpen, setSettingsOpen] = useState(initialSettingsOpen)
   const [access, setAccess] = useState<{ slug: string; status: TeamAccessStatus }>({
     slug,
@@ -173,16 +185,9 @@ export function TeamWorkspaceShell({
     return (
       <main
         data-testid="team-workspace-access-denied"
-        style={{
-          maxWidth: 480,
-          margin: "3rem auto",
-          padding: "1.75rem",
-          borderRadius: 12,
-          border: "1px solid var(--border, #d0d7de)",
-          background: "var(--surface, #fff)",
-        }}
+        className="mx-auto my-12 max-w-[480px] rounded-xl border border-neutral-800 bg-neutral-900 p-7 text-neutral-100"
       >
-        <h1 style={{ fontSize: 18, fontWeight: 700, marginTop: 0 }}>
+        <h1 className="mt-0 text-lg font-bold">
           {effectiveAccessState === "not_found"
             ? locale === "en"
               ? "Team Not Found"
@@ -199,7 +204,7 @@ export function TeamWorkspaceShell({
                   ? "Team Access Required"
                   : "팀 접근 권한이 없습니다"}
         </h1>
-        <p style={{ fontSize: 14, color: "var(--text-muted, #57606a)" }}>
+        <p className="text-sm text-neutral-400">
           {effectiveAccessState === "not_found"
             ? locale === "en"
               ? `Workspace /team/${slug} does not exist.`
@@ -218,7 +223,7 @@ export function TeamWorkspaceShell({
         </p>
         <a
           href="/team/new"
-          style={{ color: "var(--accent, #2563eb)", fontWeight: 600, textDecoration: "none", fontSize: 14 }}
+          className="text-sm font-semibold text-blue-400 no-underline hover:underline"
         >
           {dict["team.newTeamLink"]}
         </a>
@@ -237,16 +242,10 @@ export function TeamWorkspaceShell({
     >
       <header
         data-testid="team-context-header"
-        className="flex flex-wrap items-center justify-between gap-2"
-        style={{
-          padding: "0.5rem 1rem",
-          borderBottom: "1px solid var(--border, #d0d7de)",
-          background: "var(--surface, #fff)",
-          fontSize: "0.9rem",
-        }}
+        className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-800 bg-neutral-900 px-4 py-2 text-[0.9rem] text-neutral-100"
       >
         <div className="flex min-w-0 items-center gap-2">
-          <span className="shrink-0" style={{ fontWeight: 700 }}>
+          <span className="shrink-0 font-bold">
             {dict["team.headerBadge"]}
           </span>
           <code className="min-w-0 truncate">www.naia.land/team/{slug}</code>
@@ -255,31 +254,69 @@ export function TeamWorkspaceShell({
           <button
             type="button"
             data-testid="team-settings-toggle"
-            className="whitespace-nowrap shrink-0"
+            className={`whitespace-nowrap shrink-0 cursor-pointer rounded-md border border-neutral-800 px-3 py-1.5 text-[0.85rem] font-semibold text-neutral-100 ${settingsOpen ? "bg-blue-600" : "bg-neutral-950"}`}
             aria-pressed={settingsOpen}
             onClick={() => setSettingsOpen((prev) => !prev)}
-            style={{
-              padding: "0.35rem 0.75rem",
-              borderRadius: 6,
-              border: "1px solid var(--border, #d0d7de)",
-              background: settingsOpen ? "var(--accent, #2563eb)" : "var(--surface-muted, #f6f8fa)",
-              color: settingsOpen ? "#fff" : "var(--text, #1f2328)",
-              fontWeight: 600,
-              fontSize: "0.85rem",
-              cursor: "pointer",
-            }}
           >
             {dict["team.settingsToggle"]}
           </button>
           <a
             href="/team/new"
-            className="whitespace-nowrap shrink-0"
-            style={{ color: "var(--accent, #2563eb)", textDecoration: "none", fontWeight: 600 }}
+            className="whitespace-nowrap shrink-0 font-semibold text-blue-400 no-underline hover:underline"
           >
             {dict["team.newTeamLink"]}
           </a>
         </div>
       </header>
+      <div
+        data-testid="team-status-strip"
+        className="flex flex-wrap items-center gap-2 border-b border-neutral-800 bg-neutral-950 px-4 py-1.5 text-neutral-100"
+      >
+        {presetAgentCount === 0 ? (
+          <div
+            data-testid="team-general-agent-notice"
+            role="note"
+            className="flex-1 basis-full rounded-lg border border-blue-800 bg-blue-950/60 px-3 py-2 text-[0.8rem] text-blue-200"
+          >
+            {dict["team.generalAgentNotice"]}
+          </div>
+        ) : null}
+        <fieldset
+          disabled={!gates.mobileVoiceCommand}
+          data-testid="team-voice-command"
+          data-feature-gate={gates.mobileVoiceCommand ? undefined : "disabled"}
+          data-feature-id="mobileVoiceCommand"
+          aria-describedby="team-voice-command-desc"
+          className={`m-0 rounded-full border border-neutral-800 px-3 py-0.5 ${gates.mobileVoiceCommand ? "" : TEAM_FEATURE_DISABLED_CLASS}`}
+        >
+          <button
+            type="button"
+            onClick={(e) => e.preventDefault()}
+            style={{ background: "none", border: "none", padding: 0, fontSize: "0.8rem", fontWeight: 600, cursor: "inherit", color: "inherit" }}
+          >
+            {dict["team.voiceCommandTitle"]}
+          </button>{" "}
+          {gates.mobileVoiceCommand ? null : <span style={{ fontSize: "0.75rem" }}>{dict["team.readySoon"]}</span>}
+          <span id="team-voice-command-desc" style={{ display: "none" }}>
+            {dict["team.featureNoApiNote"]}
+          </span>
+        </fieldset>
+        <span
+          aria-disabled={gates.bridgeOfflineQueue ? undefined : "true"}
+          aria-describedby={gates.bridgeOfflineQueue ? undefined : "team-offline-queue-desc"}
+          data-testid="team-offline-queue-badge"
+          data-feature-gate={gates.bridgeOfflineQueue ? undefined : "disabled"}
+          data-feature-id="bridgeOfflineQueue"
+          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 ${gates.bridgeOfflineQueue ? "border-neutral-800 bg-neutral-900 text-neutral-300" : TEAM_FEATURE_DISABLED_CLASS}`}
+          style={{ fontSize: "0.75rem" }}
+        >
+          {dict["team.offlineQueueTitle"]}{" "}
+          {gates.bridgeOfflineQueue ? null : <span>{dict["team.readySoon"]}</span>}
+        </span>
+        <span id="team-offline-queue-desc" className="sr-only">
+          {dict["team.featureNoApiNote"]}
+        </span>
+      </div>
       <div style={{ flex: 1, minHeight: 0, overflow: settingsOpen ? "auto" : "hidden" }}>
         {settingsOpen ? (
           <div
@@ -295,6 +332,7 @@ export function TeamWorkspaceShell({
               slug={slug}
               isAdmin={effectiveAdminState.isAdmin}
               locale={locale}
+              featureGates={featureGates}
               plan={effectiveAdminState.plan}
               billing={effectiveAdminState.billing}
               initialRouting={effectiveAdminState.routing}
@@ -309,14 +347,7 @@ export function TeamWorkspaceShell({
           ) : (
             <div
               data-testid="team-workspace-loading"
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                height: "100%",
-                color: "var(--text-muted, #57606a)",
-                fontSize: 14,
-              }}
+              className="flex h-full items-center justify-center text-sm text-neutral-400"
             >
               {locale === "en" ? "Loading workspace..." : "워크스페이스 불러오는 중..."}
             </div>

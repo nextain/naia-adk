@@ -83,3 +83,43 @@ describe("NAIA Shell /shell/team helpers & SSR", () => {
     assert.ok(!reservedNewHtml.includes('data-testid="team-workspace-page"'))
   })
 })
+
+describe("NaiaShellTeamView F1-B gates (appended, existing assertions untouched)", () => {
+  it("default shows disabled bridge chip + notif setting and unlocks via featureGates", () => {
+    const lockedHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <NaiaShellTeamView initialSlug="acme-ai" locale="ko" />
+      </I18nProvider>,
+    )
+    assert.ok(lockedHtml.includes('data-feature-gate="disabled"'))
+    assert.ok(lockedHtml.includes('data-feature-id="bridgeStatusChip"'))
+    assert.ok(lockedHtml.includes('data-feature-id="multiTeamNotifications"'))
+    assert.ok(lockedHtml.includes('data-testid="naia-shell-team-root"'))
+
+    const unlockedHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <NaiaShellTeamView
+          initialSlug="acme-ai"
+          locale="ko"
+          featureGates={{
+            bridgeStatusChip: true,
+            multiTeamNotifications: true,
+            onpremServerMode: true,
+            pairingExecution: true,
+            mobileVoiceCommand: true,
+            bridgeOfflineQueue: true,
+            groupStorageBinding: true,
+            groupSkillBinding: true,
+            billingPlanEdit: true,
+            modelRoutingEdit: true,
+            customDomainVerify: true,
+            onpremBundleIssue: true,
+            tier3HarnessPreview: true,
+          }}
+        />
+      </I18nProvider>,
+    )
+    assert.ok(!unlockedHtml.includes('data-feature-gate="disabled"'))
+    assert.ok(unlockedHtml.includes('data-testid="naia-shell-team-root"'))
+  })
+})

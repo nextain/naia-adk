@@ -186,20 +186,13 @@ export function TeamInviteAcceptView({
   return (
     <main
       data-testid="team-invite-accept-view"
-      style={{
-        maxWidth: 480,
-        margin: "3rem auto",
-        padding: "1.75rem",
-        borderRadius: 12,
-        border: "1px solid var(--border, #d0d7de)",
-        background: "var(--surface, #fff)",
-        boxShadow: "0 2px 12px rgba(0,0,0,0.04)",
-      }}
+      className="mx-auto my-12 max-w-[480px] rounded-xl border border-neutral-800 bg-neutral-900 p-7 text-neutral-100 shadow-sm"
+      data-dark-surface="#171717"
     >
-      <h1 style={{ fontSize: 20, fontWeight: 700, marginTop: 0, marginBottom: 8 }}>
+      <h1 className="mt-0 mb-2 text-xl font-bold">
         {isEn ? "Team Invitation" : "팀 초대 수락"}
       </h1>
-      <p style={{ fontSize: 14, color: "var(--text-muted, #57606a)", marginTop: 0, marginBottom: 16 }}>
+      <p className="mt-0 mb-4 text-sm text-neutral-400">
         {preview?.team_name
           ? isEn
             ? `You have been invited to join ${preview.team_name} (/team/${slug}).`
@@ -212,16 +205,7 @@ export function TeamInviteAcceptView({
       {preview?.role && (
         <div
           data-testid="team-invite-role"
-          style={{
-            display: "inline-block",
-            padding: "3px 10px",
-            borderRadius: 999,
-            fontSize: 12,
-            fontWeight: 600,
-            background: "#e0e7ff",
-            color: "#3730a3",
-            marginBottom: 16,
-          }}
+          className="mb-4 inline-block rounded-full border border-indigo-800 bg-indigo-950/60 px-2.5 py-0.5 text-xs font-semibold text-indigo-200"
         >
           {isEn ? `Role: ${preview.role}` : `부여 역할: ${preview.role}`}
         </div>
@@ -231,14 +215,14 @@ export function TeamInviteAcceptView({
         <div
           role="alert"
           data-testid="team-invite-missing-token"
-          style={{ padding: 12, borderRadius: 8, background: "#fef2f2", color: "#b91c1c", fontSize: 13 }}
+          className="rounded-lg border border-red-800 bg-red-950/60 p-3 text-[13px] text-red-200"
         >
           {isEn ? "Invite token is missing from the URL." : "초대 토큰이 누락된 링크입니다. 팀 관리자에게 새 초대 링크를 요청해 주세요."}
         </div>
       )}
 
       {!missingToken && loadingPreview && (
-        <div data-testid="team-invite-loading" style={{ fontSize: 13, color: "var(--text-muted, #57606a)" }}>
+        <div data-testid="team-invite-loading" className="text-[13px] text-neutral-400">
           {isEn ? "Checking invitation..." : "초대 정보를 확인하는 중입니다..."}
         </div>
       )}
@@ -247,7 +231,7 @@ export function TeamInviteAcceptView({
         <div
           role="alert"
           data-testid="team-invite-expired"
-          style={{ padding: 12, borderRadius: 8, background: "#fffbeb", color: "#92400e", fontSize: 13 }}
+          className="rounded-lg border border-amber-800 bg-amber-950/60 p-3 text-[13px] text-amber-200"
         >
           {isEn
             ? "This invite link has expired or has already been used."
@@ -259,7 +243,7 @@ export function TeamInviteAcceptView({
         <div
           role="alert"
           data-testid="team-invite-transient-error"
-          style={{ padding: 12, borderRadius: 8, background: "#fffbeb", color: "#92400e", fontSize: 13 }}
+          className="rounded-lg border border-amber-800 bg-amber-950/60 p-3 text-[13px] text-amber-200"
         >
           {isEn
             ? "Could not verify invitation right now. You can still try accepting below."
@@ -271,7 +255,7 @@ export function TeamInviteAcceptView({
         <div
           role="alert"
           data-testid="team-invite-invalid"
-          style={{ padding: 12, borderRadius: 8, background: "#fef2f2", color: "#b91c1c", fontSize: 13 }}
+          className="rounded-lg border border-red-800 bg-red-950/60 p-3 text-[13px] text-red-200"
         >
           {isEn ? "Invalid invite link." : "유효하지 않은 초대 링크입니다."}
         </div>
@@ -281,34 +265,19 @@ export function TeamInviteAcceptView({
         <div
           role="alert"
           data-testid="team-invite-auth-required"
-          style={{
-            marginTop: 12,
-            marginBottom: 12,
-            padding: 12,
-            borderRadius: 8,
-            background: "#eff6ff",
-            color: "#1e40af",
-            fontSize: 13,
-          }}
+          className="my-3 rounded-lg border border-blue-800 bg-blue-950/60 p-3 text-[13px] text-blue-200"
         >
-          <p style={{ margin: "0 0 8px 0" }}>
+          <p className="m-0 mb-2">
             {isEn
               ? "Please sign in first, then click retry to accept this invitation."
               : "먼저 로그인한 뒤 아래 버튼으로 다시 시도해 주세요."}
           </p>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <div className="flex flex-wrap gap-2">
             {loginRedirectUrl && (
               <a
                 href={loginRedirectUrl}
                 data-testid="team-invite-login-link"
-                style={{
-                  padding: "6px 12px",
-                  borderRadius: 6,
-                  background: "#2563eb",
-                  color: "#fff",
-                  textDecoration: "none",
-                  fontWeight: 600,
-                }}
+                className="rounded-md bg-blue-600 px-3 py-1.5 font-semibold text-neutral-100 no-underline hover:bg-blue-500"
               >
                 {isEn ? "Sign in" : "로그인하기"}
               </a>
@@ -318,15 +287,7 @@ export function TeamInviteAcceptView({
               data-testid="team-invite-retry-btn"
               onClick={handleAccept}
               disabled={accepting}
-              style={{
-                padding: "6px 12px",
-                borderRadius: 6,
-                border: "1px solid #93c5fd",
-                background: "#fff",
-                color: "#1d4ed8",
-                fontWeight: 600,
-                cursor: "pointer",
-              }}
+              className="cursor-pointer rounded-md border border-neutral-700 bg-neutral-800 px-3 py-1.5 font-semibold text-neutral-100 hover:bg-neutral-700"
             >
               {isEn ? "Retry" : "다시 시도"}
             </button>
@@ -338,15 +299,7 @@ export function TeamInviteAcceptView({
         <div
           role="alert"
           data-testid="team-invite-error"
-          style={{
-            marginTop: 12,
-            marginBottom: 12,
-            padding: 12,
-            borderRadius: 8,
-            background: "#fef2f2",
-            color: "#b91c1c",
-            fontSize: 13,
-          }}
+          className="my-3 rounded-lg border border-red-800 bg-red-950/60 p-3 text-[13px] text-red-200"
         >
           {statusState.message}
         </div>
@@ -355,14 +308,7 @@ export function TeamInviteAcceptView({
       {statusState.kind === "accepted" && (
         <div
           data-testid="team-invite-accepted"
-          style={{
-            marginTop: 12,
-            padding: 12,
-            borderRadius: 8,
-            background: "#ecfdf5",
-            color: "#065f46",
-            fontSize: 13,
-          }}
+          className="mt-3 rounded-lg border border-emerald-800 bg-emerald-950/60 p-3 text-[13px] text-emerald-200"
         >
           {statusState.alreadyMember
             ? isEn
@@ -371,7 +317,7 @@ export function TeamInviteAcceptView({
             : isEn
               ? "Joined team! Redirecting to workspace..."
               : "팀 합류가 완료되었습니다! 워크스페이스로 이동합니다..."}{" "}
-          <a href={statusState.targetUrl} style={{ fontWeight: 600, color: "#047857" }}>
+          <a href={statusState.targetUrl} className="font-semibold text-emerald-300 underline">
             {statusState.targetUrl}
           </a>
         </div>
@@ -390,16 +336,8 @@ export function TeamInviteAcceptView({
           data-testid="team-invite-accept-btn"
           disabled={accepting}
           onClick={handleAccept}
+          className="mt-3 w-full rounded-lg border-0 bg-blue-600 px-4 py-2.5 text-sm font-semibold text-neutral-100 hover:bg-blue-500 disabled:opacity-60"
           style={{
-            marginTop: 12,
-            width: "100%",
-            padding: "0.65rem 1rem",
-            borderRadius: 8,
-            border: "none",
-            background: "var(--accent, #2563eb)",
-            color: "#fff",
-            fontWeight: 600,
-            fontSize: 14,
             cursor: accepting ? "wait" : "pointer",
           }}
         >

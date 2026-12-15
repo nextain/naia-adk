@@ -75,6 +75,36 @@ describe("TeamInviteAcceptView (SSR & helpers)", () => {
     assert.match(html, /data-testid="team-invite-missing-token"/)
   })
 
+  it("F1-B dark theme: container and semantic alerts/badges use dark Tailwind classes with zero light hexes", () => {
+    const html = renderToStaticMarkup(
+      <TeamInviteAcceptView
+        slug="alpha-lab"
+        token="tok_valid_123"
+        locale="ko"
+        initialPreview={{ team_name: "Alpha Lab", slug: "alpha-lab", role: "member", valid: true, reason: null }}
+      />,
+    )
+    const missingHtml = renderToStaticMarkup(<TeamInviteAcceptView slug="alpha-lab" token="" locale="ko" />)
+    const expiredHtml = renderToStaticMarkup(
+      <TeamInviteAcceptView
+        slug="alpha-lab"
+        token="tok_old"
+        locale="ko"
+        initialPreview={{ team_name: "Alpha Lab", slug: "alpha-lab", role: "member", valid: false, reason: "expired" }}
+      />,
+    )
+    for (const out of [html, missingHtml, expiredHtml]) {
+      assert.ok(!/#(e0e7ff|fef2f2|fffbeb|eff6ff|f5f5f5|ecfdf5)\b/i.test(out), "must not emit light/pastel inline hex")
+    }
+    assert.match(html, /data-testid="team-invite-accept-view"/)
+    assert.ok(html.includes("#171717"), "invite view must use the dark surface color")
+    assert.ok(html.includes("bg-indigo-950/60") || html.includes("bg-blue-950/60"), "role badge must use dark Tailwind class")
+    assert.ok(missingHtml.includes("bg-red-950/60"), "error alert must use dark Tailwind class")
+    assert.ok(expiredHtml.includes("bg-amber-950/60"), "expired alert must use dark Tailwind class")
+    assert.ok(!html.includes("var(--surface"), "invite view must not use var(--surface")
+    assert.ok(!html.includes("var(--border"), "invite view must not use var(--border")
+  })
+
   it("buildSafeLoginRedirectUrl rejects protocol-relative, backslash, and unsafe scheme redirects", () => {
     assert.equal(buildSafeLoginRedirectUrl("https://auth.example.com/login", "//evil.com"), null)
     assert.equal(buildSafeLoginRedirectUrl("https://auth.example.com/login", "/\\evil.com"), null)

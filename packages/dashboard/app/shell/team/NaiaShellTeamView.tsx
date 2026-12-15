@@ -9,6 +9,12 @@ import {
   isTeamOnboardingPath,
   resolveAllowedParentOrigin,
 } from "./shell-helpers"
+import {
+  TEAM_FEATURE_DISABLED_CLASS,
+  resolveTeamFeatureGates,
+  type TeamFeatureGates,
+} from "../../team/featureGates"
+import { getDict } from "../../i18n/index"
 
 interface TeamSummary {
   slug: string
@@ -31,10 +37,15 @@ function isValidTeamSlug(value: string | null | undefined): value is string {
 export function NaiaShellTeamView({
   initialSlug = null,
   locale = "ko",
+  featureGates,
 }: {
   initialSlug?: string | null
   locale?: "ko" | "en"
+  /** F1-B: optional Gate 3 unlocks for testing. Defaults keep Gate 2 `disabled` gray UI. */
+  featureGates?: Partial<TeamFeatureGates>
 }) {
+  const gates = resolveTeamFeatureGates(featureGates)
+  const dict = getDict(locale)
   const validInitialSlug = isValidTeamSlug(initialSlug) ? initialSlug : null
   const [teams, setTeams] = useState<TeamSummary[]>([])
   const [activeSlug, setActiveSlug] = useState<string | null>(validInitialSlug)
@@ -264,6 +275,57 @@ export function NaiaShellTeamView({
         </button>
       </div>
 
+      <div
+        data-testid="naia-shell-team-status-strip"
+        className="flex flex-wrap items-center gap-2 px-3 py-1.5 border-b border-neutral-800 text-xs"
+      >
+        <a
+          href="/shell"
+          data-testid="naia-shell-back-personal"
+          className="font-medium text-blue-600 dark:text-blue-400 hover:underline shrink-0"
+        >
+          {dict["team.backToPersonalShell"]}
+        </a>
+        {gates.bridgeStatusChip ? (
+          <span
+            data-testid="naia-shell-bridge-chip"
+            data-feature-id="bridgeStatusChip"
+            className="inline-flex items-center gap-1.5 rounded-full border border-neutral-800 bg-neutral-900 px-2.5 py-0.5 text-neutral-300"
+          >
+            <strong>{dict["team.bridgeChipTitle"]}</strong>
+          </span>
+        ) : (
+          <span
+            aria-disabled="true"
+            aria-describedby="naia-shell-bridge-chip-desc"
+            data-testid="naia-shell-bridge-chip"
+            data-feature-gate="disabled"
+            data-feature-id="bridgeStatusChip"
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 ${TEAM_FEATURE_DISABLED_CLASS}`}
+          >
+            <strong>{dict["team.bridgeChipTitle"]}</strong>
+            <span>{dict["team.readySoon"]}</span>
+            <span id="naia-shell-bridge-chip-desc">{dict["team.bridgeChipPending"]}</span>
+          </span>
+        )}
+        <fieldset
+          disabled={!gates.multiTeamNotifications}
+          data-testid="naia-shell-multi-notif"
+          data-feature-gate={gates.multiTeamNotifications ? undefined : "disabled"}
+          data-feature-id="multiTeamNotifications"
+          aria-describedby="naia-shell-multi-notif-desc"
+          className={`flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 ${gates.multiTeamNotifications ? "border-neutral-800 bg-neutral-900 text-neutral-300" : TEAM_FEATURE_DISABLED_CLASS}`}
+          style={{ margin: 0, paddingLeft: "0.625rem", paddingRight: "0.625rem" }}
+        >
+          <input type="checkbox" aria-label={dict["team.multiNotifTitle"]} />
+          <span>{dict["team.multiNotifTitle"]}</span>
+          {gates.multiTeamNotifications ? null : <span>{dict["team.readySoon"]}</span>}
+        </fieldset>
+        <span id="naia-shell-multi-notif-desc" className="sr-only">
+          {dict["team.multiNotifDesc"]}
+        </span>
+      </div>
+
       <div className="flex-1 min-h-0">
         {viewMode === "loading" ? (
           <div
@@ -273,9 +335,9 @@ export function NaiaShellTeamView({
             {locale === "en" ? "Loading NAIA Team..." : "NAIA Team 불러오는 중..."}
           </div>
         ) : viewMode === "workspace" && activeSlug ? (
-          <TeamWorkspaceShell key={activeSlug} slug={activeSlug} locale={locale} />
+          <TeamWorkspaceShell key={activeSlug} slug={activeSlug} locale={locale} featureGates={featureGates} />
         ) : (
-          <TeamOnboardingWizard locale={locale} />
+          <TeamOnboardingWizard locale={locale} featureGates={featureGates} />
         )}
       </div>
     </div>

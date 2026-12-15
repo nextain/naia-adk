@@ -3,6 +3,11 @@
 import React, { useEffect, useState } from "react"
 import { getDict } from "../../i18n/index"
 import type { Locale } from "../../i18n/types"
+import {
+  TEAM_FEATURE_DISABLED_CLASS,
+  resolveTeamFeatureGates,
+  type TeamFeatureGates,
+} from "../featureGates"
 
 export type ExecutionMode = "local_bridge" | "onprem_bridge"
 export type TeamPreset = "solo" | "product" | "marketing" | "custom"
@@ -18,6 +23,29 @@ export interface CreatedTeamResult {
 export interface TeamOnboardingWizardProps {
   locale?: Locale
   initialCreated?: CreatedTeamResult | null
+  initialPreset?: TeamPreset
+  /** F1-B: optional Gate 3 unlocks for testing. Defaults keep Gate 2 `disabled` gray UI. */
+  featureGates?: Partial<TeamFeatureGates>
+}
+
+const PRESET_CHANNELS: Record<TeamPreset, string[]> = {
+  solo: ["일반", "업무-요청", "개발-노트"],
+  product: ["일반", "업무-요청", "기획-스펙", "개발-리뷰"],
+  marketing: ["일반", "업무-요청", "콘텐츠-일정", "지표-브리프"],
+  custom: ["일반", "업무-요청"],
+}
+
+const PRESET_GROUPS: Record<TeamPreset, Array<{ handle: string; name: string }>> = {
+  solo: [{ handle: "base", name: "기본" }],
+  product: [
+    { handle: "base", name: "기본" },
+    { handle: "product", name: "제품" },
+  ],
+  marketing: [
+    { handle: "base", name: "기본" },
+    { handle: "marketing", name: "마케팅·운영" },
+  ],
+  custom: [{ handle: "base", name: "기본" }],
 }
 
 function slugifyDraft(raw: string): string {
@@ -32,8 +60,11 @@ function slugifyDraft(raw: string): string {
 export function TeamOnboardingWizard({
   locale = "ko",
   initialCreated = null,
+  initialPreset = "solo",
+  featureGates,
 }: TeamOnboardingWizardProps) {
   const dict = getDict(locale)
+  const gates = resolveTeamFeatureGates(featureGates)
   const [name, setName] = useState("")
   const [slug, setSlug] = useState("")
   const [slugTouched, setSlugTouched] = useState(false)
@@ -43,7 +74,7 @@ export function TeamOnboardingWizard({
     normalized: string
   } | null>(null)
   const [executionMode, setExecutionMode] = useState<ExecutionMode>("local_bridge")
-  const [preset, setPreset] = useState<TeamPreset>("solo")
+  const [preset, setPreset] = useState<TeamPreset>(initialPreset)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [created, setCreated] = useState<CreatedTeamResult | null>(initialCreated)
@@ -117,71 +148,63 @@ export function TeamOnboardingWizard({
     return (
       <section
         data-testid="team-created-card"
-        style={{
-          maxWidth: 640,
-          margin: "2rem auto",
-          padding: "1.5rem",
-          border: "1px solid var(--border, #d0d7de)",
-          borderRadius: 12,
-          background: "var(--surface, #fff)",
-        }}
+        className="mx-auto my-8 max-w-[640px] rounded-xl border border-neutral-800 bg-neutral-900 p-6 text-neutral-100"
       >
-        <h2 style={{ marginTop: 0 }}>{dict["team.createdTitle"]}</h2>
-        <p style={{ margin: "0.25rem 0 1rem" }}>
+        <h2 className="mt-0 text-xl font-bold">{dict["team.createdTitle"]}</h2>
+        <p className="mt-1 mb-4">
           <strong>{created.name}</strong> — <code>www.naia.land{created.url}</code>
         </p>
 
-        <div style={{ marginBottom: "1rem" }}>
-          <label style={{ display: "block", fontWeight: 600, marginBottom: 4 }}>
-            {dict["team.pairingTokenLabel"]}
-          </label>
-          <code
-            data-testid="team-pairing-token"
-            style={{
-              display: "block",
-              padding: "0.5rem 0.75rem",
-              borderRadius: 6,
-              background: "var(--surface-muted, #f6f8fa)",
-              wordBreak: "break-all",
-            }}
-          >
-            {created.pairing_token}
-          </code>
-          <small style={{ color: "var(--text-muted, #57606a)" }}>
-            {dict["team.pairingTokenOnceNote"]}
-          </small>
-        </div>
+        <fieldset
+          disabled={!gates.pairingExecution}
+          data-feature-gate={gates.pairingExecution ? undefined : "disabled"}
+          data-feature-id="pairingExecution"
+          aria-describedby="team-pairing-disabled-desc"
+          className={`mb-5 rounded-lg border border-neutral-800 p-3 ${gates.pairingExecution ? "" : TEAM_FEATURE_DISABLED_CLASS}`}
+        >
+          <div className="mb-1 flex items-center gap-2">
+            <strong>{dict["team.pairingDisabledTitle"]}</strong>
+            {gates.pairingExecution ? null : (
+              <span className="inline-block rounded-full border border-neutral-700 bg-neutral-800 px-2 py-0.5 text-[11px] font-bold text-neutral-400">
+                {dict["team.readySoon"]}
+              </span>
+            )}
+          </div>
+          <p id="team-pairing-disabled-desc" className="mt-0 mb-3 text-[0.85rem]">
+            {dict["team.pairingDisabledDesc"]}
+          </p>
+          <div className="mb-4">
+            <label className="mb-1 block font-semibold">
+              {dict["team.pairingTokenLabel"]}
+            </label>
+            <code
+              data-testid="team-pairing-token"
+              className="block break-all rounded-md bg-neutral-950 px-3 py-2 text-neutral-100"
+            >
+              {created.pairing_token}
+            </code>
+            <small className="text-neutral-400">
+              {dict["team.pairingTokenOnceNote"]}
+            </small>
+          </div>
 
-        <div style={{ marginBottom: "1.25rem" }}>
-          <label style={{ display: "block", fontWeight: 600, marginBottom: 4 }}>
-            {dict["team.installCmdLabel"]}
-          </label>
-          <pre
-            data-testid="team-install-cmd"
-            style={{
-              margin: 0,
-              padding: "0.75rem",
-              borderRadius: 6,
-              background: "var(--surface-muted, #f6f8fa)",
-              overflowX: "auto",
-            }}
-          >
-            {created.install_cmd}
-          </pre>
-        </div>
+          <div className="mb-5">
+            <label className="mb-1 block font-semibold">
+              {dict["team.installCmdLabel"]}
+            </label>
+            <pre
+              data-testid="team-install-cmd"
+              className="m-0 overflow-x-auto rounded-md bg-neutral-950 p-3 text-neutral-100"
+            >
+              {created.install_cmd}
+            </pre>
+          </div>
+        </fieldset>
 
         <a
           href={created.url}
           data-testid="team-enter-link"
-          style={{
-            display: "inline-block",
-            padding: "0.6rem 1.2rem",
-            borderRadius: 8,
-            background: "var(--accent, #2563eb)",
-            color: "#fff",
-            textDecoration: "none",
-            fontWeight: 600,
-          }}
+          className="inline-block rounded-lg bg-blue-600 px-5 py-2.5 font-semibold text-neutral-100 no-underline hover:bg-blue-500"
         >
           {dict["team.enterTeam"]}
         </a>
@@ -208,22 +231,24 @@ export function TeamOnboardingWizard({
     <form
       data-testid="team-create-form"
       onSubmit={handleSubmit}
-      style={{
-        maxWidth: 640,
-        margin: "2rem auto",
-        padding: "1.5rem",
-        border: "1px solid var(--border, #d0d7de)",
-        borderRadius: 12,
-        background: "var(--surface, #fff)",
-      }}
+      className="mx-auto my-8 max-w-[640px] rounded-xl border border-neutral-800 bg-neutral-900 p-6 text-neutral-100"
     >
-      <h1 style={{ marginTop: 0 }}>{dict["team.createTitle"]}</h1>
-      <p style={{ color: "var(--text-muted, #57606a)", marginTop: 0 }}>
+      <h1 className="mt-0 text-2xl font-bold">{dict["team.createTitle"]}</h1>
+      <p className="mt-1 mb-4 text-neutral-400">
         {dict["team.createSubtitle"]}
       </p>
 
-      <div style={{ marginBottom: "1rem" }}>
-        <label htmlFor="team-name-input" style={{ display: "block", fontWeight: 600, marginBottom: 4 }}>
+      <div
+        data-testid="team-bridge-prep-notice"
+        role="note"
+        className="mb-4 rounded-lg border border-blue-800 bg-blue-950/60 px-4 py-3 text-[0.85rem] text-blue-200"
+      >
+        <strong className="mb-1 block">{dict["team.bridgePrepTitle"]}</strong>
+        <span>{dict["team.bridgePrepDesc"]}</span>
+      </div>
+
+      <div className="mb-4">
+        <label htmlFor="team-name-input" className="mb-1 block font-semibold">
           {dict["team.nameLabel"]}
         </label>
         <input
@@ -234,12 +259,12 @@ export function TeamOnboardingWizard({
           value={name}
           onChange={(e) => handleNameChange(e.target.value)}
           placeholder={dict["team.namePlaceholder"]}
-          style={{ width: "100%", padding: "0.5rem 0.75rem", borderRadius: 6, border: "1px solid var(--border, #d0d7de)" }}
+          className="w-full rounded-md border border-neutral-800 bg-neutral-950 px-3 py-2 text-neutral-100"
         />
       </div>
 
-      <div style={{ marginBottom: "1rem" }}>
-        <label htmlFor="team-slug-input" style={{ display: "block", fontWeight: 600, marginBottom: 4 }}>
+      <div className="mb-4">
+        <label htmlFor="team-slug-input" className="mb-1 block font-semibold">
           {dict["team.slugLabel"]}
         </label>
         <input
@@ -253,29 +278,27 @@ export function TeamOnboardingWizard({
             setSlug(e.target.value)
           }}
           placeholder="acme-team"
-          style={{ width: "100%", padding: "0.5rem 0.75rem", borderRadius: 6, border: "1px solid var(--border, #d0d7de)" }}
+          className="w-full rounded-md border border-neutral-800 bg-neutral-950 px-3 py-2 text-neutral-100"
         />
-        <div style={{ marginTop: 6, fontSize: "0.875rem", color: "var(--text-muted, #57606a)" }}>
+        <div className="mt-1.5 text-sm text-neutral-400">
           {dict["team.slugPreviewLabel"]}:{" "}
-          <strong data-testid="team-slug-preview">www.naia.land/team/{effectiveSlug || "{slug}"}</strong>
+          <strong data-testid="team-slug-preview" className="text-neutral-200">
+            www.naia.land/team/{effectiveSlug || "{slug}"}
+          </strong>
         </div>
         {slugHint && (
           <div
             data-testid="team-slug-status"
-            style={{
-              marginTop: 4,
-              fontSize: "0.85rem",
-              color: slugStatus?.available ? "#1a7f37" : "#cf222e",
-            }}
+            className={`mt-1 text-[0.85rem] ${slugStatus?.available ? "text-emerald-400" : "text-red-400"}`}
           >
             {slugHint}
           </div>
         )}
       </div>
 
-      <fieldset style={{ border: "none", padding: 0, margin: "0 0 1rem" }}>
-        <legend style={{ fontWeight: 600, marginBottom: 6 }}>{dict["team.modeLabel"]}</legend>
-        <label style={{ display: "block", marginBottom: 8, cursor: "pointer" }}>
+      <fieldset className="mb-4 border-0 p-0">
+        <legend className="mb-1.5 font-semibold">{dict["team.modeLabel"]}</legend>
+        <label className="mb-2 block cursor-pointer">
           <input
             type="radio"
             name="execution_mode"
@@ -284,40 +307,77 @@ export function TeamOnboardingWizard({
             onChange={() => setExecutionMode("local_bridge")}
           />{" "}
           <strong>{dict["team.modeLocal"]}</strong>
-          <div style={{ fontSize: "0.85rem", color: "var(--text-muted, #57606a)", marginLeft: 20 }}>
+          <div className="ml-5 text-[0.85rem] text-neutral-400">
             {dict["team.modeLocalDesc"]}
           </div>
         </label>
-        <label style={{ display: "block", cursor: "pointer" }}>
-          <input
-            type="radio"
-            name="execution_mode"
-            value="onprem_bridge"
-            checked={executionMode === "onprem_bridge"}
-            onChange={() => setExecutionMode("onprem_bridge")}
-          />{" "}
-          <strong>{dict["team.modeOnprem"]}</strong>
-          <div style={{ fontSize: "0.85rem", color: "var(--text-muted, #57606a)", marginLeft: 20 }}>
-            {dict["team.modeOnpremDesc"]}
+        <fieldset
+          disabled={!gates.onpremServerMode}
+          data-feature-gate={gates.onpremServerMode ? undefined : "disabled"}
+          data-feature-id="onpremServerMode"
+          aria-describedby="team-onprem-disabled-desc"
+          className={`mt-2 rounded-lg border border-neutral-800 px-3 py-2 ${gates.onpremServerMode ? "" : TEAM_FEATURE_DISABLED_CLASS}`}
+        >
+          <div className="mb-1 flex items-center gap-2">
+            {gates.onpremServerMode ? null : (
+              <span className="inline-block rounded-full border border-neutral-700 bg-neutral-800 px-2 py-0.5 text-[11px] font-bold text-neutral-400">
+                {dict["team.readySoonTier3"]}
+              </span>
+            )}
           </div>
-        </label>
+          <p id="team-onprem-disabled-desc" className="mt-0 mb-2 text-[0.85rem]">
+            {dict["team.onpremDisabledDesc"]}
+          </p>
+          <label className="block cursor-pointer">
+            <input
+              type="radio"
+              name="execution_mode"
+              value="onprem_bridge"
+              checked={executionMode === "onprem_bridge"}
+              onChange={() => setExecutionMode("onprem_bridge")}
+            />{" "}
+            <strong>{dict["team.modeOnprem"]}</strong>
+            <div className="ml-5 text-[0.85rem] text-neutral-400">
+              {dict["team.modeOnpremDesc"]}
+            </div>
+          </label>
+        </fieldset>
       </fieldset>
 
-      <fieldset style={{ border: "none", padding: 0, margin: "0 0 1.25rem" }}>
-        <legend style={{ fontWeight: 600, marginBottom: 6 }}>{dict["team.presetLabel"]}</legend>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 8 }}>
+      <div
+        data-testid="team-preset-preview"
+        className="mb-5 rounded-lg border border-neutral-800 bg-neutral-950 px-4 py-3 text-[0.85rem]"
+      >
+        <strong className="mb-1 block">{dict["team.presetPreviewTitle"]}</strong>
+        <div className="mb-1 flex flex-wrap gap-1.5">
+          {PRESET_CHANNELS[preset].map((channel) => (
+            <span
+              key={channel}
+              className="rounded-full border border-blue-800 bg-blue-950/60 px-2 py-0.5 text-xs text-blue-200"
+            >
+              #{channel}
+            </span>
+          ))}
+          {PRESET_GROUPS[preset].map((group) => (
+            <span
+              key={group.handle}
+              data-testid={`team-preset-group-${group.handle}`}
+              className="rounded-full border border-emerald-800 bg-emerald-950/60 px-2 py-0.5 text-xs text-emerald-200"
+            >
+              {group.name}
+            </span>
+          ))}
+        </div>
+        <span className="text-[0.8rem] text-neutral-400">{dict["team.presetPreviewDesc"]}</span>
+      </div>
+
+      <fieldset className="mb-5 border-0 p-0">
+        <legend className="mb-1.5 font-semibold">{dict["team.presetLabel"]}</legend>
+        <div className="grid grid-cols-2 gap-2">
           {presets.map((item) => (
             <label
               key={item.id}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-                padding: "0.5rem 0.75rem",
-                border: "1px solid var(--border, #d0d7de)",
-                borderRadius: 8,
-                cursor: "pointer",
-              }}
+              className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-neutral-800 bg-neutral-950/60 px-3 py-2"
             >
               <input
                 type="radio"
@@ -333,7 +393,7 @@ export function TeamOnboardingWizard({
       </fieldset>
 
       {error && (
-        <div role="alert" style={{ color: "#cf222e", marginBottom: "1rem", fontSize: "0.9rem" }}>
+        <div role="alert" className="mb-4 text-[0.9rem] text-red-400">
           {error}
         </div>
       )}
@@ -341,15 +401,7 @@ export function TeamOnboardingWizard({
       <button
         type="submit"
         disabled={submitting}
-        style={{
-          padding: "0.65rem 1.25rem",
-          borderRadius: 8,
-          border: "none",
-          background: "var(--accent, #2563eb)",
-          color: "#fff",
-          fontWeight: 600,
-          cursor: "pointer",
-        }}
+        className="cursor-pointer rounded-lg border-0 bg-blue-600 px-5 py-2.5 font-semibold text-neutral-100 hover:bg-blue-500"
       >
         {submitting ? dict["team.creating"] : dict["team.submitCreate"]}
       </button>

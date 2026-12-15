@@ -329,6 +329,16 @@ const SOFT_FROZEN_FEATURES = [
   'advanced_routing',
 ]
 
+/**
+ * F1-B Gate 2 staging flag (PLAN.md v2.3 §3.2 · §5.1).
+ * Default `"1"` (enforced): preserves 100% of existing billing behavior.
+ * `"0"`: `dev` staging keeps `billing_status: "active"` and `monthly_cost: 0`
+ * even with 2+ seats so no contradictory `grace` warning is shown.
+ */
+export function isTeamBillingEnforced(): boolean {
+  return process.env.NAIA_TEAM_BILLING_ENFORCE !== '0'
+}
+
 export function computeTeamMonthlyCreditCost(opts: {
   plan: string
   extraSeats?: number
@@ -561,7 +571,7 @@ function getPresetSeedTemplate(preset: TeamPreset): PresetSeedTemplate {
           { handle: 'base', name: '기본', indexBody: baseIndex },
           {
             handle: 'marketing',
-            name: '마케팅',
+            name: '마케팅·운영',
             indexBody: (teamName) =>
               `# ${teamName} 마케팅 문서함\n\n- 캠페인 브리프, 콘텐츠 캘린더, 성과 리포트를 이곳에 정리합니다.\n`,
           },
@@ -1398,8 +1408,13 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
       }
     }
 
-    const nextStatus: TeamMemberStatus =
-      tenant.billing_status === 'soft_frozen' || existingMember?.status === 'read_only' ? 'read_only' : 'active'
+    // F1-B: Gate 2 `dev` staging (NAIA_TEAM_BILLING_ENFORCE=0) keeps accepted
+    // members `active`; default preserves the existing soft-freeze evaluation.
+    const nextStatus: TeamMemberStatus = !isTeamBillingEnforced()
+      ? 'active'
+      : tenant.billing_status === 'soft_frozen' || existingMember?.status === 'read_only'
+        ? 'read_only'
+        : 'active'
 
     db.exec('BEGIN IMMEDIATE')
     try {
@@ -1504,7 +1519,9 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
   app.get('/:slug/billing', async (req) => {
     const slug = normalizeSlug((req.params as any)?.slug)
     const { tenant: row } = assertTeamMember(req, slug)
-    const monthlyCost = computeTenantMonthlyCost(row)
+    // F1-B: Gate 2 `dev` staging (NAIA_TEAM_BILLING_ENFORCE=0) keeps
+    // `active` / 0 even with 2+ seats; default preserves existing behavior.
+    const monthlyCost = isTeamBillingEnforced() ? computeTenantMonthlyCost(row) : 0
     const creditBalance = Number(row.credit_balance ?? 0)
     const graceStartedAt = row.grace_started_at === null || row.grace_started_at === undefined ? null : Number(row.grace_started_at)
     const evaluated = evaluateTeamBillingState({

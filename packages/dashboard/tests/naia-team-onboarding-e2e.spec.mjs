@@ -322,6 +322,39 @@ with sync_playwright() as p:
     assert overflow <= 1, f"Mobile horizontal overflow detected: {overflow}px"
     log(f"   Mobile 390x844 verified (overflow={overflow}px)")
 
+    # 8. Hydrated F1-B Gate 2 disabled controls click check: 0 network requests & 0 console/page errors
+    log("8. Verifying clicking all [data-feature-gate='disabled'] controls triggers 0 network requests and 0 console errors")
+    gate_pages = [
+        f"{base_url}/team/new",
+        f"{base_url}/shell/team?team=freshcorp",
+        f"{base_url}/team/freshcorp",
+        f"{base_url}/messages/groups",
+    ]
+    for url in gate_pages:
+        ceo_page.goto(url, wait_until="load", timeout=45000)
+        if url.endswith("/team/freshcorp"):
+            ceo_page.locator('[data-testid="team-settings-toggle"]').wait_for(state="visible", timeout=20000)
+            ceo_page.locator('[data-testid="team-settings-toggle"]').click()
+            ceo_page.locator('[data-testid="team-tier3-harness-card"]').wait_for(state="visible", timeout=20000)
+        ceo_page.wait_for_timeout(400)
+        reqs = []
+        on_req = lambda r: reqs.append(f"{r.method} {r.url}")
+        ceo_page.on("request", on_req)
+        disabled_gates = ceo_page.locator('[data-feature-gate="disabled"]')
+        count = disabled_gates.count()
+        assert count > 0, f"Expected disabled feature gates on {url}"
+        for idx in range(count):
+            gate = disabled_gates.nth(idx)
+            gate.scroll_into_view_if_needed()
+            gate.click(force=True)
+            inner = gate.locator("button, input, select, textarea, a")
+            for j in range(inner.count()):
+                inner.nth(j).click(force=True)
+        ceo_page.wait_for_timeout(300)
+        ceo_page.remove_listener("request", on_req)
+        assert len(reqs) == 0, f"Disabled feature gate click on {url} triggered network requests: {reqs}"
+    log("   Disabled feature-gate click check passed (0 requests, 0 errors)")
+
     ceo_ctx.close()
     staff_ctx.close()
     mob_ctx.close()

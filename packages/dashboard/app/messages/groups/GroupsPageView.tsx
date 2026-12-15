@@ -19,6 +19,11 @@ import {
   type MessengerGroupMember,
   type MessengerGroupVisibility,
 } from "../messenger"
+import {
+  TEAM_FEATURE_DISABLED_CLASS,
+  resolveTeamFeatureGates,
+  type TeamFeatureGates,
+} from "../../team/featureGates"
 
 export interface GroupsPageViewProps {
   initialGroups?: MessengerGroup[]
@@ -45,6 +50,8 @@ export interface GroupsPageViewProps {
   onDeleteGroup?: (groupId: string) => Promise<void>
   onAddMember?: (groupId: string, member: MessengerGroupMember) => Promise<void>
   onRemoveMember?: (groupId: string, memberId: string, memberKind: "human" | "agent") => Promise<void>
+  /** F1-B: optional Gate 3 unlocks for testing. Defaults keep Gate 2 `disabled` gray UI. */
+  featureGates?: Partial<TeamFeatureGates>
 }
 
 export function GroupsPageView({
@@ -57,7 +64,9 @@ export function GroupsPageView({
   onDeleteGroup,
   onAddMember,
   onRemoveMember,
+  featureGates,
 }: GroupsPageViewProps) {
+  const gates = resolveTeamFeatureGates(featureGates)
   const t = useT()
   const teamSlug = useTeamSlug()
   const f = useCallback(
@@ -374,6 +383,62 @@ export function GroupsPageView({
               </button>
             </div>
           </form>
+        </section>
+
+        <section
+          data-testid="groups-page-integrations"
+          className="grid grid-cols-1 gap-4 sm:grid-cols-2"
+        >
+          <fieldset
+            disabled={!gates.groupStorageBinding}
+            data-testid="group-storage-binding"
+            data-feature-gate={gates.groupStorageBinding ? undefined : "disabled"}
+            data-feature-id="groupStorageBinding"
+            aria-describedby="group-storage-binding-desc"
+            className={`rounded-xl border p-4 ${gates.groupStorageBinding ? "border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900/60" : TEAM_FEATURE_DISABLED_CLASS}`}
+            style={{ margin: 0 }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <strong className="text-sm font-semibold">{t("team.groupStorageTitle")}</strong>
+              {gates.groupStorageBinding ? null : (
+                <span className="rounded-full bg-neutral-800 px-2 py-0.5 text-[11px] font-bold text-neutral-400">
+                  {t("team.readySoon")}
+                </span>
+              )}
+            </div>
+            <p id="group-storage-binding-desc" className="mt-1 text-xs">
+              {t("team.groupStorageDesc")}
+            </p>
+            <label className="mt-2 inline-flex items-center gap-2 text-xs font-medium">
+              <input type="checkbox" className="h-3.5 w-3.5 rounded" />
+              <span>{t("team.groupStorageTitle")}</span>
+            </label>
+          </fieldset>
+          <fieldset
+            disabled={!gates.groupSkillBinding}
+            data-testid="group-skill-binding"
+            data-feature-gate={gates.groupSkillBinding ? undefined : "disabled"}
+            data-feature-id="groupSkillBinding"
+            aria-describedby="group-skill-binding-desc"
+            className={`rounded-xl border p-4 ${gates.groupSkillBinding ? "border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900/60" : TEAM_FEATURE_DISABLED_CLASS}`}
+            style={{ margin: 0 }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <strong className="text-sm font-semibold">{t("team.groupSkillTitle")}</strong>
+              {gates.groupSkillBinding ? null : (
+                <span className="rounded-full bg-neutral-800 px-2 py-0.5 text-[11px] font-bold text-neutral-400">
+                  {t("team.readySoon")}
+                </span>
+              )}
+            </div>
+            <p id="group-skill-binding-desc" className="mt-1 text-xs">
+              {t("team.groupSkillDesc")}
+            </p>
+            <label className="mt-2 inline-flex items-center gap-2 text-xs font-medium">
+              <input type="checkbox" role="switch" className="h-3.5 w-3.5 rounded" />
+              <span>{t("team.groupSkillTitle")}</span>
+            </label>
+          </fieldset>
         </section>
 
         <section data-testid="groups-page-list" className="space-y-4">

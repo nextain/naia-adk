@@ -411,3 +411,23 @@ describe("TeamWorkspaceShell (/team/[slug] admin settings toggle)", () => {
     assert.ok(newTeamLinkMatch[0].includes("shrink-0"), "/team/new link must include shrink-0")
   })
 })
+
+describe("TeamOnboardingWizard F1-B gates (appended, existing assertions untouched)", () => {
+  it("default disables on-prem radio with Tier 3 badge and unlocks via featureGates", () => {
+    const locked = render(<TeamOnboardingWizard locale="ko" />)
+    assert.ok(locked.includes('data-feature-gate="disabled"'))
+    assert.ok(locked.includes('data-feature-id="onpremServerMode"'))
+    assert.ok(locked.includes("준비 중 · Tier 3"))
+    assert.ok(locked.includes('data-testid="team-create-form"'))
+
+    const unlocked = render(
+      <TeamOnboardingWizard
+        locale="ko"
+        featureGates={{ onpremServerMode: true, pairingExecution: true }}
+      />,
+    )
+    assert.ok(!unlocked.includes('data-feature-gate="disabled"'))
+    assert.ok(unlocked.includes('data-testid="team-create-form"'))
+    assert.ok(unlocked.includes("24시간 팀 서버 (온프레미스)"))
+  })
+})
