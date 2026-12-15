@@ -3573,3 +3573,59 @@ describe("Approval code no-accumulate (section-scoped + negation-safe)", () => {
     )
   })
 })
+
+describe("Reaction picker viewport clamping (computeReactionPickerPosition)", () => {
+  it("clamps trigger near right edge on 390px mobile viewport", async () => {
+    const { computeReactionPickerPosition } = await import("./messenger.ts")
+    const pos = computeReactionPickerPosition({
+      triggerRect: { left: 340, right: 360, top: 500, bottom: 520 },
+      pickerWidth: 256,
+      pickerHeight: 280,
+      viewportWidth: 390,
+      viewportHeight: 844,
+    })
+    assert.ok(pos.left + 256 <= 390 - 8, `right edge inside viewport: left=${pos.left}`)
+    assert.ok(pos.left >= 8, `left edge inside viewport: left=${pos.left}`)
+    assert.equal(pos.placement, "above")
+  })
+
+  it("clamps trigger near left edge to margin", async () => {
+    const { computeReactionPickerPosition } = await import("./messenger.ts")
+    const pos = computeReactionPickerPosition({
+      triggerRect: { left: 4, right: 24, top: 500, bottom: 520 },
+      pickerWidth: 256,
+      pickerHeight: 280,
+      viewportWidth: 390,
+      viewportHeight: 844,
+    })
+    assert.equal(pos.left, 8)
+  })
+
+  it("flips below when trigger is near the top edge", async () => {
+    const { computeReactionPickerPosition } = await import("./messenger.ts")
+    const pos = computeReactionPickerPosition({
+      triggerRect: { left: 40, right: 60, top: 40, bottom: 60 },
+      pickerWidth: 256,
+      pickerHeight: 280,
+      viewportWidth: 390,
+      viewportHeight: 844,
+    })
+    assert.equal(pos.placement, "below")
+    assert.ok(pos.top >= 8, `top inside viewport: top=${pos.top}`)
+    assert.ok(pos.top + 280 <= 844 - 8, `bottom inside viewport: top=${pos.top}`)
+  })
+
+  it("clamps oversized picker (3xl) within narrow viewport", async () => {
+    const { computeReactionPickerPosition } = await import("./messenger.ts")
+    const pos = computeReactionPickerPosition({
+      triggerRect: { left: 300, right: 320, top: 400, bottom: 420 },
+      pickerWidth: 384,
+      pickerHeight: 420,
+      viewportWidth: 360,
+      viewportHeight: 740,
+    })
+    assert.ok(pos.left >= 8, `left edge inside viewport: left=${pos.left}`)
+    assert.ok(pos.left + Math.min(384, 360 - 16) <= 360 - 8, `right edge inside viewport: left=${pos.left}`)
+    assert.ok(pos.top >= 8 && pos.top <= 740 - 8, `top inside viewport: top=${pos.top}`)
+  })
+})

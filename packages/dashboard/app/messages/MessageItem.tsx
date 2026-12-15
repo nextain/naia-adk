@@ -1,6 +1,7 @@
 "use client"
 
-import React, { useEffect, useRef, useState } from "react"
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { createPortal } from "react-dom"
 import { CalendarPlus, Check, Copy, CornerDownRight, Download, FileText, MessageSquare, Paperclip, Pencil, Pin, PinOff, SmilePlus, Square, Trash2, Volume2, X } from "lucide-react"
 import { copyTextToClipboard } from "../docs/clipboard"
 import { speechLangForLocale } from "./Composer"
@@ -11,6 +12,7 @@ import {
   approvalCodeMatches,
   attachmentHref,
   authorLabel,
+  computeReactionPickerPosition,
   messageAuthorLabel,
   docLinkKey,
   extractApprovalCodesFromBody,
@@ -221,6 +223,8 @@ function Avatar({ id, kind, avatar }: { id: string; kind: "human" | "agent"; ava
   return <ActorAvatar id={id} kind={kind} avatar={avatar} size="md" testId="msg-avatar" />
 }
 
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect
+
 export function ReactionBar({
   message,
   onReact,
@@ -234,7 +238,132 @@ export function ReactionBar({
   const t = useT()
   const S = getMessengerStrings(locale)
   const [picker, setPicker] = useState(initialPickerOpen)
+  const [mounted, setMounted] = useState(false)
+  const [pos, setPos] = useState<{ left: number; top: number; placement: "above" | "below" } | null>(null)
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const pickerRef = useRef<HTMLDivElement | null>(null)
   const shown = message.reactions.filter((r) => r.count > 0)
+
+  useEffect(() => {
+    setMounted(true)
+  }, [])
+
+  useIsomorphicLayoutEffect(() => {
+    if (!picker) {
+      setPos(null)
+      return
+    }
+    if (typeof window === "undefined") return
+    const update = () => {
+      const trigger = triggerRef.current
+      if (!trigger) return
+      const r = trigger.getBoundingClientRect()
+      const el = pickerRef.current
+      const pickerWidth = el?.offsetWidth || 256
+      const pickerHeight = el?.offsetHeight || 280
+      setPos(
+        computeReactionPickerPosition({
+          triggerRect: { left: r.left, right: r.right, top: r.top, bottom: r.bottom },
+          pickerWidth,
+          pickerHeight,
+          viewportWidth: window.innerWidth,
+          viewportHeight: window.innerHeight,
+        }),
+      )
+    }
+    update()
+    window.addEventListener("resize", update)
+    document.addEventListener("scroll", update, true)
+    return () => {
+      window.removeEventListener("resize", update)
+      document.removeEventListener("scroll", update, true)
+    }
+  }, [picker])
+
+  useEffect(() => {
+    if (!picker) return
+    if (typeof window === "undefined" || typeof document === "undefined") return
+    const onPointer = (e: Event) => {
+      const target = e.target as Node | null
+      if (!target) return
+      if (pickerRef.current?.contains(target)) return
+      if (triggerRef.current?.contains(target)) return
+      setPicker(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPicker(false)
+    }
+    document.addEventListener("pointerdown", onPointer)
+    document.addEventListener("mousedown", onPointer)
+    document.addEventListener("keydown", onKey)
+    return () => {
+      document.removeEventListener("pointerdown", onPointer)
+      document.removeEventListener("mousedown", onPointer)
+      document.removeEventListener("keydown", onKey)
+    }
+  }, [picker])
+
+  const pickerInner = (
+    <>
+      <div>
+        <div className="mb-1 px-1 text-[10px] font-semibold uppercase tracking-wide text-neutral-400">
+          {t("msg.reactionSectionWork")}
+        </div>
+        <div className="grid grid-cols-4 gap-1">
+          {WORK_REACTIONS.map((opt) => {
+            const label = locale === "en" ? opt.labelEn : opt.labelKo
+            return (
+              <button
+                key={opt.emoji}
+                type="button"
+                role="menuitem"
+                title={`${opt.emoji} ${label}`}
+                aria-label={`${opt.emoji} ${label}`}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setPicker(false)
+                  onReact?.(message, opt.emoji)
+                }}
+                className="flex flex-col items-center justify-center rounded-md px-1 py-1 hover:bg-neutral-800 transition-colors"
+              >
+                <span className="text-base leading-none">{opt.emoji}</span>
+                <span className="mt-0.5 max-w-full truncate text-[10px] text-neutral-400">{label}</span>
+              </button>
+            )
+          })}
+        </div>
+      </div>
+      <div className="border-t border-neutral-800 pt-1.5">
+        <div className="mb-1 px-1 text-[10px] font-semibold uppercase tracking-wide text-neutral-400">
+          {t("msg.reactionSectionTeam")}
+        </div>
+        <div className="flex gap-1">
+          {TEAM_REACTIONS.map((opt) => {
+            const label = locale === "en" ? opt.labelEn : opt.labelKo
+            return (
+              <button
+                key={opt.emoji}
+                type="button"
+                role="menuitem"
+                title={`${opt.emoji} ${label}`}
+                aria-label={`${opt.emoji} ${label}`}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setPicker(false)
+                  onReact?.(message, opt.emoji)
+                }}
+                className="w-8 h-8 rounded-md text-base hover:bg-neutral-800 transition-colors"
+              >
+                {opt.emoji}
+              </button>
+            )
+          })}
+        </div>
+      </div>
+    </>
+  )
+
+  const usePortal = mounted && typeof document !== "undefined"
   return (
     <div className="flex flex-wrap items-center gap-1" data-testid="msg-reactions">
       {shown.map((r) => (
@@ -255,74 +384,54 @@ export function ReactionBar({
       ))}
       <div className="relative">
         <button
+          ref={triggerRef}
           type="button"
           data-testid="msg-reaction-add"
           aria-label={S.pickReaction}
           aria-expanded={picker}
-          onClick={() => setPicker((v) => !v)}
+          onClick={(e) => {
+            e.stopPropagation()
+            setPicker((v) => !v)
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
           className={`p-1 rounded-full text-neutral-500 hover:text-neutral-200 hover:bg-neutral-900 transition-colors ${
             shown.length ? "" : "opacity-0 group-hover:opacity-100 focus:opacity-100 max-sm:opacity-100"
           }`}
         >
           <SmilePlus className="w-3.5 h-3.5" />
         </button>
-        {picker && (
-          <div role="menu" data-testid="msg-reaction-picker" className="absolute z-20 left-0 bottom-full mb-1 w-64 rounded-lg border border-neutral-800 bg-neutral-950 p-2 shadow-xl space-y-2">
-            <div>
-              <div className="mb-1 px-1 text-[10px] font-semibold uppercase tracking-wide text-neutral-400">
-                {t("msg.reactionSectionWork")}
-              </div>
-              <div className="grid grid-cols-4 gap-1">
-                {WORK_REACTIONS.map((opt) => {
-                  const label = locale === "en" ? opt.labelEn : opt.labelKo
-                  return (
-                    <button
-                      key={opt.emoji}
-                      type="button"
-                      role="menuitem"
-                      title={`${opt.emoji} ${label}`}
-                      aria-label={`${opt.emoji} ${label}`}
-                      onClick={() => {
-                        setPicker(false)
-                        onReact?.(message, opt.emoji)
-                      }}
-                      className="flex flex-col items-center justify-center rounded-md px-1 py-1 hover:bg-neutral-800 transition-colors"
-                    >
-                      <span className="text-base leading-none">{opt.emoji}</span>
-                      <span className="mt-0.5 max-w-full truncate text-[10px] text-neutral-400">{label}</span>
-                    </button>
-                  )
-                })}
-              </div>
+        {picker &&
+          (usePortal ? (
+            createPortal(
+              <div
+                ref={pickerRef}
+                role="menu"
+                data-testid="msg-reaction-picker"
+                data-placement={pos?.placement ?? "above"}
+                className="fixed z-50 w-64 max-w-[calc(100vw-16px)] rounded-lg border border-neutral-800 bg-neutral-950 p-2 shadow-xl space-y-2"
+                style={pos ? { left: pos.left, top: pos.top } : { left: 8, top: 8, visibility: "hidden" as const }}
+                onClick={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
+              >
+                {pickerInner}
+              </div>,
+              document.body,
+            )
+          ) : (
+            <div
+              ref={pickerRef}
+              role="menu"
+              data-testid="msg-reaction-picker"
+              className="absolute z-20 left-0 bottom-full mb-1 w-64 max-w-[calc(100vw-16px)] rounded-lg border border-neutral-800 bg-neutral-950 p-2 shadow-xl space-y-2"
+              onClick={(e) => e.stopPropagation()}
+              onPointerDown={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              {pickerInner}
             </div>
-            <div className="border-t border-neutral-800 pt-1.5">
-              <div className="mb-1 px-1 text-[10px] font-semibold uppercase tracking-wide text-neutral-400">
-                {t("msg.reactionSectionTeam")}
-              </div>
-              <div className="flex gap-1">
-                {TEAM_REACTIONS.map((opt) => {
-                  const label = locale === "en" ? opt.labelEn : opt.labelKo
-                  return (
-                    <button
-                      key={opt.emoji}
-                      type="button"
-                      role="menuitem"
-                      title={`${opt.emoji} ${label}`}
-                      aria-label={`${opt.emoji} ${label}`}
-                      onClick={() => {
-                        setPicker(false)
-                        onReact?.(message, opt.emoji)
-                      }}
-                      className="w-8 h-8 rounded-md text-base hover:bg-neutral-800 transition-colors"
-                    >
-                      {opt.emoji}
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-          </div>
-        )}
+          ))}
       </div>
     </div>
   )

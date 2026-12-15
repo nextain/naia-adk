@@ -185,6 +185,50 @@ export const REACTION_EMOJIS = [
   ...TEAM_REACTIONS.map((r) => r.emoji),
 ] as const
 
+export interface ReactionPickerTriggerRect {
+  left: number
+  right: number
+  top: number
+  bottom: number
+}
+
+export interface ReactionPickerPositionInput {
+  triggerRect: ReactionPickerTriggerRect
+  pickerWidth: number
+  pickerHeight: number
+  viewportWidth: number
+  viewportHeight: number
+  margin?: number
+  gap?: number
+}
+
+export interface ReactionPickerPosition {
+  left: number
+  top: number
+  placement: "above" | "below"
+}
+
+/**
+ * Viewport-clamped position for the emoji reaction picker.
+ * Pure helper (no DOM access) so it stays unit-testable on the server.
+ */
+export function computeReactionPickerPosition(input: ReactionPickerPositionInput): ReactionPickerPosition {
+  const margin = input.margin ?? 8
+  const gap = input.gap ?? 6
+  const viewportWidth = Math.max(1, input.viewportWidth)
+  const viewportHeight = Math.max(1, input.viewportHeight)
+  const effectiveWidth = Math.max(0, Math.min(input.pickerWidth, viewportWidth - margin * 2))
+  const effectiveHeight = Math.max(0, Math.min(input.pickerHeight, viewportHeight - margin * 2))
+  const left = Math.max(margin, Math.min(input.triggerRect.left, viewportWidth - effectiveWidth - margin))
+  const aboveTop = input.triggerRect.top - input.pickerHeight - gap
+  if (aboveTop >= margin) {
+    return { left, top: aboveTop, placement: "above" }
+  }
+  const belowTop = input.triggerRect.bottom + gap
+  const clampedBelow = Math.min(belowTop, viewportHeight - effectiveHeight - margin)
+  return { left, top: Math.max(margin, clampedBelow), placement: "below" }
+}
+
 // @부를 수 있는 역할(약속의 깨움 대상). 서버의 NAIA_MESSENGER_ROLES 를 /roles 로 받아 바꾼다.
 export interface MentionRole {
   id: string
