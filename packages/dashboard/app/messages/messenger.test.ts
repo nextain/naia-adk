@@ -3641,3 +3641,48 @@ describe("Reaction picker viewport clamping (computeReactionPickerPosition)", ()
     assert.ok(pos.top >= 8 && pos.top <= 740 - 8, `top inside viewport: top=${pos.top}`)
   })
 })
+
+describe("7-pack item 6: duplicate assistant-peer DMs dedupe to one pinned entry", () => {
+  it("canonical dm:<viewer>:<peer> wins and duplicates leave otherDms", async () => {
+    const mod = (await import("./messenger.ts")) as Record<string, unknown>
+    const partitionSidebarDms = mod.partitionSidebarDms as (
+      dmChannels: Array<{ id: string; name: string; kind: "dm"; unread: number }>,
+      pinnedAssistantId: string | null | undefined,
+      viewerId?: string | null,
+      roles?: Array<{ id: string; label: string }>,
+    ) => { pinnedDm: { id: string } | null; otherDms: Array<{ id: string }> }
+    const roles = [
+      { id: "alpha", label: "알파" },
+      { id: "jina", label: "지나" },
+    ]
+    const dms = [
+      { id: "dm:90bfef", name: "luke · alpha", kind: "dm" as const, unread: 5 },
+      { id: "dm:luke:alpha", name: "luke · alpha", kind: "dm" as const, unread: 0 },
+      { id: "dm:777", name: "luke · jina", kind: "dm" as const, unread: 1 },
+    ]
+    const partitioned = partitionSidebarDms(dms, "alpha", "luke", roles)
+    assert.equal(partitioned.pinnedDm?.id, "dm:luke:alpha")
+    assert.deepEqual(
+      partitioned.otherDms.map((d) => d.id),
+      ["dm:777"],
+    )
+  })
+
+  it("without a canonical id the higher-unread duplicate pins first", async () => {
+    const mod = (await import("./messenger.ts")) as Record<string, unknown>
+    const partitionSidebarDms = mod.partitionSidebarDms as (
+      dmChannels: Array<{ id: string; name: string; kind: "dm"; unread: number }>,
+      pinnedAssistantId: string | null | undefined,
+      viewerId?: string | null,
+      roles?: Array<{ id: string; label: string }>,
+    ) => { pinnedDm: { id: string } | null; otherDms: Array<{ id: string }> }
+    const roles = [{ id: "alpha", label: "알파" }]
+    const dms = [
+      { id: "dm:aaa", name: "luke · alpha", kind: "dm" as const, unread: 0 },
+      { id: "dm:bbb", name: "luke · alpha", kind: "dm" as const, unread: 3 },
+    ]
+    const partitioned = partitionSidebarDms(dms, "alpha", "luke", roles)
+    assert.equal(partitioned.pinnedDm?.id, "dm:bbb")
+    assert.deepEqual(partitioned.otherDms.map((d) => d.id), [])
+  })
+})

@@ -749,6 +749,29 @@ function dmMatchesAssistantId(
   return tokens.includes(norm)
 }
 
+export function pickPinnedAssistantDm(
+  matches: readonly Channel[],
+  assistantId: string,
+  viewerId?: string | null,
+): Channel | null {
+  if (matches.length === 0) return null
+  const normTarget = assistantId.trim().toLowerCase()
+  const viewerLower = (viewerId ?? "").trim().toLowerCase()
+  // Canonical room id (`dm:<viewer>:<peer>`) wins over legacy/hash duplicates.
+  if (viewerLower) {
+    const canonical = matches.find((ch) => ch.id.trim().toLowerCase() === `dm:${viewerLower}:${normTarget}`)
+    if (canonical) return canonical
+  }
+  // Higher activity (unread) wins over an empty duplicate; otherwise first.
+  let best = matches[0]!
+  for (const ch of matches) {
+    const chUnread = typeof ch.unread === "number" ? ch.unread : 0
+    const bestUnread = typeof best.unread === "number" ? best.unread : 0
+    if (chUnread > bestUnread) best = ch
+  }
+  return best
+}
+
 export function partitionSidebarDms(
   dmChannels: readonly Channel[],
   pinnedAssistantId: string | null | undefined,
@@ -759,15 +782,15 @@ export function partitionSidebarDms(
   if (!target) {
     return { pinnedDm: null, otherDms: [...dmChannels] }
   }
-  let pinnedDm: Channel | null = null
-  const otherDms: Channel[] = []
-  for (const ch of dmChannels) {
-    if (!pinnedDm && dmMatchesAssistantId(ch, target, viewerId, roles)) {
-      pinnedDm = ch
-    } else {
-      otherDms.push(ch)
-    }
+  const matches = dmChannels.filter((ch) => dmMatchesAssistantId(ch, target, viewerId, roles))
+  if (matches.length === 0) {
+    return { pinnedDm: null, otherDms: [...dmChannels] }
   }
+  const pinnedDm = pickPinnedAssistantDm(matches, target, viewerId)
+  const matchedIds = new Set(matches.map((ch) => ch.id))
+  // Suppress every duplicate assistant-peer channel so the same assistant
+  // never renders in both `비서 AI` and `개인 대화`.
+  const otherDms = dmChannels.filter((ch) => !matchedIds.has(ch.id))
   return { pinnedDm, otherDms }
 }
 

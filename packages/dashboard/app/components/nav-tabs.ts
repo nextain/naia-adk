@@ -67,7 +67,7 @@ export function visibleTopNavTabs(
   return topNavTabs(locale).filter(tab => (tab.id !== "messages" || hasMessenger !== false) && (tab.id !== "ax-messenger" || hasAxMessenger === true))
 }
 
-export type SettingsMenuNavLinkId = "groups" | "docs" | "schedule" | "decisions" | "work" | "ax-messenger"
+export type SettingsMenuNavLinkId = "groups" | "docs" | "schedule" | "decisions" | "work" | "external-agents" | "ax-messenger"
 
 export interface SettingsMenuNavLinkItem {
   id: SettingsMenuNavLinkId
@@ -84,6 +84,7 @@ const SETTINGS_MENU_LABELS: Record<Locale, Record<SettingsMenuNavLinkId, string>
     schedule: "일정",
     decisions: "결정",
     work: "작업",
+    "external-agents": "외부 에이전트",
     "ax-messenger": "Matrix 대화",
   },
   en: {
@@ -92,6 +93,7 @@ const SETTINGS_MENU_LABELS: Record<Locale, Record<SettingsMenuNavLinkId, string>
     schedule: "Schedule",
     decisions: "Decisions",
     work: "Work",
+    "external-agents": "External Agents",
     "ax-messenger": "Matrix Chat",
   },
 }
@@ -108,6 +110,7 @@ export function settingsMenuNavLinks(
     { id: "schedule", label: labels.schedule, href: "/schedule", requiresBoard: false },
     { id: "decisions", label: labels.decisions, href: "/decisions", requiresBoard: false },
     { id: "work", label: labels.work, href: "/work", requiresBoard: true, disabled: hasBoard === false },
+    { id: "external-agents", label: labels["external-agents"], href: "/settings/external-agents", requiresBoard: false },
   ]
   if (hasAxMessenger === true) {
     links.push({ id: "ax-messenger", label: labels["ax-messenger"], href: "/ax/messenger", requiresBoard: false })

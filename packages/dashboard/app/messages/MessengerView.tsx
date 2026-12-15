@@ -42,7 +42,7 @@ import {
   type SpeechSynthesisLike,
 } from "./voice-session"
 import { DocPreview } from "./DocPreview"
-import { WorkspaceDrawer, type WorkspaceTab } from "./WorkspaceDrawer"
+import { WorkspaceDrawer, notifyWorkspaceDecisionsChanged, type WorkspaceTab } from "./WorkspaceDrawer"
 import { DecisionsDrawer } from "../decisions/DecisionsDrawer.tsx"
 import { fetchDecisions } from "../decisions/decisions-client.ts"
 import { ActorAvatar, MessageItem, areMessageItemPropsEqual } from "./MessageItem"
@@ -2949,6 +2949,9 @@ export function MessengerView({
       if (type === "message" || type === "approval") {
         void refreshDecisionsCount()
       }
+      if (type === "approval") {
+        notifyWorkspaceDecisionsChanged()
+      }
       if (type === "avatar_updated") {
         applyAvatarUpdate(data as MessengerAvatar)
         return
@@ -3230,6 +3233,7 @@ export function MessengerView({
 
   const decide = async (m: Message, decision: "approve" | "reject", code?: string) => {
     await decideApproval(m.id, decision, f, code)
+    notifyWorkspaceDecisionsChanged()
     setState((s) => ({
       ...s,
       messages: {

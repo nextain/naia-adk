@@ -162,6 +162,15 @@ export interface WorkspaceWorkLiveThread {
   source?: string
 }
 
+export interface WorkspaceWorkResultLink {
+  kind?: string | null
+  label?: string | null
+  displayPath?: string | null
+  href?: string | null
+  source?: string | null
+  path?: string | null
+}
+
 export interface WorkspaceWorkItem {
   id: string
   title: string
@@ -172,6 +181,13 @@ export interface WorkspaceWorkItem {
   group_id?: string | null
   group?: string | null
   owner?: string | null
+  note?: string | null
+  quote?: string | null
+  sourceUrl?: string | null
+  resultLinks?: WorkspaceWorkResultLink[] | null
+  humanAction?: string | null
+  createdAt?: string | null
+  updatedAt?: string | null
   workerName?: string | null
   activeWorkerName?: string | null
   scheduleType?: "once" | "ongoing" | "recurring" | "undecided"
@@ -184,6 +200,14 @@ export interface WorkspaceWorkItem {
 
 export function workItemIsInProgress(item: Pick<WorkspaceWorkItem, "status">): boolean {
   return item.status === "open" || item.status === "in_progress" || item.status === "review_pending" || item.status === "interrupted"
+}
+
+export interface WorkspaceWorkGroupSummary {
+  total: number
+  inProgress: number
+  pending: number
+  interrupted: number
+  done: number
 }
 
 export interface WorkspaceWorkSnapshot {
@@ -210,6 +234,7 @@ export interface WorkspaceWorkSnapshot {
     done: number
     dropped: number
     processing: number
+    byGroup: Record<string, WorkspaceWorkGroupSummary> | null
   } | null
 }
 
@@ -774,6 +799,7 @@ export function parsePortalLedgerSnapshot(
       done?: number
       dropped?: number
       processing?: number
+      byGroup?: Record<string, { total?: number; inProgress?: number; pending?: number; interrupted?: number; done?: number } | null> | null
     }
   } | null | undefined,
 ): WorkspaceWorkSnapshot {
@@ -794,6 +820,23 @@ export function parsePortalLedgerSnapshot(
           startedAt: null,
         }))
   const rawSummary = json?.summary
+  const numOr = (value: unknown, fallback: number): number => (typeof value === "number" ? value : fallback)
+  const parseByGroup = (raw: unknown): Record<string, WorkspaceWorkGroupSummary> | null => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+    const out: Record<string, WorkspaceWorkGroupSummary> = {}
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+      if (!key || value === null || typeof value !== "object" || Array.isArray(value)) continue
+      const rec = value as Record<string, unknown>
+      out[key] = {
+        total: numOr(rec.total, 0),
+        inProgress: numOr(rec.inProgress, 0),
+        pending: numOr(rec.pending, 0),
+        interrupted: numOr(rec.interrupted, 0),
+        done: numOr(rec.done, 0),
+      }
+    }
+    return Object.keys(out).length > 0 ? out : null
+  }
   const summary =
     rawSummary && typeof rawSummary === "object"
       ? {
@@ -808,6 +851,7 @@ export function parsePortalLedgerSnapshot(
           done: typeof rawSummary.done === "number" ? rawSummary.done : 0,
           dropped: typeof rawSummary.dropped === "number" ? rawSummary.dropped : 0,
           processing: typeof rawSummary.processing === "number" ? rawSummary.processing : liveThreads.length,
+          byGroup: parseByGroup((rawSummary as { byGroup?: unknown }).byGroup),
         }
       : null
   const activeSubagents =
@@ -1313,6 +1357,166 @@ export function summarizeWorkspaceWork(items: WorkspaceWorkItem[]): {
   }
 }
 
+// Server `summary.byGroup` buckets (`GET /api/portal/ledger`) keyed by group:
+// `{ total, inProgress, pending, interrupted, done }`. Sorted by total desc,
+// then key asc, so chip counts sum to `summary.total` 1:1.
+export function summarizeWorkspaceWorkByGroup(
+  byGroup: Record<string, WorkspaceWorkGroupSummary> | null | undefined,
+): Array<{ key: string; total: number; inProgress: number; pending: number; interrupted: number; done: number }> {
+  if (!byGroup || typeof byGroup !== "object") return []
+  return Object.entries(byGroup)
+    .filter(([key, value]) => typeof key === "string" && key.length > 0 && value !== null && typeof value === "object")
+    .map(([key, value]) => ({
+      key,
+      total: typeof value.total === "number" ? value.total : 0,
+      inProgress: typeof value.inProgress === "number" ? value.inProgress : 0,
+      pending: typeof value.pending === "number" ? value.pending : 0,
+      interrupted: typeof value.interrupted === "number" ? value.interrupted : 0,
+      done: typeof value.done === "number" ? value.done : 0,
+    }))
+    .sort((a, b) => b.total - a.total || a.key.localeCompare(b.key))
+}
+
+// Known agent role id -> localized owner badge label. Falls back to the raw
+// role id (or generic Agent/에이전트 when empty).
+export function workspaceAgentRoleLabel(role: string | null | undefined, locale: Locale = "ko"): string {
+  const id = (role ?? "").trim()
+  if (!id) return locale === "en" ? "Agent" : "에이전트"
+  const ko: Record<string, string> = {
+    minho: "민호",
+    jina: "지나",
+    alpha: "알파",
+    naia: "나이아",
+    muse: "뮤즈",
+    "muse-ext": "뮤즈",
+  }
+  const en: Record<string, string> = {
+    minho: "Minho",
+    jina: "Jina",
+    alpha: "Alpha",
+    naia: "Naia",
+    muse: "Muse",
+    "muse-ext": "Muse",
+  }
+  const map = locale === "en" ? en : ko
+  return map[id.toLowerCase()] ?? id
+}
+
+// Safe href allowlist for work-card evidence links: http(s) or site-relative.
+export function isSafeWorkspaceWorkLink(href: string | null | undefined): boolean {
+  if (!href) return false
+  const value = href.trim()
+  return value.startsWith("/") || /^https?:\/\//i.test(value)
+}
+
+// Clipboard write with `execCommand` fallback for headless/non-secure origins.
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // fall through to the legacy path below
+  }
+  try {
+    if (typeof document === "undefined") return false
+    const textarea = document.createElement("textarea")
+    textarea.value = text
+    textarea.setAttribute("readonly", "")
+    textarea.style.position = "fixed"
+    textarea.style.opacity = "0"
+    document.body.appendChild(textarea)
+    textarea.select()
+    const ok = typeof document.execCommand === "function" ? document.execCommand("copy") : false
+    document.body.removeChild(textarea)
+    return ok
+  } catch {
+    return false
+  }
+}
+
+// Mention-ready portal URL for a docs folder or document.
+export function buildWorkspaceDocsCopyLink(origin: string, source: string, path: string): string {
+  const cleanOrigin = (origin || "").replace(/\/+$/, "")
+  const q = new URLSearchParams({ source })
+  if (path) q.set("path", path)
+  return `${cleanOrigin}/docs?${q.toString()}`
+}
+
+// Broadcast by MessengerView after an approval SSE event or an inline
+// approve/reject decision so the open WorkspaceDrawer 결재 tab refreshes.
+export const WORKSPACE_DECISIONS_CHANGED_EVENT = "naia:decisions-changed"
+
+export function notifyWorkspaceDecisionsChanged(): void {
+  try {
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent(WORKSPACE_DECISIONS_CHANGED_EVENT))
+    }
+  } catch {
+    // never break approval flows on event dispatch
+  }
+}
+
+export async function loadWorkspaceDecisions(
+  fetchFn: typeof fetch = fetch,
+): Promise<{ items: WorkspaceDecisionItem[] }> {
+  const res = await fetchFn("/api/portal/decisions", { cache: "no-store" })
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  const json = (await res.json()) as { pending?: WorkspaceDecisionItem[]; history?: WorkspaceDecisionItem[] }
+  const pending = Array.isArray(json?.pending) ? json.pending : []
+  const history = Array.isArray(json?.history) ? json.history.slice(0, 10) : []
+  return { items: [...pending, ...history] }
+}
+
+// 1-click docs link copy with inline feedback. `getLink` runs on click only
+// so server-side rendering stays free of `window`.
+export function DocsCopyLinkButton({
+  getLink,
+  label,
+  copiedLabel,
+}: {
+  getLink: () => string
+  label: string
+  copiedLabel: string
+}) {
+  const [copied, setCopied] = useState(false)
+  const timerRef = useRef<number | null>(null)
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null && typeof window !== "undefined") window.clearTimeout(timerRef.current)
+    },
+    [],
+  )
+  return (
+    <span className="inline-flex items-center gap-1 shrink-0">
+      <button
+        type="button"
+        data-testid="workspace-docs-copy-link-btn"
+        title={label}
+        onClick={async () => {
+          const ok = await copyTextToClipboard(getLink())
+          if (!ok) return
+          setCopied(true)
+          if (timerRef.current !== null && typeof window !== "undefined") window.clearTimeout(timerRef.current)
+          if (typeof window !== "undefined") {
+            timerRef.current = window.setTimeout(() => setCopied(false), 1800)
+          }
+        }}
+        className="inline-flex items-center gap-1 rounded border border-neutral-800 bg-neutral-900/70 px-1.5 py-0.5 text-[11px] text-neutral-300 hover:bg-neutral-800 hover:text-white transition-colors"
+      >
+        <span aria-hidden="true">⧉</span>
+        <span>{label}</span>
+      </button>
+      {copied && (
+        <span data-testid="workspace-docs-copy-link-copied" role="status" className="text-[11px] text-emerald-300">
+          {copiedLabel}
+        </span>
+      )}
+    </span>
+  )
+}
+
 function monthRange(year: number, monthIndex0: number): { from: string; to: string; ym: string } {
   const mm = String(monthIndex0 + 1).padStart(2, "0")
   const lastDay = new Date(Date.UTC(year, monthIndex0 + 1, 0)).getUTCDate()
@@ -1462,11 +1666,13 @@ export function WorkspaceDrawer({
   const [workRoles, setWorkRoles] = useState<string[]>([])
   const [workServerSummary, setWorkServerSummary] = useState<WorkspaceWorkSnapshot["summary"]>(null)
   const [workStatus, setWorkStatus] = useState<"idle" | "loading" | "ready" | "error">(initialData?.work ? "ready" : "idle")
-  const [workStatusFilter, setWorkStatusFilter] = useState<"all" | "inProgress" | "pending" | "done">("all")
+  const [workStatusFilter, setWorkStatusFilter] = useState<"all" | "inProgress" | "pending" | "done" | "interrupted">("all")
   const [workGroupFilter, setWorkGroupFilter] = useState<string | null>(null)
   const [workAddOpen, setWorkAddOpen] = useState(false)
   const [workAddTitle, setWorkAddTitle] = useState("")
+  const [workAddNote, setWorkAddNote] = useState("")
   const [workAddResultLinks, setWorkAddResultLinks] = useState("")
+  const [expandedWorkIds, setExpandedWorkIds] = useState<ReadonlySet<string>>(new Set())
   const [workAddRole, setWorkAddRole] = useState("")
   const [workAddScope, setWorkAddScope] = useState<"personal" | "agent" | "group">("agent")
   const [workAddType, setWorkAddType] = useState<"once" | "ongoing" | "recurring" | "undecided">("once")
@@ -1480,6 +1686,9 @@ export function WorkspaceDrawer({
 
   const [scheduleReloadTick, setScheduleReloadTick] = useState(0)
   const personalRevisionRef = useRef<string | null>(null)
+  const [scheduleAgentFilter, setScheduleAgentFilter] = useState<string | null>(null)
+  const [decisionsReloadTick, setDecisionsReloadTick] = useState(0)
+  const decisionsLastRefreshRef = useRef(0)
   const [schedAddOpen, setSchedAddOpen] = useState(false)
   const [schedAddTitle, setSchedAddTitle] = useState("")
   const [schedAddScope, setSchedAddScope] = useState<"personal" | "agent" | "group">("personal")
@@ -1497,7 +1706,6 @@ export function WorkspaceDrawer({
   const scheduleLoadedMonthRef = useRef<string | null>(
     initialData?.schedule ? monthRange(calMonth.year, calMonth.monthIndex0).ym : null,
   )
-  const decisionsStartedRef = useRef(Boolean(initialData?.decisions))
   const workStartedRef = useRef(Boolean(initialData?.work))
 
   const loadFolder = useCallback(
@@ -1682,31 +1890,44 @@ export function WorkspaceDrawer({
     }
   }, [tab, fetchFn, calMonth.year, calMonth.monthIndex0, scheduleReloadTick])
 
-  useEffect(() => {
-    if (tab !== "decisions" || decisionsStartedRef.current) return
-    decisionsStartedRef.current = true
-    let alive = true
-    let settled = false
-    setDecisionsStatus("loading")
-    fetchFn("/api/portal/decisions", { cache: "no-store" })
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
-      .then((json: { pending?: WorkspaceDecisionItem[]; history?: WorkspaceDecisionItem[] }) => {
-        settled = true
-        if (!alive) return
-        const pending = Array.isArray(json?.pending) ? json.pending : []
-        const history = Array.isArray(json?.history) ? json.history.slice(0, 10) : []
-        setDecisionItems([...pending, ...history])
-        setDecisionsStatus("ready")
-      })
-      .catch(() => {
-        settled = true
-        if (alive) setDecisionsStatus("error")
-      })
-    return () => {
-      alive = false
-      if (!settled) decisionsStartedRef.current = false
+  // 결재 탭은 들어올 때마다 새로고침한다. 이미 목록이 있으면 로딩 문구를
+  // 깜빡이지 않고 백그라운드로 갱신한다 (page reload 불필요).
+  const reloadDecisions = useCallback(async () => {
+    setDecisionsStatus((prev) => (prev === "ready" ? prev : "loading"))
+    decisionsLastRefreshRef.current = Date.now()
+    try {
+      const { items } = await loadWorkspaceDecisions(fetchFn)
+      setDecisionItems(items)
+      setDecisionsStatus("ready")
+    } catch {
+      setDecisionsStatus((prev) => (prev === "ready" ? prev : "error"))
     }
-  }, [tab, fetchFn])
+  }, [fetchFn])
+
+  useEffect(() => {
+    if (tab !== "decisions") return
+    void reloadDecisions()
+  }, [tab, decisionsReloadTick, reloadDecisions])
+
+  // 승인/반려/의견/철회 이벤트 + 창 포커스 복귀 시 결재 목록을 새로고침한다.
+  useEffect(() => {
+    if (typeof window === "undefined") return
+    const onChanged = () => {
+      void reloadDecisions()
+    }
+    const onFocus = () => {
+      if (Date.now() - decisionsLastRefreshRef.current < 2000) return
+      void reloadDecisions()
+    }
+    window.addEventListener(WORKSPACE_DECISIONS_CHANGED_EVENT, onChanged)
+    window.addEventListener("focus", onFocus)
+    document.addEventListener("visibilitychange", onFocus)
+    return () => {
+      window.removeEventListener(WORKSPACE_DECISIONS_CHANGED_EVENT, onChanged)
+      window.removeEventListener("focus", onFocus)
+      document.removeEventListener("visibilitychange", onFocus)
+    }
+  }, [reloadDecisions])
 
   const toggleWorkPanel = useCallback(() => {
     setWorkPanelOpen((prev) => {
@@ -2172,6 +2393,17 @@ export function WorkspaceDrawer({
                         )
                       })}
                     </ol>
+                    <DocsCopyLinkButton
+                      getLink={() =>
+                        buildWorkspaceDocsCopyLink(
+                          typeof window === "undefined" ? "" : window.location.origin,
+                          drilldown.sourceId,
+                          drilldown.path,
+                        )
+                      }
+                      label={t("msg.wsDocsCopyLink")}
+                      copiedLabel={t("msg.wsDocsCopied")}
+                    />
                   </nav>
                   {folders.length === 0 && files.length === 0 && (
                     <p className="text-xs text-neutral-500">{t("msg.wsDocsEmpty")}</p>
@@ -2366,6 +2598,17 @@ export function WorkspaceDrawer({
                     )
                   })}
                 </ol>
+                <DocsCopyLinkButton
+                  getLink={() =>
+                    buildWorkspaceDocsCopyLink(
+                      typeof window === "undefined" ? "" : window.location.origin,
+                      docsState.source,
+                      docsState.path,
+                    )
+                  }
+                  label={t("msg.wsDocsCopyLink")}
+                  copiedLabel={t("msg.wsDocsCopied")}
+                />
               </nav>
             )
           })()}
@@ -2611,6 +2854,20 @@ export function WorkspaceDrawer({
                   {selectedDocLabel}
                 </span>
               )}
+              {selectedDocKey && (
+                <DocsCopyLinkButton
+                  getLink={() => {
+                    const m = /^\/d\/([^/]+)\/(.*)$/.exec(selectedDocKey ?? "")
+                    return buildWorkspaceDocsCopyLink(
+                      typeof window === "undefined" ? "" : window.location.origin,
+                      m?.[1] ?? "",
+                      m?.[2] ?? "",
+                    )
+                  }}
+                  label={t("msg.wsDocsCopyLink")}
+                  copiedLabel={t("msg.wsDocsCopied")}
+                />
+              )}
             </div>
             <div className="min-h-0 flex-1">
               <DocPreview
@@ -2629,7 +2886,21 @@ export function WorkspaceDrawer({
           docsExplorerPane
         ) : tab === "schedule" ? (
           (() => {
-            const visibleScheduleItems = filterWorkspaceScheduleByLayers(scheduleItems, scheduleLayers)
+            const layerVisibleScheduleItems = filterWorkspaceScheduleByLayers(scheduleItems, scheduleLayers)
+            const agentRoles = Array.from(
+              new Set(
+                scheduleItems
+                  .filter((item) => classifyWorkspaceScheduleKind(item) === "agent" && Boolean((item.role ?? "").trim()))
+                  .map((item) => (item.role ?? "").trim()),
+              ),
+            ).sort((a, b) => a.localeCompare(b))
+            const effectiveAgentFilter =
+              scheduleAgentFilter && agentRoles.includes(scheduleAgentFilter) ? scheduleAgentFilter : null
+            const visibleScheduleItems = effectiveAgentFilter
+              ? layerVisibleScheduleItems.filter(
+                  (item) => classifyWorkspaceScheduleKind(item) === "agent" && (item.role ?? "").trim() === effectiveAgentFilter,
+                )
+              : layerVisibleScheduleItems
             const grid = buildCalendarMonthGrid(calMonth.year, calMonth.monthIndex0)
             const gridFrom = grid[0]?.dateStr
             const gridTo = grid[grid.length - 1]?.dateStr
@@ -2657,21 +2928,32 @@ export function WorkspaceDrawer({
               const kind = classifyWorkspaceScheduleKind(item)
               const style = SCHEDULE_KIND_STYLES[kind]
               const dateLabel = formatScheduleDateLabel(item)
+              const ownerRole = kind === "agent" && item.role ? workspaceAgentRoleLabel(item.role, locale) : ""
               return (
                 <li
                   key={item.id}
                   data-schedule-kind={kind}
+                  data-schedule-role={kind === "agent" && item.role ? item.role : undefined}
                   className="flex items-start justify-between gap-2 rounded-md border border-neutral-800/80 bg-neutral-900/40 px-2.5 py-2"
                 >
                   <div className="flex min-w-0 flex-1 items-start gap-2">
                     <span
                       data-testid={`schedule-kind-icon-${kind}`}
-                      title={kindLabel(kind)}
+                      title={ownerRole ? `${kindLabel(kind)} · ${ownerRole}` : kindLabel(kind)}
                       className={`mt-0.5 inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium shrink-0 ${style.badge}`}
                     >
                       {renderScheduleKindIcon(kind, "w-3 h-3 shrink-0")}
-                      <span>{kindLabel(kind)}</span>
+                      <span>{ownerRole ? `${kindLabel(kind)} · ${ownerRole}` : kindLabel(kind)}</span>
                     </span>
+                    {ownerRole && (
+                      <span
+                        data-testid="workspace-schedule-agent-role"
+                        title={item.role}
+                        className="mt-0.5 inline-flex items-center rounded-full bg-violet-900/70 px-1.5 py-0.5 text-[10px] font-semibold text-violet-100 shrink-0"
+                      >
+                        {ownerRole}
+                      </span>
+                    )}
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-xs font-medium text-neutral-100">{item.title}</div>
                       <div className="mt-0.5 text-[11px] text-neutral-400">{dateLabel}</div>
@@ -2815,6 +3097,43 @@ export function WorkspaceDrawer({
                     <span>{locale === "en" ? "Add" : "일정 등록"}</span>
                   </button>
                 </div>
+
+                {scheduleLayers.agent && agentRoles.length > 0 && (
+                  <div data-testid="workspace-schedule-agent-filters" className="flex flex-wrap gap-1">
+                    <button
+                      type="button"
+                      data-testid="workspace-schedule-agent-filter-all"
+                      aria-pressed={effectiveAgentFilter === null}
+                      onClick={() => setScheduleAgentFilter(null)}
+                      className={`rounded-full px-2 py-0.5 text-[11px] ${
+                        effectiveAgentFilter === null
+                          ? "bg-violet-700 text-white"
+                          : "bg-neutral-900 text-neutral-400 hover:text-neutral-200"
+                      }`}
+                    >
+                      {locale === "en" ? "All" : "전체"}
+                    </button>
+                    {agentRoles.map((role) => {
+                      const active = effectiveAgentFilter === role
+                      return (
+                        <button
+                          key={role}
+                          type="button"
+                          data-testid={`workspace-schedule-agent-filter-${role}`}
+                          aria-pressed={active}
+                          onClick={() => setScheduleAgentFilter((prev) => (prev === role ? null : role))}
+                          className={`rounded-full px-2 py-0.5 text-[11px] ${
+                            active
+                              ? "bg-violet-700 text-white"
+                              : "bg-neutral-900 text-neutral-300 hover:bg-neutral-800"
+                          }`}
+                        >
+                          {workspaceAgentRoleLabel(role, locale)}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
 
                 {schedAddOpen && (
                   <form
@@ -3153,6 +3472,17 @@ export function WorkspaceDrawer({
           })()
         ) : tab === "decisions" ? (
           <div className="p-3 space-y-2">
+            <div className="flex items-center justify-end">
+              <button
+                type="button"
+                data-testid="workspace-decisions-refresh"
+                onClick={() => setDecisionsReloadTick((n) => n + 1)}
+                className="inline-flex items-center gap-1 rounded border border-neutral-800 px-2 py-0.5 text-[11px] text-neutral-300 hover:border-neutral-600 hover:text-white"
+              >
+                <span aria-hidden="true">↻</span>
+                <span>{t("msg.wsDecisionsRefresh")}</span>
+              </button>
+            </div>
             {decisionsStatus === "loading" && <p className="text-xs text-neutral-400">{t("msg.wsLoading")}</p>}
             {decisionsStatus === "error" && <p className="text-xs text-red-300">{t("msg.wsError")}</p>}
             {decisionsStatus === "ready" && decisionItems.length === 0 && (
@@ -3194,6 +3524,18 @@ export function WorkspaceDrawer({
         ) : (
           (() => {
             const localSummary = summarizeWorkspaceWork(workItems)
+            // Server `summary.byGroup` (full ledger roll-up) beats the 40-item
+            // slice: chip counts sum to `summary.total` 1:1. With a status
+            // filter active the chip shows that bucket so counts stay coherent.
+            const serverGroups = summarizeWorkspaceWorkByGroup(workServerSummary?.byGroup)
+            const groupCountFor = (g: { total: number; inProgress: number; pending: number; done: number }): number =>
+              workStatusFilter === "inProgress"
+                ? g.inProgress
+                : workStatusFilter === "pending"
+                  ? g.pending
+                  : workStatusFilter === "done"
+                    ? g.done
+                    : g.total
             const summary = {
               total: workServerSummary ? workServerSummary.total : localSummary.total,
               inProgress: workServerSummary
@@ -3202,11 +3544,18 @@ export function WorkspaceDrawer({
               pending: workServerSummary
                 ? workServerSummary.waiting + workServerSummary.waiting_human + workServerSummary.escalated_human
                 : localSummary.pending,
+              interrupted: workServerSummary
+                ? workServerSummary.interrupted
+                : workItems.filter((item) => item.status === "interrupted").length,
               done: workServerSummary ? workServerSummary.done + workServerSummary.dropped : localSummary.done,
-              groups: localSummary.groups,
+              groups: serverGroups.length > 0
+                ? serverGroups.map((g) => ({ key: g.key, count: groupCountFor(g) }))
+                : localSummary.groups,
             }
             const filteredWork = workItems.filter((item) => {
-              if (workStatusFilter !== "all" && classifyWorkStatus(item.status) !== workStatusFilter) {
+              if (workStatusFilter === "interrupted") {
+                if (item.status !== "interrupted") return false
+              } else if (workStatusFilter !== "all" && classifyWorkStatus(item.status) !== workStatusFilter) {
                 return false
               }
               if (workGroupFilter && resolveWorkGroupKey(item) !== workGroupFilter) {
@@ -3215,7 +3564,7 @@ export function WorkspaceDrawer({
               return true
             })
             const statusCards: Array<{
-              key: "all" | "inProgress" | "pending" | "done"
+              key: "all" | "inProgress" | "pending" | "done" | "interrupted"
               label: string
               count: number
               tone: string
@@ -3223,6 +3572,7 @@ export function WorkspaceDrawer({
               { key: "all", label: t("msg.wsWorkTotal"), count: summary.total, tone: "text-neutral-100" },
               { key: "inProgress", label: t("msg.wsWorkInProgress"), count: summary.inProgress, tone: "text-blue-300" },
               { key: "pending", label: t("msg.wsWorkPending"), count: summary.pending, tone: "text-amber-300" },
+              { key: "interrupted", label: t("msg.wsWorkInterrupted"), count: summary.interrupted, tone: "text-orange-300" },
               { key: "done", label: t("msg.wsWorkDone"), count: summary.done, tone: "text-emerald-300" },
             ]
             const scheduleTypeTag = (st: WorkspaceWorkItem["scheduleType"]) => {
@@ -3278,7 +3628,7 @@ export function WorkspaceDrawer({
                 />
 
                 <div data-testid="workspace-work-dashboard" className="space-y-2">
-                  <div className="grid grid-cols-4 gap-1.5">
+                  <div className="grid grid-cols-5 gap-1.5">
                     {statusCards.map((card) => {
                       const active = workStatusFilter === card.key
                       return (
@@ -3372,12 +3722,14 @@ export function WorkspaceDrawer({
                       setWorkAddError(null)
                       try {
                         const resultLinks = workAddResultLinks.split(/\r?\n/).map((value) => value.trim()).filter(Boolean)
+                        const note = workAddNote.trim()
                         const res = await fetchFn("/api/portal/ledger", {
                           method: "POST",
                           headers: { "content-type": "application/json", "Idempotency-Key": makeClientRequestId("work") },
                           body: JSON.stringify({
                             role: targetRole,
                             title,
+                            ...(note ? { note } : {}),
                             resultLinks,
                             scheduleScope: workAddScope,
                             scheduleType: workAddType,
@@ -3390,6 +3742,7 @@ export function WorkspaceDrawer({
                         })
                         if (!res.ok) throw new Error(`HTTP ${res.status}`)
                         setWorkAddTitle("")
+                        setWorkAddNote("")
                         setWorkAddResultLinks("")
                         setWorkAddOpen(false)
                         workStartedRef.current = false
@@ -3408,6 +3761,15 @@ export function WorkspaceDrawer({
                       value={workAddTitle}
                       onChange={(e) => setWorkAddTitle(e.target.value)}
                       placeholder={locale === "en" ? "Work card title" : "작업 카드 제목"}
+                      className="w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-100"
+                    />
+                    <textarea
+                      aria-label={t("msg.wsWorkNoteLabel")}
+                      data-testid="workspace-work-add-note"
+                      value={workAddNote}
+                      onChange={(e) => setWorkAddNote(e.target.value)}
+                      placeholder={t("msg.wsWorkNotePlaceholder")}
+                      rows={2}
                       className="w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-100"
                     />
                     <textarea
@@ -3503,13 +3865,35 @@ export function WorkspaceDrawer({
                     const groupLabel = resolveWorkGroupKey(item)
                     const isRecurringOrOngoing = item.scheduleType === "recurring" || item.scheduleType === "ongoing"
                     const mutKey = `${item.role}:${item.id}`
+                    const cardId = item.id
+                    const expanded = expandedWorkIds.has(cardId)
+                    const notePreview = (item.note || item.quote || "").trim()
+                    const evidenceLinks = (item.resultLinks ?? []).filter((link) => isSafeWorkspaceWorkLink(link?.href))
                     return (
                       <li
                         key={mutKey}
-                        className="flex items-start justify-between gap-2 rounded-md border border-neutral-800/80 bg-neutral-900/40 px-2.5 py-2"
+                        className="rounded-md border border-neutral-800/80 bg-neutral-900/40 px-2.5 py-2"
                       >
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-xs font-medium text-neutral-100">{item.title}</div>
+                        <div className="flex items-start justify-between gap-2">
+                        <button
+                          type="button"
+                          data-testid={`workspace-work-card-toggle-${cardId}`}
+                          aria-expanded={expanded}
+                          title={expanded ? t("msg.wsWorkHideDetails") : t("msg.wsWorkShowDetails")}
+                          onClick={() =>
+                            setExpandedWorkIds((prev) => {
+                              const next = new Set(prev)
+                              if (next.has(cardId)) next.delete(cardId)
+                              else next.add(cardId)
+                              return next
+                            })
+                          }
+                          className="min-w-0 flex-1 text-left"
+                        >
+                          <div className="line-clamp-2 text-xs font-medium text-neutral-100">{item.title}</div>
+                          {notePreview && (
+                            <div className="mt-0.5 line-clamp-2 text-[11px] text-neutral-400">{notePreview}</div>
+                          )}
                           <div className="mt-1 flex flex-wrap items-center gap-1.5">
                             {groupLabel && (
                               <span className="rounded bg-blue-950 px-1.5 py-0.5 text-[10px] font-medium text-blue-200">
@@ -3551,8 +3935,8 @@ export function WorkspaceDrawer({
                               </span>
                             )}
                           </div>
-                        </div>
-                        <div className="flex items-center gap-1 shrink-0">
+                        </button>
+                        <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
                           {isRecurringOrOngoing && (item.status === "waiting" || item.status === "open" || item.status === "in_progress") && (
                             <button
                               type="button"
@@ -3582,6 +3966,48 @@ export function WorkspaceDrawer({
                             </button>
                           )}
                         </div>
+                        </div>
+                        {expanded && (
+                          <div
+                            data-testid={`workspace-work-card-detail-${cardId}`}
+                            className="mt-2 space-y-1.5 border-t border-neutral-800/70 pt-2 text-[11px] text-neutral-300"
+                          >
+                            <div className="text-xs font-medium text-neutral-100">{item.title}</div>
+                            {item.note && <div className="whitespace-pre-wrap text-neutral-200">{item.note}</div>}
+                            {item.quote && (
+                              <blockquote className="border-l-2 border-neutral-700 pl-2 text-neutral-400">{item.quote}</blockquote>
+                            )}
+                            {item.humanAction && (
+                              <div><span className="text-neutral-500">{locale === "en" ? "Action needed: " : "필요한 조치: "}</span>{item.humanAction}</div>
+                            )}
+                            {item.sourceUrl && isSafeWorkspaceWorkLink(item.sourceUrl) && (
+                              <div>
+                                <a href={item.sourceUrl} target="_blank" rel="noreferrer" className="text-blue-300 underline break-all">
+                                  {item.sourceUrl}
+                                </a>
+                              </div>
+                            )}
+                            {evidenceLinks.length > 0 && (
+                              <ul className="space-y-0.5">
+                                {evidenceLinks.map((link, idx) => (
+                                  <li key={idx}>
+                                    <a href={link.href ?? "#"} target="_blank" rel="noreferrer" className="text-blue-300 underline break-all">
+                                      {link.label || link.displayPath || link.href}
+                                    </a>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                            {(item.createdAt || item.updatedAt || item.dueDate || item.due) && (
+                              <div className="text-[10px] text-neutral-500">
+                                {[item.createdAt ? `${locale === "en" ? "created " : "생성 "}${item.createdAt}` : "",
+                                  item.updatedAt ? `${locale === "en" ? "updated " : "수정 "}${item.updatedAt}` : "",
+                                  (item.dueDate || item.due) ? `${locale === "en" ? "due " : "기한 "}${item.dueDate || item.due}` : ""]
+                                  .filter(Boolean).join(" · ")}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </li>
                     )
                   })}
