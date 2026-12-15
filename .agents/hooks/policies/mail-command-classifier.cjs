@@ -25,8 +25,7 @@
 const fs = require("fs");
 const path = require("path");
 const { fileURLToPath } = require("url");
-const { shellClauses } = require("../../../.claude/hooks/lib/git-command-parser.js");
-const { effectiveCommands } = require("../../../.claude/hooks/lib/effective-argv.js");
+const { shellClauses, effectiveCommands } = require("../../../.claude/hooks/lib/effective-argv.js");
 const { NODE_VALUE_FLAGS: SHARED_NODE_VALUE_FLAGS } = require("../core/pipe-payload-helpers.cjs");
 
 const APPROVAL_FLAGS = new Set(["--ax", "--discord", "--receipt"]);
@@ -36,7 +35,15 @@ const ALLOWED_NON_SEND_SUBS = new Set(["draft", "request", "preview", "status"])
 const READ_ONLY = /^(?:cat|head|tail|less|more|rg|grep|find|ls|stat|wc|git)$/;
 const NODE_INTERPRETER = /^(?:node|nodejs|tsx|bun|deno|ts-node)(?:\.exe)?$/i;
 const PYTHON_INTERPRETER = /^python(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i;
-const INTERPRETER = /^(?:node|nodejs|tsx|bun|deno|ts-node|python[\d.]*|bash|sh|zsh|dash|perl|ruby|pwsh|powershell)(?:\.exe)?$/i;
+const POSIX_SHELL = /^(?:bash|sh|zsh|dash|ksh)(?:\.exe)?$/i;
+const PHP_INTERPRETER = /^php(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i;
+const INTERPRETER = /^(?:node|nodejs|tsx|bun|deno|ts-node|python[\d.]*|php[\d.]*|bash|sh|zsh|dash|ksh|perl|ruby|pwsh|powershell)(?:\.exe)?$/i;
+const SHELL_EXT_RE = /\.(?:sh|bash|zsh|dash|ksh)$/i;
+const SHELL_SHEBANG_RE = /^#!.*\b(?:sh|bash|zsh|dash|ksh)\b/i;
+const NON_SHELL_EXT_RE = /\.(?:php\d*|rb|pl|pm|ps1|psm1|psd1|py|pyw|[cm]?js|[cm]?ts|json|ya?ml|xml|html?|css|md|txt|sql|ini|conf|cfg|env)$/i;
+const DIRECT_SCRIPT_EXT_RE = /\.(?:sh|bash|zsh|dash|ksh|py|pyw|[cm]?js|[cm]?ts|php\d*|rb|pl|ps1)$/i;
+const WRAPPER_SUBCOMMAND_RE = /^(?:bash|sh|zsh|dash|ksh|node|nodejs|tsx|bun|deno|ts-node|python(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|perl|ruby|pwsh|powershell|curl|az|gcloud|sendmail|msmtp|ssmtp|swaks|nodemailer|env|timeout|sudo|nohup|setsid|flock|xargs|exec|command)(?:\.exe)?$/i;
+const OPAQUE_MAIL_HINT_RE = /\b(?:mail[-_]?(?:send|script|sender)|send[-_]?mail|smtp|sendmail|msmtp|ssmtp|swaks|nodemailer|smtplib|graph\.microsoft\.com|press-release)\b|\bsend(?:-cloud)?\.js\b|\b(?:NODE_OPTIONS|PYTHONSTARTUP)\b/i;
 const SEND_RE = /\bsendMail\b|\bsend_mail\b|\bsmtps?:\/\/|--mail-(?:from|rcpt)\b|\b(?:msmtp|ssmtp)\b|\bsmtplib\b|\bnodemailer\b|smtp\.office365\b|\b(?:sendmail|swaks)\b|\bsmtp(?:lib)?\s*\.\s*(?:send|SMTP)|\.(?:send_message|sendmail)\s*\(|\/(?:messages\/[^\s'"`]+\/)?(?:send|reply|replyAll|forward|createReply|createReplyAll|createForward)(?:[/?'"`\s]|$)|\.(?:reply|replyAll|forward|createReply|createReplyAll|createForward)\s*\(/i;
 
 const PYTHON_BLOCKED_MAIL_MODULE_RE = /^(?:smtplib|smtpd|aiosmtplib|yagmail|redmail|email\.smtp)(?:\.|$)/i;
@@ -1927,6 +1934,542 @@ function inspectInterpreter(tokens, { isNode, assigns, shellEnv, clause, cwd, se
 		}
 	}
 
+	if ((parsed.script || parsed.moduleName !== null) && parsed.argsAfterScript.length > 0) {
+		const wrappedHit = inspectWrappedSubcommand(parsed.argsAfterScript, { cwd, seen, depth });
+		if (wrappedHit) return wrappedHit;
+	}
+
+	return null;
+}
+
+/**
+ * Strip unquoted `#` shell comments so comment text alone does not trigger opaque or shell-script checks.
+ */
+function stripShellComments(text) {
+	if (typeof text !== "string" || !text.includes("#")) return String(text || "");
+	let out = "";
+	let quote = "";
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i];
+		if (quote === "'") {
+			out += ch;
+			if (ch === "'") quote = "";
+			continue;
+		}
+		if (ch === "\\" && i + 1 < text.length) {
+			out += ch + text[i + 1];
+			i += 1;
+			continue;
+		}
+		if (quote === '"') {
+			out += ch;
+			if (ch === '"') quote = "";
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			quote = ch;
+			out += ch;
+			continue;
+		}
+		if (ch === "#" && (i === 0 || /[ \t\r\n;|&()]/.test(text[i - 1]))) {
+			while (i < text.length && text[i] !== "\n") i += 1;
+			if (i < text.length && text[i] === "\n") out += "\n";
+			continue;
+		}
+		out += ch;
+	}
+	return out;
+}
+
+/**
+ * Focused mail-signal detector used to scope `entry.opaque` fail-closed blocks
+ * to clauses/scripts that actually exhibit mail-related indicators.
+ */
+function hasOpaqueMailSignal(text) {
+	if (typeof text !== "string" || !text.trim()) return false;
+	const cleaned = stripShellComments(text);
+	return SEND_RE.test(cleaned)
+		|| CHILD_MAIL_SEND_RE.test(cleaned)
+		|| CHILD_GCLOUD_JOB_RE.test(cleaned)
+		|| CHILD_GCLOUD_SCHED_RE.test(cleaned)
+		|| OPAQUE_MAIL_HINT_RE.test(cleaned);
+}
+
+/**
+ * Scan non-shell script or inline code content (PHP, Ruby, Perl, PowerShell, etc.)
+ * without feeding non-bash source code into the bash shell parser.
+ */
+function scanNonShellContent(content) {
+	if (typeof content !== "string" || !content) return null;
+	if (SEND_RE.test(content)) {
+		return "[Harness] 실행 스크립트 내부의 직접 메일 발송(sendMail/SMTP)을 차단합니다.";
+	}
+	if (CHILD_MAIL_SEND_RE.test(content)) {
+		return "[Harness] 실행 스크립트 내부에서 mail-send.mjs 를 간접 호출할 수 없습니다. 정식 node CLI로만 실행하십시오.";
+	}
+	if (
+		(CHILD_LEGACY_SEND_RE.test(content) && !/--test-only\b/.test(content))
+		|| CHILD_GCLOUD_JOB_RE.test(content)
+		|| CHILD_GCLOUD_SCHED_RE.test(content)
+	) {
+		return "[Harness] 실행 스크립트 내부의 외부 이메일 발송(기존 보도자료 직접 발송)을 차단합니다.";
+	}
+	return null;
+}
+
+function shellQuoteArg(arg) {
+	return `'${String(arg).replace(/'/g, "'\\''")}'`;
+}
+
+function readShebangHead(filePath) {
+	const fd = fs.openSync(filePath, "r");
+	const head = Buffer.alloc(128);
+	try {
+		const bytesRead = fs.readSync(fd, head, 0, head.length, 0);
+		return head.slice(0, bytesRead).toString("utf8").split("\n")[0];
+	} finally {
+		fs.closeSync(fd);
+	}
+}
+
+/**
+ * Strip PHP comments (`//...`, `#...`, `/*...*\/`) while preserving single/double-quoted strings
+ * and PHP 8 `#[...]` attributes.
+ */
+function stripPhpComments(source) {
+	const s = String(source || "");
+	const len = s.length;
+	let out = "";
+	let i = 0;
+
+	while (i < len) {
+		const ch = s[i];
+
+		// Single-quoted string literal `'...'`
+		if (ch === "'") {
+			out += ch;
+			i += 1;
+			while (i < len) {
+				const c = s[i];
+				if (c === "\\" && i + 1 < len && (s[i + 1] === "'" || s[i + 1] === "\\")) {
+					out += c + s[i + 1];
+					i += 2;
+					continue;
+				}
+				out += c;
+				i += 1;
+				if (c === "'") break;
+			}
+			continue;
+		}
+
+		// Double-quoted string literal `"..."`
+		if (ch === '"') {
+			out += ch;
+			i += 1;
+			while (i < len) {
+				const c = s[i];
+				if (c === "\\" && i + 1 < len) {
+					out += c + s[i + 1];
+					i += 2;
+					continue;
+				}
+				out += c;
+				i += 1;
+				if (c === '"') break;
+			}
+			continue;
+		}
+
+		// Block comment `/*...*/`
+		if (ch === "/" && s[i + 1] === "*") {
+			i += 2;
+			let hadNewline = false;
+			while (i < len && !(s[i] === "*" && s[i + 1] === "/")) {
+				if (s[i] === "\n") hadNewline = true;
+				i += 1;
+			}
+			if (i < len) i += 2;
+			out += hadNewline ? "\n" : " ";
+			continue;
+		}
+
+		// Line comment `//...` or `#...` (excluding PHP 8 attribute `#[...]`)
+		if ((ch === "/" && s[i + 1] === "/") || (ch === "#" && s[i + 1] !== "[")) {
+			i += ch === "/" ? 2 : 1;
+			while (i < len && s[i] !== "\n") {
+				if (s[i] === "?" && s[i + 1] === ">") break;
+				i += 1;
+			}
+			continue;
+		}
+
+		out += ch;
+		i += 1;
+	}
+	return out;
+}
+
+/**
+ * Scan PHP code after stripping PHP comments:
+ * runs `scanNonShellContent()` and blocks global PHP `mail(...)` / `\mail(...)` calls
+ * while allowing `wp_mail(...)`, `$obj->mail(...)`, `Cls::mail(...)`, and `function mail(...)`.
+ */
+function scanPhpContent(content) {
+	if (typeof content !== "string" || !content) return null;
+	const stripped = stripPhpComments(content);
+	const baseHit = scanNonShellContent(stripped);
+	if (baseHit) return baseHit;
+	const normalized = stripped.replace(/\bfunction\s+mail\s*\(/gi, "function _decl(");
+	if (/(?:^|[^\w$>.:\-])\\?mail\s*\(/i.test(normalized)) {
+		return "[Harness] 실행 스크립트 내부의 직접 메일 발송(PHP mail())을 차단합니다.";
+	}
+	return null;
+}
+
+/**
+ * Read and scan a PHP file on disk.
+ * When `failClosedMissing` is true (e.g. `auto_prepend_file` / `auto_append_file`),
+ * missing or non-regular files fail closed.
+ */
+function scanPhpFile(file, seen, { failClosedMissing = false } = {}) {
+	const st = safeStat(file);
+	if (st.status === "error" || st.status === "other") {
+		return "[Harness] 실행 스크립트를 읽을 수 없어 안전하게 차단합니다.";
+	}
+	if (st.status !== "file") {
+		if (failClosedMissing) {
+			return "[Harness] PHP 사전/사후 실행 파일을 찾을 수 없어 안전하게 차단합니다.";
+		}
+		return null;
+	}
+	if (seen.has(file)) return null;
+	if (st.stat.size > MAX_SCRIPT_BYTES) {
+		return "[Harness] 실행 스크립트 검사 크기 한도(1MB)를 초과했습니다.";
+	}
+	seen.add(file);
+	let rawBuf;
+	try {
+		rawBuf = fs.readFileSync(file);
+	} catch {
+		return "[Harness] 실행 스크립트 읽기에 실패했습니다.";
+	}
+	if (rawBuf.includes(0)) {
+		return "[Harness] 바이너리 실행 스크립트는 검사할 수 없어 안전하게 차단합니다.";
+	}
+	return scanPhpContent(rawBuf.toString("utf8"));
+}
+
+function isExecutableSubcommandHead(head, cwd) {
+	if (!head || head.startsWith("-") || /\s/.test(head)) {
+		return { isSubCommand: false, error: null };
+	}
+	if (WRAPPER_SUBCOMMAND_RE.test(path.basename(head))) {
+		return { isSubCommand: true, error: null };
+	}
+	const resolvedHead = path.resolve(cwd, head);
+	const st = safeStat(resolvedHead);
+	if (st.status === "file") {
+		if (DIRECT_SCRIPT_EXT_RE.test(resolvedHead) || (st.stat.mode & 0o111) !== 0) {
+			return { isSubCommand: true, error: null };
+		}
+		try {
+			if (readShebangHead(resolvedHead).startsWith("#!")) {
+				return { isSubCommand: true, error: null };
+			}
+		} catch {
+			return { isSubCommand: false, error: "[Harness] 래퍼 하위 실행 스크립트를 읽을 수 없어 안전하게 차단합니다." };
+		}
+	}
+	return { isSubCommand: false, error: null };
+}
+
+/**
+ * Inspect every `-- <subcommand> ...` tail passed through a clean Node/Python wrapper script.
+ */
+function inspectWrappedSubcommand(argsAfterScript, { cwd, seen, depth }) {
+	for (let sepIdx = 0; sepIdx < argsAfterScript.length - 1; sepIdx++) {
+		if (argsAfterScript[sepIdx] !== "--") continue;
+
+		const rawTail = argsAfterScript.slice(sepIdx + 1);
+		const subArgs = [];
+		for (let i = 0; i < rawTail.length; i++) {
+			const tok = String(rawTail[i] || "");
+			if (isRedirToken(tok)) {
+				if (REDIR_OP_ONLY_RE.test(tok)) i += 1;
+				continue;
+			}
+			subArgs.push(tok);
+		}
+		if (!subArgs.length) continue;
+
+		const head = subArgs[0];
+		if (!head || head.startsWith("-") || /\s/.test(head)) continue;
+
+		let isSubCommand = WRAPPER_SUBCOMMAND_RE.test(path.basename(head))
+			|| isMailSendScript(head)
+			|| /^send(?:-cloud)?\.js$/i.test(path.basename(head));
+		if (!isSubCommand) {
+			const headCheck = isExecutableSubcommandHead(head, cwd);
+			if (headCheck.error) return headCheck.error;
+			isSubCommand = headCheck.isSubCommand;
+		}
+
+		if (!isSubCommand) continue;
+		const legacyScriptIdx = subArgs.findIndex((t) => /^send(?:-cloud)?\.js$/i.test(path.basename(String(t || ""))));
+		if (legacyScriptIdx >= 0 && String(subArgs[legacyScriptIdx + 1] || "").toLowerCase() === "send") {
+			return "[Harness] 래퍼(--) 하위 명령에서 send.js send(--test-only 포함) 간접 실행은 차단됩니다. 직접 정식 CLI로 실행하십시오.";
+		}
+		const subCmd = subArgs.map(shellQuoteArg).join(" ");
+		const hit = detectMailSend(subCmd, cwd, seen, depth + 1);
+		if (hit) return hit;
+	}
+	return null;
+}
+
+/**
+ * Extract script operand, `-c` command string, and stdin redirections for POSIX shells
+ * (`bash`, `sh`, `zsh`, `dash`, `ksh`).
+ * Respects `-o <opt>`, `-O <opt>`, `--rcfile <f>`, `--init-file <f>`, `--`, `-c`, `-s`, and `-`.
+ */
+function extractShellScriptOperand(tokens) {
+	const result = {
+		script: null,
+		commandString: null,
+		readsStdin: false,
+		isCommandString: false,
+		stdinInline: [],
+		stdinFiles: [],
+	};
+	let i = 1;
+	while (i < tokens.length) {
+		const redirStep = consumeRedirection(tokens, i, result);
+		if (redirStep > 0) {
+			i += redirStep;
+			continue;
+		}
+		const tok = String(tokens[i] || "");
+		if (!tok) {
+			i += 1;
+			continue;
+		}
+		if (tok === "--") {
+			i += 1;
+			while (i < tokens.length) {
+				const rStep = consumeRedirection(tokens, i, result);
+				if (rStep > 0) {
+					i += rStep;
+					continue;
+				}
+				const next = String(tokens[i] || "");
+				if (next) {
+					if (result.isCommandString) {
+						result.commandString = next;
+					} else if (next === "-") {
+						result.readsStdin = true;
+					} else {
+						result.script = next;
+					}
+					i += 1;
+					break;
+				}
+				i += 1;
+			}
+			collectTrailingStdinRedirs(tokens, i, result);
+			break;
+		}
+		if (tok === "-") {
+			result.readsStdin = true;
+			collectTrailingStdinRedirs(tokens, i + 1, result);
+			break;
+		}
+		if (tok === "--rcfile" || tok === "--init-file") {
+			i += 2;
+			continue;
+		}
+		if (tok.startsWith("--")) {
+			i += 1;
+			continue;
+		}
+		if ((tok.startsWith("-") || tok.startsWith("+")) && tok.length > 1) {
+			const flags = tok.slice(1);
+			if (tok.startsWith("-")) {
+				if (flags.includes("c")) {
+					result.isCommandString = true;
+				} else if (flags.includes("s")) {
+					result.readsStdin = true;
+				}
+			}
+			const last = flags[flags.length - 1];
+			if (last === "o" || last === "O") {
+				i += 2;
+			} else {
+				i += 1;
+			}
+			continue;
+		}
+		if (result.isCommandString) {
+			result.commandString = tok;
+		} else if (!result.readsStdin) {
+			result.script = tok;
+		}
+		collectTrailingStdinRedirs(tokens, i + 1, result);
+		break;
+	}
+	if (!result.script && !result.isCommandString) {
+		result.readsStdin = true;
+	}
+	return result;
+}
+
+/**
+ * Extract ONLY the first non-flag operand for `source` / `.` (after optional `--`).
+ */
+function extractSourceOperand(tokens) {
+	for (let i = 1; i < tokens.length; i++) {
+		const tok = String(tokens[i] || "");
+		if (!tok) continue;
+		if (isRedirToken(tok)) {
+			if (REDIR_OP_ONLY_RE.test(tok)) i += 1;
+			continue;
+		}
+		if (tok === "--") {
+			for (let j = i + 1; j < tokens.length; j++) {
+				const next = String(tokens[j] || "");
+				if (isRedirToken(next)) {
+					if (REDIR_OP_ONLY_RE.test(next)) j += 1;
+					continue;
+				}
+				return next ? [next] : [];
+			}
+			return [];
+		}
+		if (tok.startsWith("-")) continue;
+		return [tok];
+	}
+	return [];
+}
+
+/**
+ * Inspect `php` invocations (`-d`/`--define` auto_prepend/append, `-r`/`--run` inline code,
+ * first script file operand, and heredocs) as PHP code without ever passing PHP source to `detectMailSend()`.
+ */
+function inspectPhpInterpreter(tokens, { clause, cwd, seen }) {
+	const inlineCodes = [];
+	const iniDirectives = [];
+	let scriptOperand = null;
+
+	for (let i = 1; i < tokens.length; i++) {
+		const tok = String(tokens[i] || "");
+		if (!tok) continue;
+		if (isRedirToken(tok)) {
+			if (REDIR_OP_ONLY_RE.test(tok)) i += 1;
+			continue;
+		}
+		if (tok === "--") {
+			for (let j = i + 1; j < tokens.length; j++) {
+				const next = String(tokens[j] || "");
+				if (isRedirToken(next)) {
+					if (REDIR_OP_ONLY_RE.test(next)) j += 1;
+					continue;
+				}
+				if (!scriptOperand && next) scriptOperand = next;
+				break;
+			}
+			break;
+		}
+		if (tok === "-r" || tok === "--run" || tok === "-B" || tok === "-R" || tok === "-E") {
+			if (i + 1 < tokens.length) {
+				inlineCodes.push(String(tokens[i + 1]));
+				i += 1;
+			}
+			continue;
+		}
+		if (tok.startsWith("--run=")) {
+			inlineCodes.push(tok.slice("--run=".length));
+			continue;
+		}
+		if (tok.startsWith("-r") && tok.length > 2) {
+			inlineCodes.push(tok.slice(2));
+			continue;
+		}
+		if (tok === "-d" || tok === "--define") {
+			if (i + 1 < tokens.length) {
+				iniDirectives.push(String(tokens[i + 1]));
+				i += 1;
+			}
+			continue;
+		}
+		if (tok.startsWith("--define=")) {
+			iniDirectives.push(tok.slice("--define=".length));
+			continue;
+		}
+		if (tok.startsWith("-d") && tok.length > 2) {
+			iniDirectives.push(tok.slice(2));
+			continue;
+		}
+		if (tok === "-f" || tok === "--file" || tok === "-F") {
+			if (i + 1 < tokens.length) {
+				scriptOperand = String(tokens[i + 1]);
+				i += 1;
+			}
+			continue;
+		}
+		if (tok.startsWith("--file=")) {
+			scriptOperand = tok.slice("--file=".length);
+			continue;
+		}
+		if (tok === "-c" || tok === "-z") {
+			i += 1;
+			continue;
+		}
+		if ((tok.startsWith("-c") || tok.startsWith("-z")) && tok.length > 2) {
+			continue;
+		}
+		if (tok.startsWith("-")) continue;
+		scriptOperand = tok;
+		break;
+	}
+
+	for (const rawDirective of iniDirectives) {
+		const eq = rawDirective.indexOf("=");
+		if (eq === -1) continue;
+		const key = rawDirective.slice(0, eq).trim().toLowerCase();
+		if (key !== "auto_prepend_file" && key !== "auto_append_file") continue;
+		let val = rawDirective.slice(eq + 1).trim();
+		if (
+			(val.startsWith('"') && val.endsWith('"') && val.length >= 2)
+			|| (val.startsWith("'") && val.endsWith("'") && val.length >= 2)
+		) {
+			val = val.slice(1, -1).trim();
+		}
+		if (!val || val.toLowerCase() === "none") continue;
+		if (/[`$]/.test(val)) {
+			return "[Harness] 동적 PHP 사전/사후 실행 파일은 안전하게 검증할 수 없어 차단합니다.";
+		}
+		const prepFile = path.resolve(cwd, val);
+		const hit = scanPhpFile(prepFile, seen, { failClosedMissing: true });
+		if (hit) return hit;
+	}
+
+	for (const code of inlineCodes) {
+		const hit = scanPhpContent(code);
+		if (hit) return hit;
+	}
+
+	if (scriptOperand && !/[\n\r]/.test(scriptOperand)) {
+		const file = path.resolve(cwd, scriptOperand);
+		const hit = scanPhpFile(file, seen, { failClosedMissing: false });
+		if (hit) return hit;
+	}
+
+	if (!scriptOperand && inlineCodes.length === 0) {
+		for (const body of (clause && clause.heredocs) || []) {
+			const hit = scanPhpContent(body);
+			if (hit) return hit;
+		}
+	}
+
 	return null;
 }
 
@@ -1972,8 +2515,25 @@ function updateShellEnv(tokens, shellEnv) {
 function inspectMailSendClause(tokens, assigns, cwd) {
 	const exe = path.basename(tokens[0] || "");
 	const isNode = NODE_INTERPRETER.test(exe);
+	const isPython = !isNode && PYTHON_INTERPRETER.test(exe);
 	const scriptIdx = tokens.findIndex((t) => isMailSendScript(t));
 	if (scriptIdx === -1) return { matched: false };
+
+	// Defer to `inspectInterpreter` -> `inspectWrappedSubcommand` ONLY when `mail-send.mjs`
+	// appears inside a `-- <subcommand>` tail whose head is a known command/wrapper/executable
+	// (NOT when `tokens[sepIdx + 1]` is `mail-send.mjs` itself).
+	if (isNode || isPython) {
+		const sepIdx = tokens.lastIndexOf("--", scriptIdx - 1);
+		if (sepIdx > 1 && sepIdx + 1 < tokens.length) {
+			const nextTok = String(tokens[sepIdx + 1] || "");
+			if (!isMailSendScript(nextTok)) {
+				const headCheck = isExecutableSubcommandHead(nextTok, cwd);
+				if (headCheck.isSubCommand) {
+					return { matched: false };
+				}
+			}
+		}
+	}
 
 	if (!isNode || scriptIdx !== 1) {
 		return {
@@ -2073,7 +2633,22 @@ function detectMailSend(command, cwd = process.cwd(), seen = new Set(), depth = 
 		for (const entry of commands.length ? commands : [{ argv: clause, assigns: [] }]) {
 			const tokens = entry.argv || [];
 			if (entry.dir) cwd = entry.dir;
-			if (entry.opaque) return "[Harness] 실행 명령을 안전하게 해석하지 못해 메일 발송을 차단합니다.";
+			if (entry.opaque) {
+				const opaqueContext = [
+					clause.join(" "),
+					entry.raw || "",
+					tokens.join(" "),
+					...(clause.heredocs || []),
+				].join("\n");
+				if (hasOpaqueMailSignal(opaqueContext)) {
+					return "[Harness] 실행 명령을 안전하게 해석하지 못해 메일 발송을 차단합니다.";
+				}
+				for (const body of clause.heredocs || []) {
+					const hdHit = scanNonShellContent(body);
+					if (hdHit) return hdHit;
+				}
+				continue;
+			}
 			if (!tokens.length) continue;
 
 			const executable = path.basename(tokens[0] || "");
@@ -2154,6 +2729,12 @@ function detectMailSend(command, cwd = process.cwd(), seen = new Set(), depth = 
 				continue;
 			}
 
+			if (PHP_INTERPRETER.test(executable)) {
+				const phpHit = inspectPhpInterpreter(tokens, { clause, cwd, seen });
+				if (phpHit) return phpHit;
+				continue;
+			}
+
 			const text = tokens.join(" ");
 			if (/mail-send\.mjs/i.test(text)) {
 				return "[Harness] mail-send.mjs 는 정식 draft/request/send CLI로만 실행할 수 있습니다.";
@@ -2173,9 +2754,62 @@ function detectMailSend(command, cwd = process.cwd(), seen = new Set(), depth = 
 			}
 
 			// Recursive inspection of shell / direct executable scripts
-			const candidates = INTERPRETER.test(executable) || ["source", "."].includes(executable)
-				? tokens.slice(1).filter((t) => !t.startsWith("-") && !isRedirToken(t))
-				: [tokens[0]];
+			const isPosixShell = POSIX_SHELL.test(executable);
+			const isSourceBuiltin = executable === "source" || executable === ".";
+			let candidates;
+			if (isPosixShell) {
+				const shellParsed = extractShellScriptOperand(tokens);
+				if (shellParsed.isCommandString && shellParsed.commandString) {
+					const cmdHit = detectMailSend(shellParsed.commandString, cwd, seen, depth + 1);
+					if (cmdHit) return cmdHit;
+				}
+				if (shellParsed.readsStdin) {
+					for (const body of (clause && clause.heredocs) || []) {
+						const hit = detectMailSend(body, cwd, seen, depth + 1);
+						if (hit) return hit;
+					}
+					for (const body of shellParsed.stdinInline) {
+						const hit = detectMailSend(body, cwd, seen, depth + 1);
+						if (hit) return hit;
+					}
+					for (const stdinFile of shellParsed.stdinFiles) {
+						if (/[`$]/.test(stdinFile)) {
+							return "[Harness] 동적 stdin 입력 스크립트는 안전하게 검증할 수 없어 차단합니다.";
+						}
+						const resolved = path.resolve(cwd, stdinFile);
+						const st = safeStat(resolved);
+						if (st.status !== "file") {
+							return "[Harness] stdin 입력 스크립트를 읽을 수 없어 안전하게 차단합니다.";
+						}
+						if (seen.has(resolved)) continue;
+						if (st.stat.size > MAX_SCRIPT_BYTES) {
+							return "[Harness] 실행 스크립트 검사 크기 한도(1MB)를 초과했습니다.";
+						}
+						seen.add(resolved);
+						let rawBuf;
+						try {
+							rawBuf = fs.readFileSync(resolved);
+						} catch {
+							return "[Harness] 실행 스크립트 읽기에 실패했습니다.";
+						}
+						if (rawBuf.includes(0)) {
+							return "[Harness] 바이너리 실행 스크립트는 검사할 수 없어 안전하게 차단합니다.";
+						}
+						const content = rawBuf.toString("utf8");
+						const contentHit = scanNonShellContent(stripShellComments(content));
+						if (contentHit) return contentHit;
+						const nested = detectMailSend(content, path.dirname(resolved), seen, depth + 1);
+						if (nested) return nested;
+					}
+				}
+				candidates = shellParsed.script ? [shellParsed.script] : [];
+			} else if (isSourceBuiltin) {
+				candidates = extractSourceOperand(tokens);
+			} else if (INTERPRETER.test(executable)) {
+				candidates = extractSourceOperand(tokens);
+			} else {
+				candidates = [tokens[0]];
+			}
 
 			for (const word of candidates) {
 				if (!word || /[\n\r]/.test(word)) continue;
@@ -2187,20 +2821,13 @@ function detectMailSend(command, cwd = process.cwd(), seen = new Set(), depth = 
 				if (st.status !== "file") continue;
 
 				let shebangLine = "";
-				if (!INTERPRETER.test(executable) && !["source", "."].includes(executable)) {
+				if (!INTERPRETER.test(executable) && !isSourceBuiltin) {
 					try {
-						const fd = fs.openSync(file, "r");
-						const head = Buffer.alloc(128);
-						try {
-							const bytesRead = fs.readSync(fd, head, 0, head.length, 0);
-							shebangLine = head.slice(0, bytesRead).toString("utf8").split("\n")[0];
-						} finally {
-							fs.closeSync(fd);
-						}
+						shebangLine = readShebangHead(file);
 					} catch {
 						return "[Harness] 실행 스크립트 읽기에 실패했습니다.";
 					}
-					if (!/\.(?:sh|bash|py|[cm]?js|ts|ps1)$/i.test(file) && !shebangLine.startsWith("#!")) {
+					if (!DIRECT_SCRIPT_EXT_RE.test(file) && !shebangLine.startsWith("#!")) {
 						continue;
 					}
 				}
@@ -2223,6 +2850,13 @@ function detectMailSend(command, cwd = process.cwd(), seen = new Set(), depth = 
 					continue;
 				}
 
+				const isPhpScript = /\.php\d*$/i.test(file) || /^#!.*\bphp(?:\d+(?:\.\d+)*)?\b/i.test(shebangLine);
+				if (isPhpScript) {
+					const hit = scanPhpFile(file, seen, { failClosedMissing: false });
+					if (hit) return hit;
+					continue;
+				}
+
 				seen.add(file);
 				let rawBuf;
 				try {
@@ -2234,11 +2868,18 @@ function detectMailSend(command, cwd = process.cwd(), seen = new Set(), depth = 
 					return "[Harness] 바이너리 실행 스크립트는 검사할 수 없어 안전하게 차단합니다.";
 				}
 				const content = rawBuf.toString("utf8");
-				if (SEND_RE.test(content) || (/send(?:-cloud)?\.js\s+send\b/i.test(content) && !/--test-only\b/.test(content))) {
-					return "[Harness] 실행 스크립트 내부의 직접 메일 발송(sendMail/SMTP)을 차단합니다.";
+				const fileShebang = shebangLine || content.split("\n", 1)[0] || "";
+				const isShellScript = SHELL_EXT_RE.test(file)
+					|| SHELL_SHEBANG_RE.test(fileShebang)
+					|| ((isPosixShell || isSourceBuiltin) && !NON_SHELL_EXT_RE.test(file));
+
+				const contentHit = scanNonShellContent(isShellScript ? stripShellComments(content) : content);
+				if (contentHit) return contentHit;
+
+				if (isShellScript) {
+					const nested = detectMailSend(content, path.dirname(file), seen, depth + 1);
+					if (nested) return nested;
 				}
-				const nested = detectMailSend(content, path.dirname(file), seen, depth + 1);
-				if (nested) return nested;
 			}
 		}
 	}

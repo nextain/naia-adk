@@ -528,3 +528,386 @@ test("BLOCKER-6: heredoc and stdin input to node/python3 are scanned via scanInl
 		null,
 	);
 });
+
+// =========================================================================
+// Ops Bash/PHP False-Positive Fixes & Wrapper `-- <subcommand>` Regression Tests
+// =========================================================================
+
+test("ops bash scripts with heredoc subshells, dynamic script vars, and [[ =~ ]] regexes are ALLOWED", (t) => {
+	const dir = mkTmp(t, "mail-ops-bash-");
+	const wp09 = path.join(dir, "wp09.sh");
+	const remoteWp09 = path.join(dir, "remote-wp09-wp.sh");
+
+	// Exact 3 benign ops patterns reported on wp09.sh / remote-wp09-wp.sh
+	fs.writeFileSync(
+		wp09,
+		[
+			"#!/usr/bin/env bash",
+			"set -euo pipefail",
+			"# comment mentioning sendMail and smtp:// should not false-trigger",
+			'j="/tmp/in.json"',
+			'o="/tmp/out.json"',
+			'info=$(python3 -I - "$j" "$o" <<\'PY\'',
+			"import sys",
+			"print(\"don't fail\", sys.argv[1])",
+			"PY",
+			")",
+			'SMOKE="./smoke.sh"',
+			'bash "$SMOKE" prod',
+			'if [[ "$l" =~ ^MBOPT\\ $NO\\  ]]; then',
+			'  echo "matched $info"',
+			"fi",
+			'if [[ "$l" =~ ^MBOPT\\ $NO\\ (a|b) ]]; then',
+			'  echo "alt matched"',
+			"fi",
+			"",
+		].join("\n"),
+	);
+	fs.writeFileSync(
+		remoteWp09,
+		[
+			"#!/usr/bin/env bash",
+			'info=$(python3 -I - "$1" <<\'PY\'',
+			"import sys",
+			"print(sys.argv[1])",
+			"PY",
+			")",
+			'bash "$REMOTE_HELPER" check',
+			"",
+		].join("\n"),
+	);
+
+	assert.equal(classifyMailCommand(`bash ${wp09} x`, { cwd: dir }), null);
+	assert.equal(classifyMailCommand(`bash -euo pipefail ${wp09} x`, { cwd: dir }), null);
+	assert.equal(classifyMailCommand(`bash ${remoteWp09} prod`, { cwd: dir }), null);
+	assert.equal(classifyMailCommand(`source ${wp09} extra-arg`, { cwd: dir }), null);
+});
+
+test("benign PHP scripts are ALLOWED and not parsed as bash; malicious PHP is BLOCKED", (t) => {
+	const dir = mkTmp(t, "mail-ops-php-");
+	const wpLib = path.join(dir, "wp09-lib.php");
+	const wpWrite = path.join(dir, "wp09-write.php");
+	const wpSh = path.join(dir, "wp09.sh");
+	const evilPhpSendMail = path.join(dir, "evil-sendmail.php");
+	const evilPhpSmtp = path.join(dir, "evil-smtp.php");
+
+	// Benign PHP containing constructs that would break a bash parser + benign email/wp_mail mentions
+	fs.writeFileSync(
+		wpLib,
+		[
+			"<?php",
+			"$msg = \"don't break bash parser\";",
+			"$cfg = ['email' => 'ops@example.com', 'hook' => 'wp_mail'];",
+			"$sql = <<<EOT",
+			"SELECT 'unbalanced quote",
+			"EOT;",
+			"echo $cfg['email'];",
+			"",
+		].join("\n"),
+	);
+	fs.writeFileSync(
+		wpWrite,
+		[
+			"#!/usr/bin/env php",
+			"<?php",
+			"// Benign WordPress helper",
+			"$text = \"it's ok\";",
+			"echo $text;",
+			"",
+		].join("\n"),
+	);
+	fs.chmodSync(wpWrite, 0o755);
+	fs.writeFileSync(wpSh, "#!/usr/bin/env bash\necho \"arg1=$1\"\n");
+
+	fs.writeFileSync(evilPhpSendMail, "<?php\n$url = 'https://graph.microsoft.com/v1.0/me/sendMail';\n");
+	fs.writeFileSync(evilPhpSmtp, "<?php\n$dsn = 'smtp://mail.example.com:587';\n");
+
+	assert.equal(classifyMailCommand(`php ${wpLib}`, { cwd: dir }), null);
+	assert.equal(classifyMailCommand(`php -d memory_limit=256M ${wpLib} arg1`, { cwd: dir }), null);
+	assert.equal(classifyMailCommand(`./wp09-write.php`, { cwd: dir }), null);
+	assert.equal(classifyMailCommand(`bash ${wpSh} ${wpLib}`, { cwd: dir }), null);
+
+	// Malicious PHP files & inline `php -r` MUST block
+	assert.ok(classifyMailCommand(`php ${evilPhpSendMail}`, { cwd: dir })?.reason);
+	assert.ok(classifyMailCommand(`php ${evilPhpSmtp}`, { cwd: dir })?.reason);
+	assert.ok(classifyMailCommand(`./evil-sendmail.php`, { cwd: dir })?.reason);
+	assert.ok(classifyMailCommand(`php -r 'file_get_contents("https://graph.microsoft.com/v1.0/me/sendMail");'`, { cwd: dir })?.reason);
+	assert.equal(classifyMailCommand(`php -r 'echo "ok";'`, { cwd: dir }), null);
+});
+
+test("malicious bash scripts with embedded python smtplib, opaque mail vars, eval sendmail, or curl smtps MUST BLOCK", (t) => {
+	const dir = mkTmp(t, "mail-evil-bash-");
+
+	const evilHeredocSh = path.join(dir, "evil-heredoc.sh");
+	fs.writeFileSync(
+		evilHeredocSh,
+		[
+			"#!/usr/bin/env bash",
+			"info=$(python3 -I - <<'PY'",
+			"import smtplib",
+			"smtplib.SMTP('smtp.example.com', 587)",
+			"PY",
+			")",
+			"",
+		].join("\n"),
+	);
+	assert.ok(classifyMailCommand(`bash ${evilHeredocSh}`, { cwd: dir })?.reason, "embedded python smtplib must block");
+
+	const evilOpaqueVarSh = path.join(dir, "evil-opaque-var.sh");
+	fs.writeFileSync(evilOpaqueVarSh, '#!/usr/bin/env bash\nbash "$MAIL_SCRIPT" prod\n');
+	assert.ok(classifyMailCommand(`bash ${evilOpaqueVarSh}`, { cwd: dir })?.reason, "opaque $MAIL_SCRIPT must block");
+
+	const evilEvalSh = path.join(dir, "evil-eval.sh");
+	fs.writeFileSync(evilEvalSh, '#!/usr/bin/env bash\neval "sendmail -t"\n');
+	assert.ok(classifyMailCommand(`bash ${evilEvalSh}`, { cwd: dir })?.reason, "eval sendmail must block");
+
+	const evilCurlSh = path.join(dir, "evil-curl.sh");
+	fs.writeFileSync(evilCurlSh, '#!/usr/bin/env bash\ncurl smtps://smtp.example.com --mail-from a@b.com\n');
+	assert.ok(classifyMailCommand(`bash ${evilCurlSh}`, { cwd: dir })?.reason, "curl smtps in .sh must block");
+});
+
+test("wrapper `-- <subcommand>` inspection closes bypasses while allowing benign ops and data args", (t) => {
+	const dir = mkTmp(t, "mail-wrapper-subcmd-");
+	const wrapperPy = path.join(dir, "wrapper.py");
+	const cleanJs = path.join(dir, "clean.mjs");
+	const cleanOpsSh = path.join(dir, "clean-ops.sh");
+	const evilMailSh = path.join(dir, "evil-mail.sh");
+
+	fs.writeFileSync(wrapperPy, "import sys\nprint(sys.argv[1:])\n");
+	fs.writeFileSync(cleanJs, "console.log(process.argv.slice(2));\n");
+	fs.writeFileSync(
+		cleanOpsSh,
+		[
+			"#!/usr/bin/env bash",
+			'info=$(python3 -I - "$1" <<\'PY\'',
+			"import sys",
+			"print(\"don't fail\", sys.argv[1])",
+			"PY",
+			")",
+			'bash "$SMOKE" prod',
+			'if [[ "$l" =~ ^MBOPT\\ $NO\\  ]]; then echo ok; fi',
+			"",
+		].join("\n"),
+	);
+	fs.writeFileSync(
+		evilMailSh,
+		"#!/usr/bin/env bash\ncurl smtps://smtp.example.com --mail-from a@b.com\n",
+	);
+
+	// Benign wrapped ops script -> ALLOW
+	assert.equal(
+		classifyMailCommand(`python3 ${wrapperPy} run --owner a -- bash ${cleanOpsSh} x`, { cwd: dir }),
+		null,
+	);
+
+	// Malicious wrapped commands -> BLOCK
+	assert.ok(
+		classifyMailCommand(`python3 ${wrapperPy} run --owner a -- bash ${evilMailSh} x`, { cwd: dir })?.reason,
+		"wrapped evil-mail.sh must block",
+	);
+	assert.ok(
+		classifyMailCommand(`python3 ${wrapperPy} run --owner a -- ${evilMailSh} x`, { cwd: dir })?.reason,
+		"wrapped direct script file must block",
+	);
+	assert.ok(
+		classifyMailCommand(`python3 ${wrapperPy} run --owner a -- curl smtps://smtp.example.com --mail-from a@b.com`, { cwd: dir })?.reason,
+		"wrapped curl smtps must block",
+	);
+	assert.ok(
+		classifyMailCommand(`python3 ${wrapperPy} run --owner a -- node mail-send.mjs send draft.json`, { cwd: dir })?.reason,
+		"wrapped unapproved mail-send.mjs must block",
+	);
+
+	// Approved wrapped mail-send.mjs -> ALLOW
+	assert.equal(
+		classifyMailCommand(`python3 ${wrapperPy} run --owner a -- node mail-send.mjs send draft.json --ax ch/1`, { cwd: dir }),
+		null,
+	);
+
+	// Benign data args after `--` (flags or prose) -> ALLOW
+	assert.equal(
+		classifyMailCommand(`node ${cleanJs} -- --note "verified sendMail"`, { cwd: dir }),
+		null,
+	);
+	assert.equal(
+		classifyMailCommand(`node ${cleanJs} -- "prose about sendMail"`, { cwd: dir }),
+		null,
+	);
+	assert.equal(
+		classifyMailCommand(`node ${cleanJs} -- "prose mentioning sendMail"`, { cwd: dir }),
+		null,
+	);
+	assert.equal(
+		classifyMailCommand(`node ${cleanJs} --ticket W-037 --note "verified sendMail"`, { cwd: dir }),
+		null,
+	);
+});
+
+test("R2 HIGH-1: wrapper `--` tail bypasses (mail-send.mjs, send.js, multiple `--`) MUST BLOCK", (t) => {
+	const dir = mkTmp(t, "mail-r2-high1-");
+	const fakeJs = path.join(dir, "fake.js");
+	const wrapperPy = path.join(dir, "wrapper.py");
+	const evilSh = path.join(dir, "evil.sh");
+
+	fs.writeFileSync(fakeJs, "console.log(process.argv.slice(2));\n");
+	fs.writeFileSync(wrapperPy, "import sys\nprint(sys.argv[1:])\n");
+	fs.writeFileSync(evilSh, "#!/usr/bin/env bash\nsendmail -t\n");
+
+	assert.ok(
+		classifyMailCommand(`node ${fakeJs} -- mail-send.mjs send draft.json --session forged`, { cwd: dir })?.reason,
+		"node fake.js -- mail-send.mjs must block",
+	);
+	assert.ok(
+		classifyMailCommand(`python3 ${wrapperPy} -- mail-send.mjs send draft.json --session forged`, { cwd: dir })?.reason,
+		"python3 wrapper.py -- mail-send.mjs must block",
+	);
+	assert.ok(
+		classifyMailCommand(`node ${fakeJs} -- send.js send`, { cwd: dir })?.reason,
+		"node fake.js -- send.js send must block",
+	);
+	assert.ok(
+		classifyMailCommand(`node ${fakeJs} -- send.js send --test-only`, { cwd: dir })?.reason,
+		"node fake.js -- send.js send --test-only must block",
+	);
+	assert.ok(
+		classifyMailCommand(`python3 ${wrapperPy} -- node send.js send --test-only`, { cwd: dir })?.reason,
+		"python3 wrapper.py -- node send.js send --test-only must block",
+	);
+	assert.ok(
+		classifyMailCommand(`python3 ${wrapperPy} -- send-cloud.js send --test-only`, { cwd: dir })?.reason,
+		"python3 wrapper.py -- send-cloud.js send --test-only must block",
+	);
+	assert.ok(
+		classifyMailCommand(`python3 ${wrapperPy} -- foo -- bash ${evilSh}`, { cwd: dir })?.reason,
+		"python3 wrapper.py -- foo -- bash evil.sh must block",
+	);
+	assert.ok(
+		classifyMailCommand(`python3 ${wrapperPy} -- bash ${evilSh}`, { cwd: dir })?.reason,
+		"python3 wrapper.py -- bash evil.sh must block",
+	);
+});
+
+test("R2 HIGH-2: PHP auto_prepend/append_file, native mail(), and PHP comment stripping", (t) => {
+	const dir = mkTmp(t, "mail-r2-high2-");
+	const goodPhp = path.join(dir, "good.php");
+	const evilPhp = path.join(dir, "evil.php");
+	const directEvilMailPhp = path.join(dir, "direct-evil-mail.php");
+	const directCleanCommentPhp = path.join(dir, "direct-clean-comment.php");
+
+	fs.writeFileSync(goodPhp, "<?php\necho 'ok';\n");
+	fs.writeFileSync(evilPhp, "<?php\n$u = 'https://graph.microsoft.com/v1.0/me/sendMail';\n");
+	fs.writeFileSync(directEvilMailPhp, "#!/usr/bin/env php\n<?php\nmail('a@b.com', 's', 'b');\n");
+	fs.chmodSync(directEvilMailPhp, 0o755);
+	fs.writeFileSync(
+		directCleanCommentPhp,
+		"#!/usr/bin/env php\n<?php\n// mail('a','b','c') sendMail smtp://x\n# sendMail\n/* smtp://example.com */\necho 'ok';\n",
+	);
+	fs.chmodSync(directCleanCommentPhp, 0o755);
+
+	// auto_prepend_file / auto_append_file -> BLOCK
+	assert.ok(
+		classifyMailCommand(`php -d auto_prepend_file=${evilPhp} ${goodPhp}`, { cwd: dir })?.reason,
+		"php -d auto_prepend_file=evil.php good.php must block",
+	);
+	assert.ok(
+		classifyMailCommand(`php -dauto_prepend_file=${evilPhp} -r 'echo 1;'`, { cwd: dir })?.reason,
+		"php -dauto_prepend_file=evil.php -r must block",
+	);
+	assert.ok(
+		classifyMailCommand(`php -d auto_append_file=${evilPhp} ${goodPhp}`, { cwd: dir })?.reason,
+		"php -d auto_append_file=evil.php good.php must block",
+	);
+	assert.ok(
+		classifyMailCommand(`php --define=auto_prepend_file=${evilPhp} ${goodPhp}`, { cwd: dir })?.reason,
+		"php --define=auto_prepend_file=evil.php must block",
+	);
+	assert.ok(
+		classifyMailCommand(`php -d auto_prepend_file=./missing.php ${goodPhp}`, { cwd: dir })?.reason,
+		"missing auto_prepend_file must fail closed",
+	);
+	assert.ok(
+		classifyMailCommand(`php -d auto_prepend_file=$EVIL_PHP ${goodPhp}`, { cwd: dir })?.reason,
+		"dynamic auto_prepend_file must fail closed",
+	);
+	assert.equal(
+		classifyMailCommand(`php -d auto_prepend_file=none ${goodPhp}`, { cwd: dir }),
+		null,
+		"auto_prepend_file=none should be allowed",
+	);
+
+	// PHP native mail() -> BLOCK
+	assert.ok(
+		classifyMailCommand(`php -r 'mail("a@b.com","s","b");'`, { cwd: dir })?.reason,
+		"php -r mail() must block",
+	);
+	assert.ok(
+		classifyMailCommand(`php -r '\\mail("a@b.com","s","b");'`, { cwd: dir })?.reason,
+		"php -r \\mail() must block",
+	);
+	assert.ok(
+		classifyMailCommand(`./direct-evil-mail.php`, { cwd: dir })?.reason,
+		"direct ./direct-evil-mail.php with mail() must block",
+	);
+
+	// Benign PHP wp_mail / method call / declaration / comments -> ALLOW
+	assert.equal(
+		classifyMailCommand(`php -r 'wp_mail("a@b.com","s","b");'`, { cwd: dir }),
+		null,
+		"wp_mail must be allowed",
+	);
+	assert.equal(
+		classifyMailCommand(`php -r '$obj->mail("x"); // mail("a","b","c") sendMail smtp://x'`, { cwd: dir }),
+		null,
+		"$obj->mail() and commented mail/sendMail/smtp must be allowed",
+	);
+	assert.equal(
+		classifyMailCommand(`php -r 'Cls::mail("x"); function mail($a) { return $a; }'`, { cwd: dir }),
+		null,
+		"Cls::mail() and function mail() declaration must be allowed",
+	);
+	assert.equal(
+		classifyMailCommand(`./direct-clean-comment.php`, { cwd: dir }),
+		null,
+		"direct PHP script with only comments mentioning mail/sendMail/smtp must be allowed",
+	);
+});
+
+test("R2 HIGH-3 & POSIX shell stdin: flag bundles (-eu/-eux/-ec/-uc) and stdin (-s <, <, <<EOF, <<<)", (t) => {
+	const dir = mkTmp(t, "mail-r2-high3-");
+	const evilSh = path.join(dir, "evil.sh");
+	const cleanSh = path.join(dir, "clean.sh");
+
+	fs.writeFileSync(evilSh, "#!/usr/bin/env bash\nsendmail -t\n");
+	fs.writeFileSync(cleanSh, "#!/usr/bin/env bash\necho ok\n");
+
+	for (const cmd of [
+		`bash -eu ${evilSh}`,
+		`bash -eux ${evilSh}`,
+		`bash -ec "bash ${evilSh}"`,
+		`bash -uc "bash ${evilSh}"`,
+		`bash -s < ${evilSh}`,
+		`bash < ${evilSh}`,
+		`bash -s < ./missing.sh`,
+		"bash <<'EOF'\nsendmail -t\nEOF",
+		'bash <<< "sendmail -t"',
+		`bash <<< "bash ${evilSh}"`,
+	]) {
+		assert.ok(classifyMailCommand(cmd, { cwd: dir })?.reason, `must block: ${cmd}`);
+	}
+
+	assert.equal(
+		classifyMailCommand("bash <<'EOF'\necho ok\nEOF", { cwd: dir }),
+		null,
+		"benign bash heredoc must be allowed",
+	);
+	assert.equal(
+		classifyMailCommand(`bash -s < ${cleanSh}`, { cwd: dir }),
+		null,
+		"benign bash -s < clean.sh must be allowed",
+	);
+	assert.equal(
+		classifyMailCommand(`bash -eu ${cleanSh}`, { cwd: dir }),
+		null,
+		"benign bash -eu clean.sh must be allowed",
+	);
+});
