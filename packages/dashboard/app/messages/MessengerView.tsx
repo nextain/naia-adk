@@ -466,7 +466,7 @@ export function ChannelList({
               e.preventDefault()
               onSelect(c)
             }}
-            className={`flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-[15px] sm:text-sm transition-colors ${
+            className={`flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-[0.9375rem] sm:text-sm transition-colors ${
               isDropTarget ? "border-t-2 border-blue-500" : ""
             } ${
               active
@@ -497,12 +497,12 @@ export function ChannelList({
             )}
             <span className="min-w-0 flex-1 truncate">{c.kind === "dm" ? channelLabel(c) : c.name}</span>
             {(c.unread_mentions_count ?? 0) > 0 && !active && (
-              <span data-testid="channel-unread-mentions" className="min-w-5 px-1.5 rounded-full bg-rose-600 text-white text-[11px] leading-5 text-center font-semibold">
+              <span data-testid="channel-unread-mentions" className="min-w-5 px-1.5 rounded-full bg-rose-600 text-white text-[0.6875rem] leading-5 text-center font-semibold">
                 @{c.unread_mentions_count! > 99 ? "99+" : c.unread_mentions_count}
               </span>
             )}
             {c.unread > 0 && !active && (
-              <span data-testid="channel-unread" className="min-w-5 px-1.5 rounded-full bg-blue-600 text-white text-[11px] leading-5 text-center font-semibold">
+              <span data-testid="channel-unread" className="min-w-5 px-1.5 rounded-full bg-blue-600 text-white text-[0.6875rem] leading-5 text-center font-semibold">
                 {c.unread > 99 ? "99+" : c.unread}
               </span>
             )}
@@ -532,7 +532,7 @@ export function ChannelList({
                       type="button"
                       data-testid={`sidebar-thread-item-${th.id}`}
                       onClick={() => onSelectThread?.(th)}
-                      className={`flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[15px] sm:text-sm transition-colors ${
+                      className={`flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[0.9375rem] sm:text-sm transition-colors ${
                         threadActive
                           ? "bg-neutral-800 text-white font-medium"
                           : threadUnread > 0
@@ -545,13 +545,13 @@ export function ChannelList({
                       {threadUnread > 0 && !threadActive && (
                         <span
                           data-testid={`thread-unread-badge-${th.id}`}
-                          className="min-w-5 px-1.5 rounded-full bg-blue-600 text-white text-[11px] leading-5 text-center font-semibold shrink-0"
+                          className="min-w-5 px-1.5 rounded-full bg-blue-600 text-white text-[0.6875rem] leading-5 text-center font-semibold shrink-0"
                         >
                           {threadUnread > 99 ? "99+" : threadUnread}
                         </span>
                       )}
                       {th.reply_count > 0 && (
-                        <span className="shrink-0 rounded-full bg-neutral-800 px-1.5 text-[10px] text-neutral-400">
+                        <span className="shrink-0 rounded-full bg-neutral-800 px-1.5 text-[0.625rem] text-neutral-400">
                           {th.reply_count}
                         </span>
                       )}
@@ -578,7 +578,7 @@ export function ChannelList({
                 type="button"
                 data-testid="assistant-dm-quick-open"
                 onClick={() => onStartDm?.(defaultAssistantId)}
-                className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[15px] sm:text-sm text-neutral-300 hover:bg-neutral-800/70 hover:text-white transition-colors"
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[0.9375rem] sm:text-sm text-neutral-300 hover:bg-neutral-800/70 hover:text-white transition-colors"
               >
                 <User className="w-4 h-4 shrink-0 text-blue-400" />
                 <span className="truncate flex-1">{assistantRoleLabel || t("msg.assistantQuickOpen")}</span>
@@ -602,7 +602,7 @@ export function ChannelList({
                   data-testid={`channel-category-header-${categoryName}`}
                   aria-expanded={!collapsed}
                   onClick={() => setCollapsedCategories((prev) => ({ ...prev, [categoryName]: !prev[categoryName] }))}
-                  className="flex w-full items-center gap-1 px-3 pb-1 text-left text-[11px] font-semibold uppercase tracking-wide text-neutral-500 hover:text-neutral-300"
+                  className="flex w-full items-center gap-1 px-3 pb-1 text-left text-[0.6875rem] font-semibold uppercase tracking-wide text-neutral-500 hover:text-neutral-300"
                 >
                   {collapsed ? <ChevronRight className="w-3 h-3 shrink-0" /> : <ChevronDown className="w-3 h-3 shrink-0" />}
                   <span className="truncate">{categoryName}</span>
@@ -941,7 +941,7 @@ function MessengerSettingsButton({
           } w-[288px] sm:w-[320px] max-w-[calc(100vw-1rem)] overflow-y-auto rounded-lg border border-neutral-800 bg-neutral-950 shadow-2xl p-3 space-y-3 z-50`}
         >
           <div className="space-y-2">
-            <div className="text-[11px] font-semibold uppercase tracking-wide text-neutral-400">
+            <div className="text-[0.6875rem] font-semibold uppercase tracking-wide text-neutral-400">
               {t("nav.displaySettings")}
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -961,7 +961,7 @@ function MessengerSettingsButton({
                       aria-label={opt.ariaLabel}
                       aria-pressed={active}
                       data-testid={`theme-btn-${opt.value}`}
-                      className={`px-1.5 sm:px-2 py-1 rounded text-[11px] sm:text-[12px] leading-none font-medium transition-colors whitespace-nowrap ${
+                      className={`px-1.5 sm:px-2 py-1 rounded text-[0.6875rem] sm:text-[0.75rem] leading-none font-medium transition-colors whitespace-nowrap ${
                         active ? "bg-neutral-800 text-white" : "text-neutral-400 hover:text-white"
                       }`}
                     >
@@ -982,7 +982,7 @@ function MessengerSettingsButton({
                   aria-label={t("nav.fontDecrease")}
                   title={t("nav.fontDecreaseTitle")}
                   data-testid="font-size-dec"
-                  className="px-1.5 sm:px-2 py-1 rounded text-[11px] sm:text-[12px] leading-none font-semibold text-neutral-200 hover:text-white hover:bg-neutral-800 disabled:text-neutral-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                  className="px-1.5 sm:px-2 py-1 rounded text-[0.6875rem] sm:text-[0.75rem] leading-none font-semibold text-neutral-200 hover:text-white hover:bg-neutral-800 disabled:text-neutral-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                 >
                   A−
                 </button>
@@ -991,7 +991,7 @@ function MessengerSettingsButton({
                   onChange={(e) => selectFontSize(e.target.value as FontSizeStep)}
                   aria-label={t("nav.fontStepSelect")}
                   data-testid="font-size-select"
-                  className="w-[46px] sm:w-auto appearance-none bg-transparent px-1 sm:px-1.5 py-1 text-[11px] sm:text-[12px] leading-none font-medium text-neutral-200 text-center cursor-pointer focus:outline-none"
+                  className="w-[46px] sm:w-auto appearance-none bg-transparent px-1 sm:px-1.5 py-1 text-[0.6875rem] sm:text-[0.75rem] leading-none font-medium text-neutral-200 text-center cursor-pointer focus:outline-none"
                 >
                   {fontSizeSteps(locale).map((step) => (
                     <option key={step.value} value={step.value} className="bg-neutral-900 text-neutral-100">
@@ -1006,7 +1006,7 @@ function MessengerSettingsButton({
                   aria-label={t("nav.fontIncrease")}
                   title={t("nav.fontIncreaseTitle")}
                   data-testid="font-size-inc"
-                  className="px-1.5 sm:px-2 py-1 rounded text-[11px] sm:text-[12px] leading-none font-semibold text-neutral-200 hover:text-white hover:bg-neutral-800 disabled:text-neutral-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                  className="px-1.5 sm:px-2 py-1 rounded text-[0.6875rem] sm:text-[0.75rem] leading-none font-semibold text-neutral-200 hover:text-white hover:bg-neutral-800 disabled:text-neutral-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                 >
                   A+
                 </button>
@@ -1034,7 +1034,7 @@ function MessengerSettingsButton({
           </div>
 
           <div className="border-t border-neutral-800 pt-2.5 space-y-1.5">
-            <div className="text-[11px] font-semibold uppercase tracking-wide text-neutral-400">
+            <div className="text-[0.6875rem] font-semibold uppercase tracking-wide text-neutral-400">
               {t("nav.quickLinks")}
             </div>
             <div className="grid grid-cols-2 gap-1">
@@ -1052,7 +1052,7 @@ function MessengerSettingsButton({
           </div>
 
           <div className="border-t border-neutral-800 pt-2.5 space-y-1.5">
-            <div className="text-[11px] font-semibold uppercase tracking-wide text-neutral-400">
+            <div className="text-[0.6875rem] font-semibold uppercase tracking-wide text-neutral-400">
               {t("nav.devTools")}
             </div>
             <div className="flex flex-wrap gap-1">
@@ -1165,6 +1165,7 @@ export interface ThreadMainViewProps extends Omit<ThreadPanelProps, "onClose"> {
   workspaceOpen?: boolean
   onToggleWorkspace?: () => void
   pendingDecisionsCount?: number
+  onOpenDecisionsPopup?: () => void
   mentionsOpen?: boolean
   totalUnreadMentions?: number
   onOpenMentions?: () => void
@@ -1203,6 +1204,7 @@ export function ThreadMainView({
   workspaceOpen = false,
   onToggleWorkspace,
   pendingDecisionsCount = 0,
+  onOpenDecisionsPopup,
   mentionsOpen = false,
   totalUnreadMentions = 0,
   onOpenMentions,
@@ -1382,13 +1384,25 @@ export function ThreadMainView({
           {isNonDm && threadOwnerName && (
             <span
               data-testid="chat-header-owner"
-              className="hidden sm:inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border border-blue-800/80 bg-blue-950/60 px-2 py-0.5 text-[11px] text-blue-200"
+              className="hidden sm:inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border border-blue-800/80 bg-blue-950/60 px-2 py-0.5 text-[0.6875rem] text-blue-200"
             >
               {t("msg.channelOwnerBadge", { name: threadOwnerName })}
             </span>
           )}
 
           <div className="relative ml-auto flex items-center gap-1.5 shrink-0">
+            {pendingDecisionsCount > 0 && onOpenDecisionsPopup && (
+              <button
+                type="button"
+                data-testid="messenger-approval-badge-btn"
+                aria-label={t("nav.reviewTitle")}
+                title={t("nav.reviewTitle")}
+                onClick={onOpenDecisionsPopup}
+                className="inline-flex min-w-[16px] h-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[0.625rem] font-bold leading-none text-neutral-950 hover:bg-amber-400"
+              >
+                {pendingDecisionsCount}
+              </button>
+            )}
             {onToggleWorkspace && (
               <button
                 type="button"
@@ -1405,14 +1419,6 @@ export function ThreadMainView({
               >
                 <PanelRight className="w-3.5 h-3.5 shrink-0" />
                 <span className="sr-only">{t("msg.workspaceToggle")}</span>
-                {pendingDecisionsCount > 0 && (
-                  <span
-                    data-testid="workspace-toggle-approval-badge"
-                    className="inline-flex min-w-[16px] h-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-bold leading-none text-neutral-950"
-                  >
-                    {pendingDecisionsCount}
-                  </span>
-                )}
               </button>
             )}
             <button
@@ -1810,7 +1816,7 @@ export function ChannelSettingsPanel({
                 data-testid="channel-visibility-toggle"
                 disabled={busy}
                 onClick={() => void toggleVisibility()}
-                className="rounded-md border border-neutral-700 px-2 py-0.5 text-[11px] text-neutral-200 hover:bg-neutral-800 disabled:opacity-50"
+                className="rounded-md border border-neutral-700 px-2 py-0.5 text-[0.6875rem] text-neutral-200 hover:bg-neutral-800 disabled:opacity-50"
               >
                 {visibility === "private" ? t("msg.visibilityPrivate") : t("msg.visibilityPublic")}
               </button>
@@ -1902,7 +1908,7 @@ export function ChannelSettingsPanel({
                 <span className="min-w-0 flex-1 truncate text-neutral-100">{m.memberId}</span>
                 <span
                   data-testid="channel-member-role"
-                  className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${m.role === "admin" ? "bg-amber-900/60 text-amber-200" : "bg-neutral-800 text-neutral-300"}`}
+                  className={`rounded px-1.5 py-0.5 text-[0.6875rem] font-medium ${m.role === "admin" ? "bg-amber-900/60 text-amber-200" : "bg-neutral-800 text-neutral-300"}`}
                 >
                   {m.role === "admin" ? t("msg.roleAdmin") : t("msg.roleMember")}
                 </span>
@@ -1927,7 +1933,7 @@ export function ChannelSettingsPanel({
             <div className="text-xs font-semibold text-neutral-400">{t("msg.inviteMember")}</div>
             {roles.length > 0 && (
               <div className="space-y-1">
-                <div className="text-[11px] text-neutral-500">{t("msg.quickAddAgents")}</div>
+                <div className="text-[0.6875rem] text-neutral-500">{t("msg.quickAddAgents")}</div>
                 <div className="flex flex-wrap gap-1.5">
                   {roles.map((role) => {
                     const alreadyMember = members.some((m) => m.memberId === role.id && m.memberKind === "agent")
@@ -3605,6 +3611,18 @@ export function MessengerView({
               />
             </button>
             <div data-testid="messenger-sidebar-actions" className="flex items-center gap-1 shrink-0">
+              {pendingDecisionsCount > 0 && (
+                <button
+                  type="button"
+                  data-testid="mobile-sidebar-approval-badge-btn"
+                  title={t("nav.reviewTitle")}
+                  aria-label={t("nav.reviewTitle")}
+                  onClick={() => setDecisionsPopupOpen(true)}
+                  className="sm:hidden min-w-[28px] h-7 inline-flex items-center justify-center rounded-md border border-amber-700/70 bg-amber-950/60 px-1.5 text-[0.625rem] font-bold text-amber-300 hover:bg-amber-900/60 hover:text-amber-200 transition-colors"
+                >
+                  {pendingDecisionsCount}
+                </button>
+              )}
               <button
                 type="button"
                 data-testid="mobile-sidebar-workspace-btn"
@@ -3614,14 +3632,6 @@ export function MessengerView({
                 className="relative sm:hidden w-7 h-7 inline-flex items-center justify-center rounded-md border border-neutral-800 text-neutral-300 hover:bg-neutral-900 hover:text-white transition-colors"
               >
                 <PanelRight className="w-3.5 h-3.5 shrink-0" />
-                {pendingDecisionsCount > 0 && (
-                  <span
-                    data-testid="mobile-sidebar-workspace-badge"
-                    className="absolute -top-1 -right-1 inline-flex min-w-[14px] h-3.5 items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-bold leading-none text-neutral-950"
-                  >
-                    {pendingDecisionsCount}
-                  </span>
-                )}
               </button>
               <button
                 type="button"
@@ -3717,7 +3727,7 @@ export function MessengerView({
           </div>
           {showCreateDm && (
             <form data-testid="create-dm-form" onSubmit={handleCreateDm} className="mx-2 my-2 space-y-2 rounded-md border border-neutral-800 bg-neutral-900/60 p-2">
-              <div className="text-[11px] font-semibold text-neutral-400">{t("msg.directMessage")}</div>
+              <div className="text-[0.6875rem] font-semibold text-neutral-400">{t("msg.directMessage")}</div>
               <input
                 type="text"
                 data-testid="create-dm-peer-id"
@@ -3726,7 +3736,7 @@ export function MessengerView({
                 placeholder={t("msg.dmPeerPlaceholder")}
                 className="w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-100"
               />
-              {createDmError && <p className="text-[11px] text-red-300">{createDmError}</p>}
+              {createDmError && <p className="text-[0.6875rem] text-red-300">{createDmError}</p>}
               <div className="flex items-center gap-1.5">
                 <button type="submit" data-testid="create-dm-submit" className="rounded bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-500">
                   {t("msg.openDm")}
@@ -3756,7 +3766,7 @@ export function MessengerView({
                 <option value="public">{t("msg.visibilityPublic")}</option>
                 <option value="private">{t("msg.visibilityPrivate")}</option>
               </select>
-              {createChannelError && <p className="text-[11px] text-red-300">{createChannelError}</p>}
+              {createChannelError && <p className="text-[0.6875rem] text-red-300">{createChannelError}</p>}
               <div className="flex items-center gap-1.5">
                 <button type="submit" data-testid="create-channel-submit" className="rounded bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-500">
                   {t("msg.create")}
@@ -3781,7 +3791,7 @@ export function MessengerView({
                 {Math.max(totalUnreadMentions, unreadMentionsCount) > 0 && (
                   <span
                     data-testid="mentions-inbox-badge"
-                    className="min-w-4 px-1 rounded-full bg-rose-600 text-white text-[10px] leading-4 text-center font-semibold"
+                    className="min-w-4 px-1 rounded-full bg-rose-600 text-white text-[0.625rem] leading-4 text-center font-semibold"
                   >
                     {Math.max(totalUnreadMentions, unreadMentionsCount) > 99
                       ? "99+"
@@ -3808,7 +3818,7 @@ export function MessengerView({
                       data-testid="mentions-clear-btn"
                       disabled={mentions.length === 0}
                       onClick={() => void handleClearMentions()}
-                      className="rounded px-1.5 py-0.5 text-[11px] text-neutral-400 hover:bg-neutral-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                      className="rounded px-1.5 py-0.5 text-[0.6875rem] text-neutral-400 hover:bg-neutral-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       {t("msg.mentionsClear")}
                     </button>
@@ -3838,7 +3848,7 @@ export function MessengerView({
                         }}
                         className="w-full px-2.5 py-2 text-left hover:bg-neutral-900"
                       >
-                        <div className="flex items-center justify-between text-[11px] text-neutral-500">
+                        <div className="flex items-center justify-between text-[0.6875rem] text-neutral-500">
                           <span className="truncate font-medium text-neutral-300">{item.author}</span>
                           <span className="truncate">
                             {resolveMentionChannelLabel(item.channel_id, state.channels)}
@@ -3978,7 +3988,7 @@ export function MessengerView({
               {groups.length > 0 && (
                 <span
                   data-testid="sidebar-groups-count"
-                  className="ml-auto min-w-5 rounded-full bg-neutral-800 px-1.5 py-0.5 text-center text-[10px] font-semibold text-neutral-200"
+                  className="ml-auto min-w-5 rounded-full bg-neutral-800 px-1.5 py-0.5 text-center text-[0.625rem] font-semibold text-neutral-200"
                 >
                   {groups.length}
                 </span>
@@ -4117,6 +4127,7 @@ export function MessengerView({
               workspaceOpen={panel?.kind === "workspace"}
               onToggleWorkspace={() => setPanel((prev) => (prev?.kind === "workspace" ? null : { kind: "workspace", tab: "docs" }))}
               pendingDecisionsCount={pendingDecisionsCount}
+              onOpenDecisionsPopup={() => setDecisionsPopupOpen(true)}
               mentionsOpen={mentionsOpen}
               totalUnreadMentions={totalUnreadMentions}
               onOpenMentions={() => void handleToggleMentions()}
@@ -4153,13 +4164,25 @@ export function MessengerView({
                   type="button"
                   data-testid="chat-header-owner"
                   onClick={openSettings}
-                  className="hidden sm:inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border border-blue-800/80 bg-blue-950/60 px-2 py-0.5 text-[11px] text-blue-200 hover:bg-blue-900/60 hover:text-white"
+                  className="hidden sm:inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border border-blue-800/80 bg-blue-950/60 px-2 py-0.5 text-[0.6875rem] text-blue-200 hover:bg-blue-900/60 hover:text-white"
                 >
                   {t("msg.channelOwnerBadge", { name: ownerName })}
                 </button>
               )
             })()}
             <div className="relative ml-auto flex items-center gap-1.5 shrink-0">
+              {pendingDecisionsCount > 0 && (
+                <button
+                  type="button"
+                  data-testid="messenger-approval-badge-btn"
+                  aria-label={t("nav.reviewTitle")}
+                  title={t("nav.reviewTitle")}
+                  onClick={() => setDecisionsPopupOpen(true)}
+                  className="inline-flex min-w-[16px] h-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[0.625rem] font-bold leading-none text-neutral-950 hover:bg-amber-400"
+                >
+                  {pendingDecisionsCount}
+                </button>
+              )}
               <button
                 type="button"
                 data-testid="workspace-drawer-toggle"
@@ -4175,14 +4198,6 @@ export function MessengerView({
               >
                 <PanelRight className="w-3.5 h-3.5 shrink-0" />
                 <span className="sr-only">{t("msg.workspaceToggle")}</span>
-                {pendingDecisionsCount > 0 && (
-                  <span
-                    data-testid="workspace-toggle-approval-badge"
-                    className="inline-flex min-w-[16px] h-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-bold leading-none text-neutral-950"
-                  >
-                    {pendingDecisionsCount}
-                  </span>
-                )}
               </button>
               <form data-testid="message-search-form" onSubmit={handleSearch} className="hidden sm:flex relative items-center">
                 <Search className="pointer-events-none absolute left-2 w-3.5 h-3.5 text-neutral-500" />
@@ -4289,7 +4304,7 @@ export function MessengerView({
                           }}
                           className="w-full px-2.5 py-2 text-left hover:bg-neutral-900"
                         >
-                          <div className="flex items-center justify-between text-[11px] text-neutral-500">
+                          <div className="flex items-center justify-between text-[0.6875rem] text-neutral-500">
                             <span className="truncate font-medium text-neutral-300">{item.author}</span>
                             <span className="truncate">{item.channel_id}</span>
                           </div>
@@ -4649,7 +4664,7 @@ export function MessengerView({
             <Bell className="mt-0.5 h-4 w-4 shrink-0 text-blue-400" />
             <div className="min-w-0 flex-1">
               <p className="text-xs font-semibold text-neutral-100">{t("msg.pwaPushPromptTitle")}</p>
-              <p className="mt-1 text-[11px] leading-relaxed text-neutral-400">{t("msg.pwaPushPromptDesc")}</p>
+              <p className="mt-1 text-[0.6875rem] leading-relaxed text-neutral-400">{t("msg.pwaPushPromptDesc")}</p>
               <div className="mt-3 flex justify-end gap-2">
                 <button
                   type="button"
@@ -4830,7 +4845,7 @@ export function GroupsPanel({
                         type="button"
                         data-testid={`group-delete-${g.handle}`}
                         onClick={() => void onDeleteGroup(g.id)}
-                        className="rounded border border-neutral-800 px-2 py-0.5 text-[11px] text-neutral-400 hover:border-red-800 hover:text-red-300"
+                        className="rounded border border-neutral-800 px-2 py-0.5 text-[0.6875rem] text-neutral-400 hover:border-red-800 hover:text-red-300"
                       >
                         {t("msg.groupDelete")}
                       </button>
@@ -4861,7 +4876,7 @@ export function GroupsPanel({
 
                     {roles.length > 0 && (
                       <div className="space-y-1">
-                        <div className="text-[11px] text-neutral-500">{t("msg.quickAddAgents")}</div>
+                        <div className="text-[0.6875rem] text-neutral-500">{t("msg.quickAddAgents")}</div>
                         <div className="flex flex-wrap gap-1.5">
                           {roles.map((r) => {
                             const added = existingAgents.has(r.id)
@@ -4872,7 +4887,7 @@ export function GroupsPanel({
                                 data-testid={`group-quick-add-${g.handle}-${r.id}`}
                                 disabled={added}
                                 onClick={() => void onAddMember(g.id, { member_id: r.id, member_kind: "agent" })}
-                                className="rounded border border-neutral-700 bg-neutral-950 px-2 py-0.5 text-[11px] text-neutral-300 hover:border-blue-600 hover:text-white disabled:opacity-40"
+                                className="rounded border border-neutral-700 bg-neutral-950 px-2 py-0.5 text-[0.6875rem] text-neutral-300 hover:border-blue-600 hover:text-white disabled:opacity-40"
                               >
                                 + {r.label} ({r.id})
                               </button>

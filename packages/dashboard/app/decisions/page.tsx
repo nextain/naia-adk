@@ -3,13 +3,19 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
+import { Check, Copy } from "lucide-react"
+import { copyTextToClipboard } from "../docs/clipboard"
+import { DecisionCommentForm } from "./DecisionCommentForm"
 import {
   decisionDocHref,
   decisionHref,
   decisionStatusBadgeClass,
+  displayDecisionId,
   fetchDecisions,
   isApprovalInvalidatedError,
+  postDecisionComment,
   resolveDecisionItem,
+  withdrawDecisionItem,
   type DecisionAction,
   type DecisionItem,
   type DecisionsSnapshot,
@@ -33,6 +39,8 @@ function statusLabel(status: DecisionItem["status"], t: (key: any) => string): s
       return t("dec.approve")
     case "rejected":
       return t("dec.reject")
+    case "withdrawn":
+      return t("dec.withdrawn")
     case "acknowledged":
       return t("dec.acknowledge")
     case "resolved":
@@ -55,18 +63,45 @@ function DecisionsRow({
   highlight,
   busy,
   onResolve,
+  onChanged,
 }: {
   item: DecisionItem
   highlight: boolean
   busy: boolean
   onResolve: (id: string, action: DecisionAction, code?: string) => void
+  onChanged?: () => void
 }) {
   const t = useT()
   const [confirming, setConfirming] = useState(false)
   const [sheetOpen, setSheetOpen] = useState(false)
+  const [commentOpen, setCommentOpen] = useState(false)
+  const [withdrawing, setWithdrawing] = useState(false)
+  const [withdrawError, setWithdrawError] = useState<string | null>(null)
+  const [idCopied, setIdCopied] = useState(false)
   const href = decisionHref(item)
   const docLink = item.kind === "approval" || item.kind === "work" ? decisionDocHref(item) : null
   const approvalCode = item.kind === "approval" ? extractDecisionApprovalCode(item) : null
+  const displayId = item.displayId ?? displayDecisionId(item)
+  const isPendingApproval = item.kind === "approval" && item.status === "pending"
+  const handleCopyId = async () => {
+    const ok = await copyTextToClipboard(displayId)
+    if (ok) {
+      setIdCopied(true)
+      setTimeout(() => setIdCopied(false), 2000)
+    }
+  }
+  const handleWithdraw = async () => {
+    if (withdrawing) return
+    setWithdrawing(true)
+    setWithdrawError(null)
+    const res = await withdrawDecisionItem(item.id)
+    setWithdrawing(false)
+    if (res.ok) {
+      onChanged?.()
+    } else {
+      setWithdrawError(t("dec.withdrawFailed"))
+    }
+  }
   return (
     <div
       data-testid={`decision-row-${item.id}`}
@@ -74,12 +109,32 @@ function DecisionsRow({
       className={`rounded-lg border p-4 space-y-2 ${highlight ? "border-amber-500 bg-amber-950/20" : "border-neutral-800 bg-neutral-900/40"}`}
     >
       <div className="flex flex-wrap items-center gap-2">
-        <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${statusBadgeClass(item.status)}`}>
+        <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[0.6875rem] font-semibold ${statusBadgeClass(item.status)}`}>
           {statusLabel(item.status, t)}
         </span>
         <span className="min-w-0 flex-1 truncate text-sm font-medium text-white" title={item.title}>
           {item.title}
         </span>
+        <button
+          type="button"
+          data-testid={`decision-copy-id-${item.id}`}
+          title={t("dec.copyId")}
+          aria-label={`${t("dec.copyId")}: ${displayId}`}
+          onClick={() => void handleCopyId()}
+          className="inline-flex shrink-0 items-center gap-1 rounded border border-neutral-700 bg-neutral-800 px-1.5 py-0.5 text-[0.6875rem] font-medium text-neutral-200 hover:bg-neutral-700 hover:text-white"
+        >
+          {idCopied ? (
+            <>
+              <Check className="h-3 w-3 text-emerald-400" />
+              <span>{t("common.copied")} ✓</span>
+            </>
+          ) : (
+            <>
+              <Copy className="h-3 w-3" />
+              <span>{displayId}</span>
+            </>
+          )}
+        </button>
       </div>
       {item.detail && <p className="text-xs text-neutral-400 break-words whitespace-pre-wrap">{item.detail}</p>}
       {item.kind === "approval" && (
@@ -88,7 +143,7 @@ function DecisionsRow({
             type="button"
             data-testid={`decision-full-detail-button-${item.id}`}
             onClick={() => setSheetOpen(true)}
-            className="text-[11px] font-medium text-emerald-400 underline hover:text-emerald-300"
+            className="text-[0.6875rem] font-medium text-emerald-400 underline hover:text-emerald-300"
           >
             {t("dec.viewFullDetail")}
           </button>
@@ -101,9 +156,10 @@ function DecisionsRow({
           busy={busy}
           onClose={() => setSheetOpen(false)}
           onResolve={onResolve}
+          onChanged={onChanged}
         />
       )}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-neutral-500">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.6875rem] text-neutral-500">
         <span>{item.kind}</span>
         {item.actor && <span>{item.actor}</span>}
         {item.method && <span className="font-mono">{item.method}</span>}
@@ -136,22 +192,41 @@ function DecisionsRow({
           </Link>
         )}
         {item.status === "pending" && item.kind !== "publish_review" && (
-          <span className="ml-auto flex items-center gap-1.5">
+          <span className="ml-auto flex flex-wrap items-center gap-1.5">
             {item.kind === "approval" ? (
               <>
                 <button
                   type="button"
+                  data-testid={`decision-comment-toggle-${item.id}`}
+                  onClick={() => setCommentOpen((v) => !v)}
+                  className="rounded bg-neutral-700 min-h-[44px] sm:min-h-0 px-4 py-2 sm:px-3 sm:py-1 text-sm sm:text-xs font-medium text-white hover:bg-neutral-600"
+                >
+                  {t("dec.comment")}
+                </button>
+                <button
+                  type="button"
+                  data-testid={`decision-withdraw-${item.id}`}
+                  disabled={busy || withdrawing}
+                  onClick={() => void handleWithdraw()}
+                  className="rounded bg-neutral-800 min-h-[44px] sm:min-h-0 px-4 py-2 sm:px-3 sm:py-1 text-sm sm:text-xs font-medium text-neutral-200 hover:bg-neutral-700 hover:text-white disabled:opacity-50"
+                >
+                  {t("dec.withdraw")}
+                </button>
+                <button
+                  type="button"
+                  data-testid={`decision-approve-${item.id}`}
                   disabled={busy}
                   onClick={() => setConfirming(true)}
-                  className="rounded bg-emerald-700 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-600 disabled:opacity-50"
+                  className="rounded bg-emerald-700 min-h-[44px] sm:min-h-0 px-4 py-2 sm:px-3 sm:py-1 text-sm sm:text-xs font-medium text-white hover:bg-emerald-600 disabled:opacity-50"
                 >
                   {t("dec.approve")}
                 </button>
                 <button
                   type="button"
+                  data-testid={`decision-reject-${item.id}`}
                   disabled={busy}
                   onClick={() => onResolve(item.id, "reject")}
-                  className="rounded bg-rose-800 px-3 py-1 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-50"
+                  className="rounded bg-rose-800 min-h-[44px] sm:min-h-0 px-4 py-2 sm:px-3 sm:py-1 text-sm sm:text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-50"
                 >
                   {t("dec.reject")}
                 </button>
@@ -161,7 +236,7 @@ function DecisionsRow({
                 type="button"
                 disabled={busy}
                 onClick={() => onResolve(item.id, "acknowledge")}
-                className="rounded bg-neutral-700 px-3 py-1 text-xs font-medium text-white hover:bg-neutral-600 disabled:opacity-50"
+                className="rounded bg-neutral-700 min-h-[44px] sm:min-h-0 px-4 py-2 sm:px-3 sm:py-1 text-sm sm:text-xs font-medium text-white hover:bg-neutral-600 disabled:opacity-50"
               >
                 {t("dec.acknowledge")}
               </button>
@@ -169,6 +244,20 @@ function DecisionsRow({
           </span>
         )}
       </div>
+      {isPendingApproval && commentOpen && (
+        <div className="pt-1">
+          <DecisionCommentForm
+            inputTestId={`decision-comment-input-${item.id}`}
+            submitTestId={`decision-comment-submit-${item.id}`}
+            onSubmit={async (text) => (await postDecisionComment(item.id, text)).ok}
+          />
+        </div>
+      )}
+      {isPendingApproval && withdrawError && (
+        <p role="alert" className="text-xs text-rose-400">
+          {withdrawError}
+        </p>
+      )}
       {confirming && item.status === "pending" && item.kind === "approval" && (
         <ApprovalCodeConfirm
           expectedCode={approvalCode}
@@ -315,6 +404,7 @@ function DecisionsInner() {
             highlight={focusItem === item.id}
             busy={busyId === item.id}
             onResolve={handleResolve}
+            onChanged={() => void refresh()}
           />
         ))}
       </div>

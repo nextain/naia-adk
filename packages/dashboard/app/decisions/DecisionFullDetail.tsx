@@ -5,7 +5,16 @@ import React, { useEffect, useState } from "react"
 import { Check, Copy, X } from "lucide-react"
 import { copyTextToClipboard } from "../docs/clipboard"
 import { useT } from "../i18n/provider.tsx"
-import type { DecisionAction, DecisionAttachment, DecisionItem } from "./decisions-client"
+import { DecisionCommentForm } from "./DecisionCommentForm"
+import {
+  decisionStatusBadgeClass,
+  displayDecisionId,
+  postDecisionComment,
+  withdrawDecisionItem,
+  type DecisionAction,
+  type DecisionAttachment,
+  type DecisionItem,
+} from "./decisions-client"
 
 /** Messenger attachment download endpoint (same shape as the messages UI). */
 export function decisionAttachmentHref(attachmentId: string): string {
@@ -44,21 +53,28 @@ export interface DecisionFullDetailSheetProps {
   busy: boolean
   onClose: () => void
   onResolve: (id: string, action: DecisionAction, code?: string) => void
+  onChanged?: () => void
 }
 
 /**
  * 승인 항목 전문 시트: 휴대폰(<640px) 전체 화면, PC(sm+) 중앙 모달.
  * 전문(whitespace-pre-wrap, 스크롤) + `첨부:` 목록 + 메신저 첨부 열기 링크 + 승인/거절·코드 복사.
  */
-export function DecisionFullDetailSheet({ item, approvalCode, busy, onClose, onResolve }: DecisionFullDetailSheetProps) {
+export function DecisionFullDetailSheet({ item, approvalCode, busy, onClose, onResolve, onChanged }: DecisionFullDetailSheetProps) {
   const t = useT()
   const [copied, setCopied] = useState(false)
+  const [idCopied, setIdCopied] = useState(false)
   const [confirming, setConfirming] = useState(false)
+  const [commentOpen, setCommentOpen] = useState(false)
+  const [withdrawing, setWithdrawing] = useState(false)
+  const [withdrawError, setWithdrawError] = useState<string | null>(null)
   const fullText = decisionFullText(item)
   const attachmentNames = parseAttachmentLines(fullText)
   const attachments: DecisionAttachment[] = Array.isArray(item.attachments)
     ? item.attachments.filter((a) => a && typeof a.id === "string")
     : []
+  const displayId = item.displayId ?? displayDecisionId(item)
+  const isPending = item.status === "pending"
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -74,6 +90,28 @@ export function DecisionFullDetailSheet({ item, approvalCode, busy, onClose, onR
     if (ok) {
       setCopied(true)
       setTimeout(() => setCopied(false), 2000)
+    }
+  }
+
+  const handleCopyId = async () => {
+    const ok = await copyTextToClipboard(displayId)
+    if (ok) {
+      setIdCopied(true)
+      setTimeout(() => setIdCopied(false), 2000)
+    }
+  }
+
+  const handleWithdraw = async () => {
+    if (withdrawing) return
+    setWithdrawing(true)
+    setWithdrawError(null)
+    const res = await withdrawDecisionItem(item.id)
+    setWithdrawing(false)
+    if (res.ok) {
+      onChanged?.()
+      onClose()
+    } else {
+      setWithdrawError(t("dec.withdrawFailed"))
     }
   }
 
@@ -94,6 +132,31 @@ export function DecisionFullDetailSheet({ item, approvalCode, busy, onClose, onR
           <h3 className="min-w-0 flex-1 truncate text-sm font-semibold text-white" title={item.title}>
             {t("dec.fullDetailTitle")}: {item.title}
           </h3>
+          {item.status === "withdrawn" && (
+            <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[0.625rem] font-semibold ${decisionStatusBadgeClass(item.status)}`}>
+              {t("dec.withdrawn")}
+            </span>
+          )}
+          <button
+            type="button"
+            data-testid={`decision-full-copy-id-${item.id}`}
+            title={t("dec.copyId")}
+            aria-label={`${t("dec.copyId")}: ${displayId}`}
+            onClick={() => void handleCopyId()}
+            className="inline-flex shrink-0 items-center gap-1 rounded border border-neutral-700 bg-neutral-800 px-1.5 py-0.5 text-[0.6875rem] font-medium text-neutral-200 hover:bg-neutral-700 hover:text-white"
+          >
+            {idCopied ? (
+              <>
+                <Check className="h-3 w-3 text-emerald-400" />
+                <span>{t("common.copied")} ✓</span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-3 w-3" />
+                <span>{displayId}</span>
+              </>
+            )}
+          </button>
           <button
             type="button"
             data-testid={`decision-full-close-${item.id}`}
@@ -148,13 +211,32 @@ export function DecisionFullDetailSheet({ item, approvalCode, busy, onClose, onR
           )}
         </div>
 
+        {isPending && (
+          <div className="space-y-1.5 border-t border-neutral-800 p-3">
+            <button
+              type="button"
+              data-testid={`decision-full-comment-toggle-${item.id}`}
+              onClick={() => setCommentOpen((v) => !v)}
+              className="rounded bg-neutral-700 min-h-[44px] sm:min-h-0 px-4 py-2 sm:px-3 sm:py-1.5 text-sm sm:text-xs font-medium text-white hover:bg-neutral-600"
+            >
+              {t("dec.comment")}
+            </button>
+            {commentOpen && (
+              <DecisionCommentForm
+                inputTestId={`decision-full-comment-input-${item.id}`}
+                submitTestId={`decision-full-comment-submit-${item.id}`}
+                onSubmit={async (text) => (await postDecisionComment(item.id, text)).ok}
+              />
+            )}
+          </div>
+        )}
         <div className="flex flex-wrap items-center gap-2 border-t border-neutral-800 p-3">
           {approvalCode && (
             <button
               type="button"
               data-testid={`decision-full-copy-code-${item.id}`}
               onClick={() => void handleCopyCode()}
-              className="inline-flex items-center gap-1 rounded border border-neutral-700 bg-neutral-800 px-2 py-1 text-[11px] font-medium text-neutral-200 hover:bg-neutral-700 hover:text-white"
+              className="inline-flex items-center gap-1 rounded border border-neutral-700 bg-neutral-800 px-2 py-1 text-[0.6875rem] font-medium text-neutral-200 hover:bg-neutral-700 hover:text-white"
             >
               {copied ? (
                 <>
@@ -169,27 +251,43 @@ export function DecisionFullDetailSheet({ item, approvalCode, busy, onClose, onR
               )}
             </button>
           )}
-          <span className="ml-auto flex items-center gap-1.5">
-            <button
-              type="button"
-              data-testid={`decision-full-approve-${item.id}`}
-              disabled={busy}
-              onClick={() => setConfirming(true)}
-              className="rounded bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-600 disabled:opacity-50"
-            >
-              {t("dec.approve")}
-            </button>
-            <button
-              type="button"
-              data-testid={`decision-full-reject-${item.id}`}
-              disabled={busy}
-              onClick={() => onResolve(item.id, "reject")}
-              className="rounded bg-rose-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-50"
-            >
-              {t("dec.reject")}
-            </button>
-          </span>
+          {isPending ? (
+            <span className="ml-auto flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                data-testid={`decision-full-withdraw-${item.id}`}
+                disabled={busy || withdrawing}
+                onClick={() => void handleWithdraw()}
+                className="rounded bg-neutral-800 min-h-[44px] sm:min-h-0 px-4 py-2 sm:px-3 sm:py-1.5 text-sm sm:text-xs font-medium text-neutral-200 hover:bg-neutral-700 hover:text-white disabled:opacity-50"
+              >
+                {t("dec.withdraw")}
+              </button>
+              <button
+                type="button"
+                data-testid={`decision-full-approve-${item.id}`}
+                disabled={busy}
+                onClick={() => setConfirming(true)}
+                className="rounded bg-emerald-700 min-h-[44px] sm:min-h-0 px-4 py-2 sm:px-3 sm:py-1.5 text-sm sm:text-xs font-medium text-white hover:bg-emerald-600 disabled:opacity-50"
+              >
+                {t("dec.approve")}
+              </button>
+              <button
+                type="button"
+                data-testid={`decision-full-reject-${item.id}`}
+                disabled={busy}
+                onClick={() => onResolve(item.id, "reject")}
+                className="rounded bg-rose-800 min-h-[44px] sm:min-h-0 px-4 py-2 sm:px-3 sm:py-1.5 text-sm sm:text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                {t("dec.reject")}
+              </button>
+            </span>
+          ) : null}
         </div>
+        {withdrawError && (
+          <p role="alert" className="px-3 pb-3 text-xs text-rose-400">
+            {withdrawError}
+          </p>
+        )}
         {confirming && (
           <ApprovalCodeConfirm
             expectedCode={approvalCode}

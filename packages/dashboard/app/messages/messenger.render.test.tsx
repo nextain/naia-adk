@@ -2312,7 +2312,7 @@ describe("대화 화면 (메신저 1차)", () => {
 })
 
 describe("mobile UX — font sizes, thread unread badge, and header mentions shortcut", () => {
-  it("renders thread-unread-badge-* and mobile text-[15px] sm:text-sm in ChannelList", () => {
+  it("renders thread-unread-badge-* and mobile text-[0.9375rem] sm:text-sm in ChannelList", () => {
     const html = renderToStaticMarkup(
       <ChannelList
         channels={[
@@ -2336,7 +2336,7 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     )
     assert.match(html, /data-testid="thread-unread-badge-th-1"/)
     assert.match(html, />3<\/span>/)
-    assert.match(html, /text-\[15px\][^"]*sm:text-sm/)
+    assert.match(html, /text-\[0\.9375rem\][^"]*sm:text-sm/)
   })
 
   it("removes duplicate header-mentions-btn from MessengerView and ThreadMainView headers and shows unread badge + chevron on sidebar mentions-inbox-btn", () => {
@@ -3769,7 +3769,7 @@ describe("Assistant DM top section & WorkspaceDrawer personal schedule", () => {
 })
 
 describe("Workspace approval badge, popup button, icon-only controls, compact logo, and root redirect", () => {
-  it("shows workspace-toggle-approval-badge on workspace-drawer-toggle only when pendingDecisionsCount > 0", () => {
+  it("shows independent messenger-approval-badge-btn (docs flash free) only when pendingDecisionsCount > 0", () => {
     const htmlWithPending = renderToStaticMarkup(
       <I18nProvider initialLocale="ko">
         <MessengerView
@@ -3782,8 +3782,13 @@ describe("Workspace approval badge, popup button, icon-only controls, compact lo
       </I18nProvider>,
     )
     assert.match(htmlWithPending, /data-testid="workspace-drawer-toggle"/)
-    assert.match(htmlWithPending, /data-testid="workspace-toggle-approval-badge"/)
-    assert.match(htmlWithPending, /data-testid="workspace-toggle-approval-badge"[^>]*>3<\/span>/)
+    assert.match(htmlWithPending, /data-testid="messenger-approval-badge-btn"/)
+    assert.match(htmlWithPending, /data-testid="messenger-approval-badge-btn"[^>]*>3<\/button>/)
+    assert.match(htmlWithPending, /data-testid="mobile-sidebar-approval-badge-btn"/)
+    const toggle = htmlWithPending.match(/<button[^>]*data-testid="workspace-drawer-toggle"[^>]*>[\s\S]*?<\/button>/)?.[0] ?? ""
+    assert.doesNotMatch(toggle, /workspace-toggle-approval-badge/, "workspace toggle must not carry the approval badge")
+    const sidebarBtn = htmlWithPending.match(/<button[^>]*data-testid="mobile-sidebar-workspace-btn"[^>]*>[\s\S]*?<\/button>/)?.[0] ?? ""
+    assert.doesNotMatch(sidebarBtn, /mobile-sidebar-workspace-badge/, "mobile sidebar toggle must not carry the approval badge")
 
     const htmlWithZero = renderToStaticMarkup(
       <I18nProvider initialLocale="ko">
@@ -3799,8 +3804,13 @@ describe("Workspace approval badge, popup button, icon-only controls, compact lo
     assert.match(htmlWithZero, /data-testid="workspace-drawer-toggle"/)
     assert.doesNotMatch(
       htmlWithZero,
-      /data-testid="workspace-toggle-approval-badge"/,
-      "workspace-toggle-approval-badge must not render when pendingDecisionsCount is 0",
+      /data-testid="messenger-approval-badge-btn"/,
+      "messenger-approval-badge-btn must not render when pendingDecisionsCount is 0",
+    )
+    assert.doesNotMatch(
+      htmlWithZero,
+      /data-testid="mobile-sidebar-approval-badge-btn"/,
+      "mobile-sidebar-approval-badge-btn must not render when pendingDecisionsCount is 0",
     )
   })
 
