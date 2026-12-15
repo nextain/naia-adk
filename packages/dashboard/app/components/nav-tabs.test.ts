@@ -59,6 +59,7 @@ describe("위 탭", () => {
         ["schedule", "/schedule", "일정"],
         ["decisions", "/decisions", "결정"],
         ["work", "/work", "작업"],
+        ["external-agents", "/settings/external-agents", "외부 에이전트"],
       ],
     )
     const withAx = settingsMenuNavLinks(false, true, "en")
@@ -70,6 +71,7 @@ describe("위 탭", () => {
         ["schedule", "/schedule", "Schedule", false],
         ["decisions", "/decisions", "Decisions", false],
         ["work", "/work", "Work", true],
+        ["external-agents", "/settings/external-agents", "External Agents", false],
         ["ax-messenger", "/ax/messenger", "Matrix Chat", false],
       ],
     )
