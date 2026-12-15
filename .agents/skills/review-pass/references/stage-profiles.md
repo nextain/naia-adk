@@ -102,10 +102,10 @@ replacement role names and must not be recorded as role coverage.
   4. `authority_release` — (same as above)
   5. `complexity_release` — (same as above)
   6. `post_implementation_audit_loop` — (same as above; zero-drift post-implementation audit is mandatory even without REQ-IDs)
+  7. `ui_level_review` (`FINDING-UI-LEVEL-REVIEW`) — Same blocking check: Desktop (>=1280px) and Mobile (390px) rendered evidence, approved SC mockup parity, all core states, intact layout and controls, and independent inspection of actual evidence; missing evidence forces NOT_CLEAN. Exempt tasks require UI/SC impact: none.
 
 Integration issues new stage-bound receipts for the same four canonical roles. Planning role
 receipts do not count toward integration coverage.
-  7. `ui_level_review` (`FINDING-UI-LEVEL-REVIEW`) — Same blocking check: Desktop (>=1280px) and Mobile (390px) rendered evidence, approved SC mockup parity, all core states, intact layout and controls, and independent inspection of actual evidence; missing evidence forces NOT_CLEAN. Exempt tasks require UI/SC impact: none.
 
 ### 1.1 Separated Reviewer Roles
 
