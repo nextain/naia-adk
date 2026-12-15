@@ -164,35 +164,35 @@ describe("테마(라이트·다크·시스템) 선택·저장 및 초기화 스�
       return { attrs, style, customProps }
     }
 
-    // 1) 기본(저장값 없음) + OS 라이트 -> data-theme="light", data-font-size="md"(루트 15px, 본문 16px)
+    // 1) 기본(저장값 없음) + OS 라이트 -> data-theme="light", data-font-size="md"(루트 16px, 본문 16px, 1:1)
     const defaultLight = runInit(null, null, false)
     assert.equal(defaultLight.attrs["data-theme"], "light")
     assert.equal(defaultLight.attrs["data-theme-pref"], "system")
     assert.equal(defaultLight.attrs["data-font-size"], "md")
-    assert.equal(defaultLight.style.fontSize, "15px")
+    assert.equal(defaultLight.style.fontSize, "16px")
     assert.equal(defaultLight.customProps["--naia-body-font-size"], "16px")
     assert.equal(defaultLight.style.colorScheme, "light")
 
-    // 2) 저장된 light + lg(크게) -> OS가 dark여도 data-theme="light", 루트 16px, 본문 18px
+    // 2) 저장된 light + lg(크게) -> OS가 dark여도 data-theme="light", 루트 18px, 본문 18px (1:1)
     const savedLightLg = runInit("light", "lg", true)
     assert.equal(savedLightLg.attrs["data-theme"], "light")
     assert.equal(savedLightLg.attrs["data-theme-pref"], "light")
     assert.equal(savedLightLg.attrs["data-font-size"], "lg")
-    assert.equal(savedLightLg.style.fontSize, "16px")
+    assert.equal(savedLightLg.style.fontSize, "18px")
     assert.equal(savedLightLg.customProps["--naia-body-font-size"], "18px")
 
-    // 3) 3xl(최대) -> 루트 fontSize 상한 18px, 본문 --naia-body-font-size 28px
+    // 3) 3xl(최대) -> 루트 24px, 본문 --naia-body-font-size 24px (1:1, 구 18px 상한 제거)
     const saved3xl = runInit("dark", "3xl", true)
     assert.equal(saved3xl.attrs["data-font-size"], "3xl")
-    assert.equal(saved3xl.style.fontSize, "18px")
-    assert.equal(saved3xl.customProps["--naia-body-font-size"], "28px")
+    assert.equal(saved3xl.style.fontSize, "24px")
+    assert.equal(saved3xl.customProps["--naia-body-font-size"], "24px")
 
     // 4) localStorage 접근 예외 시에도 죽지 않고 시스템 테마 및 기본 글자 크기로 폴백
     const blockedStorage = runInit("light", "xl", true, true)
     assert.equal(blockedStorage.attrs["data-theme"], "dark")
     assert.equal(blockedStorage.attrs["data-theme-pref"], "system")
     assert.equal(blockedStorage.attrs["data-font-size"], "md")
-    assert.equal(blockedStorage.style.fontSize, "15px")
+    assert.equal(blockedStorage.style.fontSize, "16px")
     assert.equal(blockedStorage.customProps["--naia-body-font-size"], "16px")
   })
 })
@@ -209,8 +209,8 @@ describe("글자 크기 4단계(작게·보통·크게·아주 크게) 저장 �
       ["md", 16, "보통"],
       ["lg", 18, "크게"],
       ["xl", 20, "아주 크게"],
-      ["2xl", 24, "더 크게"],
-      ["3xl", 28, "최대"],
+      ["2xl", 22, "더 크게"],
+      ["3xl", 24, "최대"],
     ]
     for (const [step, px, label] of expected) {
       assert.equal(writeFontSizeStep(step, storage), true)
@@ -255,7 +255,7 @@ describe("글자 크기 4단계(작게·보통·크게·아주 크게) 저장 �
     )
     assert.equal(attrs["data-theme"], "light")
     assert.equal(attrs["data-font-size"], "lg")
-    assert.equal(style.fontSize, "16px")
+    assert.equal(style.fontSize, "18px")
     assert.equal(customProps["--naia-body-font-size"], "18px")
     assert.equal(style.colorScheme, "light")
   })
@@ -384,14 +384,20 @@ describe("Nav 및 RootLayout 렌더·WCAG AA 대비 시험", () => {
   })
 })
 
-describe("P0 묶음 A — 글자 크기 비례 확대 (md 16px · 3xl 루트 24px/본문 26px)", () => {
-  it("theme-prefs는 2xl(24px)과 3xl(28px) 단계를 지원하고 globals.css에도 정의된다", async () => {
+describe("P0 묶음 A — 글자 크기 1:1 통일 (md 16px · 3xl 루트 24px/본문 24px)", () => {
+  it("theme-prefs는 2xl(22px)과 3xl(24px) 단계를 지원하고 globals.css에도 1:1로 정의된다", async () => {
     const { readFileSync } = await import("node:fs")
     const prefs = await import("../theme-prefs.ts")
     assert.equal(prefs.isFontSizeStep("2xl"), true)
     assert.equal(prefs.isFontSizeStep("3xl"), true)
-    assert.equal(prefs.fontSizePx("2xl"), 24)
-    assert.equal(prefs.fontSizePx("3xl"), 28)
+    assert.equal(prefs.fontSizePx("2xl"), 22)
+    assert.equal(prefs.fontSizePx("3xl"), 24)
+    assert.equal(prefs.rootFontSizePx("sm"), 14)
+    assert.equal(prefs.rootFontSizePx("md"), 16)
+    assert.equal(prefs.rootFontSizePx("lg"), 18)
+    assert.equal(prefs.rootFontSizePx("xl"), 20)
+    assert.equal(prefs.rootFontSizePx("2xl"), 22)
+    assert.equal(prefs.rootFontSizePx("3xl"), 24)
     assert.equal(prefs.stepFontSize("xl", 1), "2xl")
     assert.equal(prefs.stepFontSize("2xl", 1), "3xl")
     assert.equal(prefs.stepFontSize("3xl", 1), "3xl")
@@ -400,8 +406,8 @@ describe("P0 묶음 A — 글자 크기 비례 확대 (md 16px · 3xl 루트 24p
     assert.ok(prefs.fontSizeLabel("2xl", "en").length > 0)
     assert.ok(prefs.fontSizeLabel("3xl", "en").length > 0)
     const initScript = prefs.buildThemeInitScript()
-    assert.ok(initScript.includes('"2xl"') && initScript.includes('"24px"'), "init script must handle 2xl -> 24px")
-    assert.ok(initScript.includes('"3xl"') && initScript.includes('"28px"'), "init script must handle 3xl -> 28px")
+    assert.ok(initScript.includes('"2xl"') && initScript.includes('"22px"'), "init script must handle 2xl -> 22px")
+    assert.ok(initScript.includes('"3xl"') && initScript.includes('"24px"'), "init script must handle 3xl -> 24px")
 
     const css = readFileSync(new URL("../globals.css", import.meta.url), "utf8")
     const expectedScale: Array<[string, number, number]> = [
@@ -409,8 +415,8 @@ describe("P0 묶음 A — 글자 크기 비례 확대 (md 16px · 3xl 루트 24p
       ["md", 16, 16],
       ["lg", 18, 18],
       ["xl", 20, 20],
-      ["2xl", 22, 24],
-      ["3xl", 24, 26],
+      ["2xl", 22, 22],
+      ["3xl", 24, 24],
     ]
     for (const [step, rootPx, bodyPx] of expectedScale) {
       const blockMatch = css.match(new RegExp(`html\\[data-font-size="${step}"\\]\\s*\\{([^}]*)\\}`))
@@ -426,6 +432,33 @@ describe("P0 묶음 A — 글자 크기 비례 확대 (md 16px · 3xl 루트 24p
         new RegExp(`--naia-body-font-size:\\s*${bodyPx}px`),
         `globals.css ${step} must define --naia-body-font-size: ${bodyPx}px`,
       )
+      assert.equal(parsedRootPx, bodyPx, `globals.css ${step} root must equal body (1:1 parity)`)
     }
+  })
+
+  it("messages/ 제품 .tsx에 고정 px 글자(text-[10px]/[11px]/[12px])가 0건이다", async () => {
+    const { readdirSync, readFileSync, statSync } = await import("node:fs")
+    const messagesDir = new URL("../messages/", import.meta.url)
+    const targets: string[] = []
+    const walk = (dirUrl: URL) => {
+      for (const entry of readdirSync(dirUrl)) {
+        const child = new URL(entry, dirUrl.href.endsWith("/") ? dirUrl.href : `${dirUrl.href}/`)
+        const st = statSync(child)
+        if (st.isDirectory()) {
+          walk(new URL(`${child.href}/`))
+        } else if (entry.endsWith(".tsx") && !entry.endsWith(".test.tsx")) {
+          targets.push(child.href)
+        }
+      }
+    }
+    walk(new URL(`${messagesDir.href}/`))
+    assert.ok(targets.length > 0, "messages/ .tsx 수집이 비어 있으면 안 된다")
+    const offenders: string[] = []
+    for (const href of targets) {
+      const src = readFileSync(new URL(href), "utf8")
+      const hits = src.match(/text-\[(?:10|11|12)px\]/g) ?? []
+      if (hits.length > 0) offenders.push(`${href} (${hits.length}건: ${[...new Set(hits)].join(",")})`)
+    }
+    assert.equal(offenders.length, 0, `고정 px 글자 잔존: ${offenders.join(" | ").slice(0, 600)}`)
   })
 })

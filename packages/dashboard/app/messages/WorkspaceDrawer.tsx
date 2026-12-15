@@ -1519,13 +1519,13 @@ export function DocsCopyLinkButton({
             timerRef.current = window.setTimeout(() => setCopied(false), 1800)
           }
         }}
-        className="inline-flex items-center gap-1 rounded border border-neutral-800 bg-neutral-900/70 px-1.5 py-0.5 text-[11px] text-neutral-300 hover:bg-neutral-800 hover:text-white transition-colors"
+        className="inline-flex items-center gap-1 rounded border border-neutral-800 bg-neutral-900/70 px-1.5 py-0.5 text-[0.8125rem] text-neutral-300 hover:bg-neutral-800 hover:text-white transition-colors"
       >
         <span aria-hidden="true">⧉</span>
         <span>{label}</span>
       </button>
       {copied && (
-        <span data-testid="workspace-docs-copy-link-copied" role="status" className="text-[11px] text-emerald-300">
+        <span data-testid="workspace-docs-copy-link-copied" role="status" className="text-[0.8125rem] text-emerald-300">
           {copiedLabel}
         </span>
       )}
@@ -2174,7 +2174,7 @@ export function WorkspaceDrawer({
             role="group"
             aria-label={locale === "en" ? "Docs view mode" : "문서 보기 모드"}
             data-testid="workspace-docs-view-mode"
-            className="inline-flex rounded-md border border-neutral-800 bg-neutral-900 p-0.5 text-[11px]"
+            className="inline-flex rounded-md border border-neutral-800 bg-neutral-900 p-0.5 text-[0.8125rem]"
           >
             <button
               type="button"
@@ -2324,7 +2324,7 @@ export function WorkspaceDrawer({
                       <FileText className="w-3.5 h-3.5 text-blue-400 shrink-0" />
                       <span className="truncate">{displayLabel}</span>
                     </span>
-                    <span className="pl-5 truncate text-[10px] text-neutral-500">{doc.path}</span>
+                    <span className="pl-5 truncate text-xs text-neutral-500">{doc.path}</span>
                   </button>
                 </li>
               )
@@ -2475,7 +2475,7 @@ export function WorkspaceDrawer({
                               onClick={() =>
                                 onCiteToChat(formatWorkspaceCite("docs", { title: displayLabel, href }, locale))
                               }
-                              className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
+                              className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[0.8125rem] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
                             >
                               <MessageSquareQuote className="w-3 h-3" />
                               <span>{t("msg.wsCite")}</span>
@@ -2496,7 +2496,7 @@ export function WorkspaceDrawer({
                 const { folders, files } = listFromTree(section.tree as unknown as PortalTreeNode[], "")
                 return (
                   <div key={`sec:${section.sourceId}:${section.unclassified ? "u" : "c"}`} className="space-y-1">
-                    <div className="px-1 text-[11px] font-semibold text-neutral-400">{section.title}</div>
+                    <div className="px-1 text-[0.8125rem] font-semibold text-neutral-400">{section.title}</div>
                     <ul className="space-y-1">
                       {folders.map((folder) => (
                         <li key={`f:${section.sourceId}:${folder}`}>
@@ -2549,7 +2549,7 @@ export function WorkspaceDrawer({
                                 onClick={() =>
                                   onCiteToChat(formatWorkspaceCite("docs", { title: displayLabel, href }, locale))
                                 }
-                                className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
+                                className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[0.8125rem] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
                               >
                                 <MessageSquareQuote className="w-3 h-3" />
                                 <span>{t("msg.wsCite")}</span>
@@ -2678,7 +2678,7 @@ export function WorkspaceDrawer({
                       onClick={() =>
                         onCiteToChat(formatWorkspaceCite("docs", { title: displayLabel, href }, locale))
                       }
-                      className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
+                      className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[0.8125rem] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
                     >
                       <MessageSquareQuote className="w-3 h-3" />
                       <span>{t("msg.wsCite")}</span>
@@ -2766,7 +2766,7 @@ export function WorkspaceDrawer({
               {pendingDecisionsCount > 0 && (
                 <span
                   data-testid="workspace-approval-popup-badge"
-                  className="inline-flex min-w-[16px] h-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-bold leading-none text-neutral-950"
+                  className="inline-flex min-w-[16px] h-4 items-center justify-center rounded-full bg-amber-500 px-1 text-xs font-bold leading-none text-neutral-950"
                 >
                   {pendingDecisionsCount}
                 </span>
@@ -2822,7 +2822,7 @@ export function WorkspaceDrawer({
             data-testid="workspace-action-hint"
             role="status"
             aria-live="polite"
-            className="pointer-events-none absolute left-1/2 top-full z-20 mt-1 -translate-x-1/2 whitespace-nowrap rounded-md border border-neutral-700 bg-neutral-900/95 px-2 py-0.5 text-[11px] font-medium text-neutral-100 shadow-lg"
+            className="pointer-events-none absolute left-1/2 top-full z-20 mt-1 -translate-x-1/2 whitespace-nowrap rounded-md border border-neutral-700 bg-neutral-900/95 px-2 py-0.5 text-[0.8125rem] font-medium text-neutral-100 shadow-lg"
           >
             {actionHint}
           </div>
@@ -2956,7 +2956,7 @@ export function WorkspaceDrawer({
                     <span
                       data-testid={`schedule-kind-icon-${kind}`}
                       title={ownerRole ? `${kindLabel(kind)} · ${ownerRole}` : kindLabel(kind)}
-                      className={`mt-0.5 inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium shrink-0 ${style.badge}`}
+                      className={`mt-0.5 inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-xs font-medium shrink-0 ${style.badge}`}
                     >
                       {renderScheduleKindIcon(kind, "w-3 h-3 shrink-0")}
                       <span>{ownerRole ? `${kindLabel(kind)} · ${ownerRole}` : kindLabel(kind)}</span>
@@ -2965,14 +2965,14 @@ export function WorkspaceDrawer({
                       <span
                         data-testid="workspace-schedule-agent-role"
                         title={item.role}
-                        className="mt-0.5 inline-flex items-center rounded-full bg-violet-900/70 px-1.5 py-0.5 text-[10px] font-semibold text-violet-100 shrink-0"
+                        className="mt-0.5 inline-flex items-center rounded-full bg-violet-900/70 px-1.5 py-0.5 text-xs font-semibold text-violet-100 shrink-0"
                       >
                         {ownerRole}
                       </span>
                     )}
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-xs font-medium text-neutral-100">{item.title}</div>
-                      <div className="mt-0.5 text-[11px] text-neutral-400">{dateLabel}</div>
+                      <div className="truncate text-[0.9375rem] font-medium text-neutral-100">{item.title}</div>
+                      <div className="mt-0.5 text-[0.8125rem] text-neutral-400">{dateLabel}</div>
                     </div>
                   </div>
                   {onCiteToChat && (
@@ -2983,7 +2983,7 @@ export function WorkspaceDrawer({
                       onClick={() =>
                         onCiteToChat(formatWorkspaceCite("schedule", { title: item.title, meta: dateLabel }, locale))
                       }
-                      className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
+                      className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[0.8125rem] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
                     >
                       <MessageSquareQuote className="w-3 h-3" />
                       <span>{t("msg.wsCite")}</span>
@@ -3045,7 +3045,7 @@ export function WorkspaceDrawer({
                         type="button"
                         data-testid="workspace-cal-today"
                         onClick={goToday}
-                        className="rounded border border-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300 hover:bg-neutral-800 hover:text-white"
+                        className="rounded border border-neutral-800 px-1.5 py-0.5 text-[0.8125rem] text-neutral-300 hover:bg-neutral-800 hover:text-white"
                       >
                         {t("msg.wsCalToday")}
                       </button>
@@ -3107,7 +3107,7 @@ export function WorkspaceDrawer({
                       setSchedAddOpen((v) => !v)
                       setSchedAddError(null)
                     }}
-                    className="inline-flex items-center gap-1 rounded border border-neutral-700 bg-neutral-900 px-2 py-0.5 text-[11px] font-medium text-neutral-200 hover:border-neutral-500 hover:text-white"
+                    className="inline-flex items-center gap-1 rounded border border-neutral-700 bg-neutral-900 px-2 py-0.5 text-[0.8125rem] font-medium text-neutral-200 hover:border-neutral-500 hover:text-white"
                   >
                     <Plus className="w-3 h-3" />
                     <span>{locale === "en" ? "Add" : "일정 등록"}</span>
@@ -3121,7 +3121,7 @@ export function WorkspaceDrawer({
                       data-testid="workspace-schedule-agent-filter-all"
                       aria-pressed={effectiveAgentFilter === null}
                       onClick={() => setScheduleAgentFilter(null)}
-                      className={`rounded-full px-2 py-0.5 text-[11px] ${
+                      className={`rounded-full px-2 py-0.5 text-[0.8125rem] ${
                         effectiveAgentFilter === null
                           ? "bg-violet-700 text-white"
                           : "bg-neutral-900 text-neutral-400 hover:text-neutral-200"
@@ -3138,7 +3138,7 @@ export function WorkspaceDrawer({
                           data-testid={`workspace-schedule-agent-filter-${role}`}
                           aria-pressed={active}
                           onClick={() => setScheduleAgentFilter((prev) => (prev === role ? null : role))}
-                          className={`rounded-full px-2 py-0.5 text-[11px] ${
+                          className={`rounded-full px-2 py-0.5 text-[0.8125rem] ${
                             active
                               ? "bg-violet-700 text-white"
                               : "bg-neutral-900 text-neutral-300 hover:bg-neutral-800"
@@ -3283,19 +3283,19 @@ export function WorkspaceDrawer({
                         <option value="month">{locale === "en" ? "Monthly" : "매월 반복"}</option>
                       </select>
                     )}
-                    {schedAddError && <p className="text-[11px] text-rose-300">{schedAddError}</p>}
+                    {schedAddError && <p className="text-[0.8125rem] text-rose-300">{schedAddError}</p>}
                     <div className="flex justify-end gap-1.5">
                       <button
                         type="button"
                         onClick={() => setSchedAddOpen(false)}
-                        className="rounded border border-neutral-700 px-2 py-0.5 text-[11px] text-neutral-300"
+                        className="rounded border border-neutral-700 px-2 py-0.5 text-[0.8125rem] text-neutral-300"
                       >
                         {locale === "en" ? "Cancel" : "취소"}
                       </button>
                       <button
                         type="submit"
                         disabled={schedMutating}
-                        className="rounded bg-blue-600 px-2.5 py-0.5 text-[11px] font-medium text-white hover:bg-blue-500 disabled:opacity-50"
+                        className="rounded bg-blue-600 px-2.5 py-0.5 text-[0.8125rem] font-medium text-white hover:bg-blue-500 disabled:opacity-50"
                       >
                         {locale === "en" ? "Save" : "저장"}
                       </button>
@@ -3305,7 +3305,7 @@ export function WorkspaceDrawer({
 
                 <div
                   data-testid="workspace-schedule-legend"
-                  className="flex flex-wrap items-center gap-3 rounded-md border border-neutral-800/70 bg-neutral-900/40 px-2.5 py-1 text-[11px]"
+                  className="flex flex-wrap items-center gap-3 rounded-md border border-neutral-800/70 bg-neutral-900/40 px-2.5 py-1 text-[0.8125rem]"
                 >
                   {(["personal", "agent", "company", "milestone"] as WorkspaceScheduleKind[]).map((kind) => (
                     <span
@@ -3323,7 +3323,7 @@ export function WorkspaceDrawer({
 
                 {scheduleViewMode === "calendar" ? (
                   <div data-testid="workspace-schedule-calendar" className="space-y-2.5">
-                    <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-medium text-neutral-400">
+                    <div className="grid grid-cols-7 gap-1 text-center text-[0.8125rem] font-medium text-neutral-400">
                       {weekdays.map((wd) => (
                         <div key={wd} className="py-1">
                           {wd}
@@ -3379,7 +3379,7 @@ export function WorkspaceDrawer({
                                     }`}
                                   >
                                     <div className="flex items-center justify-between gap-0.5">
-                                      <span className="text-[11px] leading-none">{cell.day}</span>
+                                      <span className="text-[0.8125rem] leading-none">{cell.day}</span>
                                       {dayEvents.length > 0 && (
                                         <span className="inline-flex items-center gap-0.5">
                                           {dayEvents.some((ev) => ev.layer === "personal") && (
@@ -3448,7 +3448,7 @@ export function WorkspaceDrawer({
                                         gridColumn: `${bar.startCol} / span ${bar.span}`,
                                         gridRow: bar.lane + 1,
                                       }}
-                                      className={`flex items-center gap-0.5 truncate px-1.5 py-0.5 text-left text-[10px] font-medium leading-tight transition-opacity hover:opacity-90 ${roundClass} ${SCHEDULE_KIND_STYLES[kind].cellPill}`}
+                                      className={`flex items-center gap-0.5 truncate px-1.5 py-0.5 text-left text-xs font-medium leading-tight transition-opacity hover:opacity-90 ${roundClass} ${SCHEDULE_KIND_STYLES[kind].cellPill}`}
                                     >
                                       {renderScheduleKindIcon(kind, "w-2.5 h-2.5 shrink-0")}
                                       <span className="truncate">{bar.event.title}</span>
@@ -3465,7 +3465,7 @@ export function WorkspaceDrawer({
                       data-testid="workspace-schedule-selected-day"
                       className="space-y-1.5 border-t border-neutral-800 pt-2"
                     >
-                      <div className="text-[11px] font-semibold text-neutral-300">
+                      <div className="text-[0.8125rem] font-semibold text-neutral-300">
                         {`${selectedCalDate} (${kindLabel("personal")} ${selectedCounts.personal} · ${kindLabel("agent")} ${selectedCounts.agent} · ${kindLabel("company")} ${selectedCounts.company} · ${kindLabel("milestone")} ${selectedCounts.milestone})`}
                       </div>
                       {selectedEvents.length === 0 ? (
@@ -3493,7 +3493,7 @@ export function WorkspaceDrawer({
                 type="button"
                 data-testid="workspace-decisions-refresh"
                 onClick={() => setDecisionsReloadTick((n) => n + 1)}
-                className="inline-flex items-center gap-1 rounded border border-neutral-800 px-2 py-0.5 text-[11px] text-neutral-300 hover:border-neutral-600 hover:text-white"
+                className="inline-flex items-center gap-1 rounded border border-neutral-800 px-2 py-0.5 text-[0.8125rem] text-neutral-300 hover:border-neutral-600 hover:text-white"
               >
                 <span aria-hidden="true">↻</span>
                 <span>{t("msg.wsDecisionsRefresh")}</span>
@@ -3511,12 +3511,12 @@ export function WorkspaceDrawer({
                   className="flex items-start justify-between gap-2 rounded-md border border-neutral-800/80 bg-neutral-900/40 px-2.5 py-2"
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-xs font-medium text-neutral-100">{item.title}</div>
+                    <div className="truncate text-[0.9375rem] font-medium text-neutral-100">{item.title}</div>
                     <div className="mt-1 flex items-center gap-1.5">
-                      <span className="rounded bg-amber-950 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">
+                      <span className="rounded bg-amber-950 px-1.5 py-0.5 text-xs font-medium text-amber-200">
                         {item.status}
                       </span>
-                      {item.kind && <span className="text-[11px] text-neutral-500">{item.kind}</span>}
+                      {item.kind && <span className="text-[0.8125rem] text-neutral-500">{item.kind}</span>}
                     </div>
                   </div>
                   {onCiteToChat && (
@@ -3527,7 +3527,7 @@ export function WorkspaceDrawer({
                       onClick={() =>
                         onCiteToChat(formatWorkspaceCite("decisions", { title: item.title, meta: item.status }, locale))
                       }
-                      className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
+                      className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[0.8125rem] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
                     >
                       <MessageSquareQuote className="w-3 h-3" />
                       <span>{t("msg.wsCite")}</span>
@@ -3656,7 +3656,7 @@ export function WorkspaceDrawer({
                               : "border-neutral-800/80 bg-neutral-900/40 hover:bg-neutral-800/60"
                           }`}
                         >
-                          <div className="truncate text-[10px] text-neutral-400">{card.label}</div>
+                          <div className="truncate text-xs text-neutral-400">{card.label}</div>
                           <div className={`mt-0.5 text-sm font-semibold ${card.tone}`}>{card.count}</div>
                         </button>
                       )
@@ -3668,7 +3668,7 @@ export function WorkspaceDrawer({
                         type="button"
                         data-testid="workspace-work-group-all"
                         onClick={() => setWorkGroupFilter(null)}
-                        className={`rounded-full px-2 py-0.5 text-[11px] ${
+                        className={`rounded-full px-2 py-0.5 text-[0.8125rem] ${
                           workGroupFilter === null
                             ? "bg-neutral-700 text-white"
                             : "bg-neutral-900 text-neutral-400 hover:text-neutral-200"
@@ -3684,7 +3684,7 @@ export function WorkspaceDrawer({
                             type="button"
                             data-testid={`workspace-work-group-${g.key}`}
                             onClick={() => setWorkGroupFilter((prev) => (prev === g.key ? null : g.key))}
-                            className={`rounded-full px-2 py-0.5 text-[11px] ${
+                            className={`rounded-full px-2 py-0.5 text-[0.8125rem] ${
                               active
                                 ? "bg-blue-700 text-white"
                                 : "bg-neutral-900 text-neutral-300 hover:bg-neutral-800"
@@ -3703,7 +3703,7 @@ export function WorkspaceDrawer({
                           setWorkAddOpen((v) => !v)
                           setWorkAddError(null)
                         }}
-                        className="inline-flex items-center gap-1 rounded border border-neutral-700 bg-neutral-900 px-2 py-0.5 text-[11px] font-medium text-neutral-200 hover:border-neutral-500 hover:text-white"
+                        className="inline-flex items-center gap-1 rounded border border-neutral-700 bg-neutral-900 px-2 py-0.5 text-[0.8125rem] font-medium text-neutral-200 hover:border-neutral-500 hover:text-white"
                       >
                         <Plus className="w-3 h-3" />
                         <span>{locale === "en" ? "New Work" : "작업 등록"}</span>
@@ -3848,19 +3848,19 @@ export function WorkspaceDrawer({
                         />
                       </div>
                     )}
-                    {workAddError && <p className="text-[11px] text-rose-300">{workAddError}</p>}
+                    {workAddError && <p className="text-[0.8125rem] text-rose-300">{workAddError}</p>}
                     <div className="flex justify-end gap-1.5">
                       <button
                         type="button"
                         onClick={() => setWorkAddOpen(false)}
-                        className="rounded border border-neutral-700 px-2 py-0.5 text-[11px] text-neutral-300"
+                        className="rounded border border-neutral-700 px-2 py-0.5 text-[0.8125rem] text-neutral-300"
                       >
                         {locale === "en" ? "Cancel" : "취소"}
                       </button>
                       <button
                         type="submit"
                         disabled={workAdding}
-                        className="rounded bg-blue-600 px-2.5 py-0.5 text-[11px] font-medium text-white hover:bg-blue-500 disabled:opacity-50"
+                        className="rounded bg-blue-600 px-2.5 py-0.5 text-[0.8125rem] font-medium text-white hover:bg-blue-500 disabled:opacity-50"
                       >
                         {locale === "en" ? "Save" : "저장"}
                       </button>
@@ -3901,22 +3901,22 @@ export function WorkspaceDrawer({
                           }
                           className="min-w-0 flex-1 text-left"
                         >
-                          <div className="line-clamp-2 text-xs font-medium text-neutral-100">{item.title}</div>
+                          <div className="line-clamp-2 text-[0.9375rem] font-medium text-neutral-100">{item.title}</div>
                           {notePreview && (
-                            <div className="mt-0.5 line-clamp-2 text-[11px] text-neutral-400">{notePreview}</div>
+                            <div className="mt-0.5 line-clamp-2 text-[0.8125rem] text-neutral-400">{notePreview}</div>
                           )}
                           <div className="mt-1 flex flex-wrap items-center gap-1.5">
                             {groupLabel && (
-                              <span className="rounded bg-blue-950 px-1.5 py-0.5 text-[10px] font-medium text-blue-200">
+                              <span className="rounded bg-blue-950 px-1.5 py-0.5 text-xs font-medium text-blue-200">
                                 {groupLabel}
                               </span>
                             )}
                             {item.role && item.role !== groupLabel && (
-                              <span className="rounded bg-neutral-800/80 px-1.5 py-0.5 text-[10px] text-neutral-300">
+                              <span className="rounded bg-neutral-800/80 px-1.5 py-0.5 text-xs text-neutral-300">
                                 {item.role}
                               </span>
                             )}
-                            <span className={`rounded px-1.5 py-0.5 text-[10px] ${
+                            <span className={`rounded px-1.5 py-0.5 text-xs ${
                               item.status === "waiting" || item.status === "in_progress"
                                 ? "bg-violet-950 text-violet-200"
                                 : item.status === "review_pending"
@@ -3940,7 +3940,7 @@ export function WorkspaceDrawer({
                                         : item.status}
                             </span>
                             {item.scheduleType && (
-                              <span className="rounded border border-neutral-700/80 bg-neutral-900 px-1.5 py-0.5 text-[10px] text-neutral-300">
+                              <span className="rounded border border-neutral-700/80 bg-neutral-900 px-1.5 py-0.5 text-xs text-neutral-300">
                                 {scheduleTypeTag(item.scheduleType)}
                                 {typeof item.runCount === "number" && item.runCount > 0 ? ` · ${item.runCount}회` : ""}
                               </span>
@@ -3954,7 +3954,7 @@ export function WorkspaceDrawer({
                               disabled={workMutatingId === mutKey}
                               onClick={() => handleQuickCycle(item)}
                               title={item.status === "waiting" ? "진행중으로 전환" : "회차 완료 후 대기로 복귀"}
-                              className="inline-flex items-center gap-1 rounded border border-violet-700/70 bg-violet-950/40 px-1.5 py-0.5 text-[10px] text-violet-200 hover:bg-violet-900/50 disabled:opacity-50"
+                              className="inline-flex items-center gap-1 rounded border border-violet-700/70 bg-violet-950/40 px-1.5 py-0.5 text-xs text-violet-200 hover:bg-violet-900/50 disabled:opacity-50"
                             >
                               {item.status === "waiting" ? <Play className="w-2.5 h-2.5" /> : <RotateCcw className="w-2.5 h-2.5" />}
                               <span>{item.status === "waiting" ? (locale === "en" ? "Start" : "진행") : (locale === "en" ? "To Wait" : "대기 복귀")}</span>
@@ -3970,7 +3970,7 @@ export function WorkspaceDrawer({
                                   formatWorkspaceCite("work", { title: item.title, meta: `${item.role}/${item.status}` }, locale),
                                 )
                               }
-                              className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
+                              className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[0.8125rem] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
                             >
                               <MessageSquareQuote className="w-3 h-3" />
                               <span>{t("msg.wsCite")}</span>
@@ -3981,9 +3981,9 @@ export function WorkspaceDrawer({
                         {expanded && (
                           <div
                             data-testid={`workspace-work-card-detail-${cardId}`}
-                            className="mt-2 space-y-1.5 border-t border-neutral-800/70 pt-2 text-[11px] text-neutral-300"
+                            className="mt-2 space-y-1.5 border-t border-neutral-800/70 pt-2 text-[0.8125rem] text-neutral-300"
                           >
-                            <div className="text-xs font-medium text-neutral-100">{item.title}</div>
+                            <div className="text-[0.9375rem] font-medium text-neutral-100">{item.title}</div>
                             {item.note && <div className="whitespace-pre-wrap text-neutral-200">{item.note}</div>}
                             {item.quote && (
                               <blockquote className="border-l-2 border-neutral-700 pl-2 text-neutral-400">{item.quote}</blockquote>
@@ -4010,7 +4010,7 @@ export function WorkspaceDrawer({
                               </ul>
                             )}
                             {(item.createdAt || item.updatedAt || item.dueDate || item.due) && (
-                              <div className="text-[10px] text-neutral-500">
+                              <div className="text-xs text-neutral-500">
                                 {[item.createdAt ? `${locale === "en" ? "created " : "생성 "}${item.createdAt}` : "",
                                   item.updatedAt ? `${locale === "en" ? "updated " : "수정 "}${item.updatedAt}` : "",
                                   (item.dueDate || item.due) ? `${locale === "en" ? "due " : "기한 "}${item.dueDate || item.due}` : ""]

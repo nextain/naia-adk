@@ -32,8 +32,8 @@ export const FONT_SIZE_STEPS: ReadonlyArray<{
   { value: "md", label: "보통", px: 16 },
   { value: "lg", label: "크게", px: 18 },
   { value: "xl", label: "아주 크게", px: 20 },
-  { value: "2xl", label: "더 크게", px: 24 },
-  { value: "3xl", label: "최대", px: 28 },
+  { value: "2xl", label: "더 크게", px: 22 },
+  { value: "3xl", label: "최대", px: 24 },
 ]
 
 const FONT_STEP_ORDER: ReadonlyArray<FontSizeStep> = ["sm", "md", "lg", "xl", "2xl", "3xl"]
@@ -144,16 +144,17 @@ export function rootFontSizePx(step: FontSizeStep): number {
     case "sm":
       return 14
     case "md":
-      return 15
-    case "lg":
       return 16
-    case "xl":
-      return 17
-    case "2xl":
-    case "3xl":
+    case "lg":
       return 18
+    case "xl":
+      return 20
+    case "2xl":
+      return 22
+    case "3xl":
+      return 24
     default:
-      return 15
+      return 16
   }
 }
 
@@ -232,5 +233,5 @@ export function applyDocumentPreferences(
 
 // 첫 화면이 깜박이지 않도록 <head> 안에서 동기 실행할 짧은 초기화 스크립트.
 export function buildThemeInitScript(): string {
-  return `(function(){try{var d=document.documentElement;var t=null,f=null;try{t=localStorage.getItem("${THEME_STORAGE_KEY}");f=localStorage.getItem("${FONT_SIZE_STORAGE_KEY}");}catch(_){}var pref=(t==="light"||t==="dark"||t==="system")?t:"system";var sysDark=true;try{if(typeof window.matchMedia==="function"){if(window.matchMedia("(prefers-color-scheme: dark)").matches)sysDark=true;else if(window.matchMedia("(prefers-color-scheme: light)").matches)sysDark=false;}}catch(_){}var resolved=pref==="light"?"light":pref==="dark"?"dark":(sysDark?"dark":"light");var step=(f==="sm"||f==="md"||f==="lg"||f==="xl"||f==="2xl"||f==="3xl")?f:"md";var rootPx=step==="sm"?"14px":step==="md"?"15px":step==="lg"?"16px":step==="xl"?"17px":"18px";var bodyPx=step==="sm"?"14px":step==="lg"?"18px":step==="xl"?"20px":step==="2xl"?"24px":step==="3xl"?"28px":"16px";d.setAttribute("data-theme",resolved);d.setAttribute("data-theme-pref",pref);d.setAttribute("data-font-size",step);d.style.fontSize=rootPx;if(d.style.setProperty)d.style.setProperty("--naia-body-font-size",bodyPx);d.style.colorScheme=resolved;}catch(_){}})();`
+  return `(function(){try{var d=document.documentElement;var t=null,f=null;try{t=localStorage.getItem("${THEME_STORAGE_KEY}");f=localStorage.getItem("${FONT_SIZE_STORAGE_KEY}");}catch(_){}var pref=(t==="light"||t==="dark"||t==="system")?t:"system";var sysDark=true;try{if(typeof window.matchMedia==="function"){if(window.matchMedia("(prefers-color-scheme: dark)").matches)sysDark=true;else if(window.matchMedia("(prefers-color-scheme: light)").matches)sysDark=false;}}catch(_){}var resolved=pref==="light"?"light":pref==="dark"?"dark":(sysDark?"dark":"light");var step=(f==="sm"||f==="md"||f==="lg"||f==="xl"||f==="2xl"||f==="3xl")?f:"md";var rootPx=step==="sm"?"14px":step==="md"?"16px":step==="lg"?"18px":step==="xl"?"20px":step==="2xl"?"22px":"24px";var bodyPx=step==="sm"?"14px":step==="md"?"16px":step==="lg"?"18px":step==="xl"?"20px":step==="2xl"?"22px":"24px";d.setAttribute("data-theme",resolved);d.setAttribute("data-theme-pref",pref);d.setAttribute("data-font-size",step);d.style.fontSize=rootPx;if(d.style.setProperty)d.style.setProperty("--naia-body-font-size",bodyPx);d.style.colorScheme=resolved;}catch(_){}})();`
 }

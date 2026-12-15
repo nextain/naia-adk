@@ -40,12 +40,12 @@ html[data-font-size="xl"] {
 
 html[data-font-size="2xl"] {
   font-size: 22px;
-  --naia-body-font-size: 24px;
+  --naia-body-font-size: 22px;
 }
 
 html[data-font-size="3xl"] {
   font-size: 24px;
-  --naia-body-font-size: 26px;
+  --naia-body-font-size: 24px;
 }
 
 html[data-theme="light"] {

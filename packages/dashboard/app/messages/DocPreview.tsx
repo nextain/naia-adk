@@ -781,7 +781,7 @@ export function DocPreview({
           className="flex items-center gap-2 border-b border-sky-900/60 bg-sky-950/50 px-3 py-2"
         >
           <div className="min-w-0 flex-1">
-            <div className="text-[11px] font-medium text-sky-300">{S.docSelectionPreview}</div>
+            <div className="text-[0.8125rem] font-medium text-sky-300">{S.docSelectionPreview}</div>
             <div className="truncate text-xs text-neutral-200">{selectedQuote}</div>
           </div>
           <button
@@ -869,7 +869,7 @@ export function DocPreview({
               >
                 {backlinksOpen ? <ChevronDown className="w-3.5 h-3.5 shrink-0" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0" />}
                 <span>{t("msg.docBacklinksTitle")}</span>
-                <span className="ml-1 rounded bg-neutral-800 px-1.5 py-0.5 text-[10px] font-normal text-neutral-400">
+                <span className="ml-1 rounded bg-neutral-800 px-1.5 py-0.5 text-xs font-normal text-neutral-400">
                   {backlinks.messages.length + backlinks.work.length}
                 </span>
               </button>
@@ -885,7 +885,7 @@ export function DocPreview({
                     <>
                       {backlinks.messages.length > 0 && (
                         <div className="space-y-1">
-                          <div className="text-[11px] font-medium text-neutral-500">{t("msg.docBacklinksChats")}</div>
+                          <div className="text-[0.8125rem] font-medium text-neutral-500">{t("msg.docBacklinksChats")}</div>
                           {backlinks.messages.map((m) => (
                             <a
                               key={m.id}
@@ -896,7 +896,7 @@ export function DocPreview({
                               <MessageSquare className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-400" />
                               <div className="min-w-0 flex-1">
                                 <div className="truncate font-medium text-neutral-200">{m.author}</div>
-                                <div className="truncate text-[11px] text-neutral-400">{m.body}</div>
+                                <div className="truncate text-[0.8125rem] text-neutral-400">{m.body}</div>
                               </div>
                             </a>
                           ))}
@@ -904,7 +904,7 @@ export function DocPreview({
                       )}
                       {backlinks.work.length > 0 && (
                         <div className="space-y-1">
-                          <div className="text-[11px] font-medium text-neutral-500">{t("msg.docBacklinksWork")}</div>
+                          <div className="text-[0.8125rem] font-medium text-neutral-500">{t("msg.docBacklinksWork")}</div>
                           {backlinks.work.map((w) => (
                             <a
                               key={w.id}
@@ -914,7 +914,7 @@ export function DocPreview({
                             >
                               <ClipboardList className="h-3.5 w-3.5 shrink-0 text-amber-400" />
                               <span className="min-w-0 flex-1 truncate text-neutral-200">{w.title}</span>
-                              <span className="shrink-0 rounded bg-neutral-800 px-1.5 py-0.5 text-[10px] text-neutral-400">
+                              <span className="shrink-0 rounded bg-neutral-800 px-1.5 py-0.5 text-xs text-neutral-400">
                                 {w.status}
                               </span>
                             </a>

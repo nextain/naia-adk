@@ -329,15 +329,15 @@ function Bar(props: {
   return (
     <div data-testid={props.testId} className="min-w-0 flex-1">
       <div className="flex items-baseline justify-between gap-2">
-        <span className="truncate text-[10px] text-neutral-400">{props.label}</span>
-        <span className={`shrink-0 text-[11px] font-semibold ${tone === "warn" ? "text-amber-300" : "text-neutral-100"}`}>
+        <span className="truncate text-xs text-neutral-400">{props.label}</span>
+        <span className={`shrink-0 text-[0.8125rem] font-semibold ${tone === "warn" ? "text-amber-300" : "text-neutral-100"}`}>
           {formatPct(props.pct)}
         </span>
       </div>
       <div className="mt-0.5 h-1.5 w-full overflow-hidden rounded bg-neutral-800" role="progressbar" aria-valuenow={props.pct ?? undefined} aria-valuemin={0} aria-valuemax={100}>
         <div className={`h-full rounded ${fill}`} style={{ width: `${width}%` }} />
       </div>
-      {props.detail ? <div className="mt-0.5 truncate text-[10px] text-neutral-500">{props.detail}</div> : null}
+      {props.detail ? <div className="mt-0.5 truncate text-xs text-neutral-500">{props.detail}</div> : null}
     </div>
   )
 }
@@ -404,15 +404,15 @@ function SubscriptionGauge(props: {
   return (
     <div data-testid={props.testId} className="min-w-0">
       <div className="flex items-baseline justify-between gap-2">
-        <span className="truncate text-[10px] text-neutral-400">{props.label} · {remainingText}</span>
-        <span className={`shrink-0 text-[11px] font-semibold ${tone === "warn" ? "text-amber-300" : "text-neutral-100"}`}>
+        <span className="truncate text-xs text-neutral-400">{props.label} · {remainingText}</span>
+        <span className={`shrink-0 text-[0.8125rem] font-semibold ${tone === "warn" ? "text-amber-300" : "text-neutral-100"}`}>
           {formatPct(props.usedPct)}
         </span>
       </div>
       <div className="mt-0.5 h-1.5 w-full overflow-hidden rounded bg-neutral-800" role="progressbar" aria-valuenow={props.usedPct} aria-valuemin={0} aria-valuemax={100}>
         <div className={`h-full rounded ${fill}`} style={{ width: `${width}%` }} />
       </div>
-      {countdown ? <div className="mt-0.5 truncate text-[10px] text-neutral-500">{countdown}</div> : null}
+      {countdown ? <div className="mt-0.5 truncate text-xs text-neutral-500">{countdown}</div> : null}
     </div>
   )
 }
@@ -443,7 +443,7 @@ export function WorkerPanel(props: WorkerPanelProps): React.ReactElement {
         aria-expanded={props.open}
         className="flex w-full items-center justify-between gap-2 text-left"
       >
-        <span className="inline-flex min-w-0 items-center gap-1.5 text-[11px] font-semibold text-violet-200">
+        <span className="inline-flex min-w-0 items-center gap-1.5 text-[0.8125rem] font-semibold text-violet-200">
           <Cpu className="w-3.5 h-3.5 shrink-0 text-violet-300" />
           <span className="truncate">{title}</span>
           {props.open
@@ -452,13 +452,13 @@ export function WorkerPanel(props: WorkerPanelProps): React.ReactElement {
         </span>
         <span
           data-testid="workspace-work-live-threads-count"
-          className="shrink-0 rounded-full bg-violet-900/70 px-2 py-0.5 text-[10px] font-semibold text-violet-100"
+          className="shrink-0 rounded-full bg-violet-900/70 px-2 py-0.5 text-xs font-semibold text-violet-100"
         >
           {safeWorkers.length}
           {props.maxSubagents ? ` / ${props.maxSubagents}` : ""}
         </span>
       </button>
-      <p data-testid="workspace-worker-panel-summary" className="truncate text-[11px] text-neutral-300">
+      <p data-testid="workspace-worker-panel-summary" className="truncate text-[0.8125rem] text-neutral-300">
         {summarizeWorkerPanel({
           workerCount: safeWorkers.length,
           maxSubagents: props.maxSubagents,
@@ -470,12 +470,12 @@ export function WorkerPanel(props: WorkerPanelProps): React.ReactElement {
         })}
       </p>
       {staleLabel ? (
-        <p data-testid="workspace-worker-panel-stale" className="truncate text-[10px] text-amber-300">
+        <p data-testid="workspace-worker-panel-stale" className="truncate text-xs text-amber-300">
           {staleLabel}
         </p>
       ) : null}
       {props.systemdProbeOk === false && !props.open ? (
-        <p data-testid="workspace-systemd-probe-error" className="text-[10px] text-amber-300">
+        <p data-testid="workspace-systemd-probe-error" className="text-xs text-amber-300">
           {locale === "en" ? "System service probe failed." : "systemd 상태 확인에 실패했습니다."}
         </p>
       ) : null}
@@ -530,14 +530,14 @@ export function WorkerPanel(props: WorkerPanelProps): React.ReactElement {
                     className="min-w-0 rounded border border-violet-800/50 bg-violet-950/40 px-2 py-1.5"
                   >
                     <div className="flex min-w-0 items-center gap-1.5">
-                      <span className="truncate text-[11px] font-semibold text-violet-100">{providerLabel}</span>
+                      <span className="truncate text-[0.8125rem] font-semibold text-violet-100">{providerLabel}</span>
                       {entry.modelGroup ? (
-                        <span className="shrink-0 truncate rounded bg-violet-900/70 px-1.5 py-0.5 text-[10px] text-violet-200">
+                        <span className="shrink-0 truncate rounded bg-violet-900/70 px-1.5 py-0.5 text-xs text-violet-200">
                           {entry.modelGroup}
                         </span>
                       ) : null}
                       {entry.stale ? (
-                        <span className="shrink-0 rounded bg-amber-900/60 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
+                        <span className="shrink-0 rounded bg-amber-900/60 px-1.5 py-0.5 text-xs font-semibold text-amber-200">
                           {locale === "en" ? "stale" : "오래된 값"}
                         </span>
                       ) : null}
@@ -562,7 +562,7 @@ export function WorkerPanel(props: WorkerPanelProps): React.ReactElement {
                         testId={`workspace-worker-panel-sub-entry-${index}-weekly`}
                       />
                       {entry.windowUsedPct === null && entry.weeklyUsedPct === null && entry.reason ? (
-                        <p className="truncate text-[10px] text-neutral-400">{entry.reason}</p>
+                        <p className="truncate text-xs text-neutral-400">{entry.reason}</p>
                       ) : null}
                     </div>
                   </div>
@@ -574,13 +574,13 @@ export function WorkerPanel(props: WorkerPanelProps): React.ReactElement {
             {groups.map((g) => (
               <li key={g.role} data-testid={`workspace-worker-panel-role-${g.role}`} className="rounded bg-violet-950/50 px-2 py-1">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-[11px] font-semibold text-violet-100">{g.role}</span>
-                  <span className="shrink-0 rounded bg-violet-900/60 px-1.5 py-0.5 text-[10px] text-violet-200">
+                  <span className="truncate text-[0.8125rem] font-semibold text-violet-100">{g.role}</span>
+                  <span className="shrink-0 rounded bg-violet-900/60 px-1.5 py-0.5 text-xs text-violet-200">
                     {locale === "en" ? `${g.units.length} running` : `가동 ${g.units.length}`}
                   </span>
                 </div>
                 {g.units.length === 0 && props.systemdProbeOk !== false ? (
-                  <p className="mt-0.5 text-[11px] text-neutral-400">
+                  <p className="mt-0.5 text-[0.8125rem] text-neutral-400">
                     {locale === "en" ? "No running workers." : "도는 일꾼 없음"}
                   </p>
                 ) : (
@@ -589,15 +589,15 @@ export function WorkerPanel(props: WorkerPanelProps): React.ReactElement {
                       const elapsed = formatWorkerElapsed(u.startedAt)
                       return (
                         <li key={u.unit} className="min-w-0 rounded bg-black/20 px-1.5 py-1">
-                          <div className="truncate text-[11px] font-medium text-violet-100" title={u.unit}>{u.unit}</div>
+                          <div className="truncate text-[0.8125rem] font-medium text-violet-100" title={u.unit}>{u.unit}</div>
                           {u.title || u.description ? (
-                            <div className="truncate text-[10px] text-neutral-400" title={u.title || u.description || u.unit}>
+                            <div className="truncate text-xs text-neutral-400" title={u.title || u.description || u.unit}>
                               {u.stage ? `[${u.stage}] ` : ""}{u.title || u.description}
                             </div>
                           ) : null}
-                          {safeWorkerPortalUrl(u.docUrl) ? <a href={safeWorkerPortalUrl(u.docUrl)!} className="text-[10px] text-blue-300 hover:underline" target="_blank" rel="noreferrer">{locale === "en" ? "Document" : "문서"}</a> : null}
-                          {safeWorkerPortalUrl(u.originUrl) ? <a href={safeWorkerPortalUrl(u.originUrl)!} className="ml-2 text-[10px] text-blue-300 hover:underline" target="_blank" rel="noreferrer">{locale === "en" ? "Origin" : "원문"}</a> : null}
-                          <div className="mt-0.5 flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] text-neutral-300">
+                          {safeWorkerPortalUrl(u.docUrl) ? <a href={safeWorkerPortalUrl(u.docUrl)!} className="text-xs text-blue-300 hover:underline" target="_blank" rel="noreferrer">{locale === "en" ? "Document" : "문서"}</a> : null}
+                          {safeWorkerPortalUrl(u.originUrl) ? <a href={safeWorkerPortalUrl(u.originUrl)!} className="ml-2 text-xs text-blue-300 hover:underline" target="_blank" rel="noreferrer">{locale === "en" ? "Origin" : "원문"}</a> : null}
+                          <div className="mt-0.5 flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-neutral-300">
                             {elapsed ? <span>{locale === "en" ? `up ${elapsed}` : `경과 ${elapsed}`}</span> : null}
                             {u.cpuPct !== null ? <span>CPU {formatPct(u.cpuPct, 1)}</span> : null}
                             {u.memMb !== null ? <span>{formatMemMb(u.memMb)}</span> : null}
@@ -610,13 +610,13 @@ export function WorkerPanel(props: WorkerPanelProps): React.ReactElement {
               </li>
             ))}
           </ul>
-          <p data-testid="workspace-worker-panel-issue-slots" className="text-[10px] text-neutral-500">
+          <p data-testid="workspace-worker-panel-issue-slots" className="text-xs text-neutral-500">
             {locale === "en"
               ? `Issue slots ${props.issueSlotCount ?? "–"}${props.maxSubagents ? ` / ${props.maxSubagents}` : ""}`
               : `이슈 칸 ${props.issueSlotCount ?? "–"}${props.maxSubagents ? ` / ${props.maxSubagents}` : ""}`}
           </p>
           {props.systemdProbeOk === false ? (
-            <p data-testid="workspace-systemd-probe-error" className="text-[10px] text-amber-300">
+            <p data-testid="workspace-systemd-probe-error" className="text-xs text-amber-300">
               {locale === "en" ? "System service probe failed." : "systemd 상태 확인에 실패했습니다."}
             </p>
           ) : null}

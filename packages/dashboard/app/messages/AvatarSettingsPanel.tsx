@@ -166,7 +166,7 @@ export function AvatarSettingsPanel({
                     <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex items-center gap-2">
                         <span className="text-xs font-medium text-neutral-100">{role.label}</span>
-                        <span className="text-[11px] text-neutral-500">@{role.id}</span>
+                        <span className="text-[0.8125rem] text-neutral-500">@{role.id}</span>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
                         <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-neutral-700 bg-neutral-800 px-2 py-0.5 text-xs text-neutral-100 hover:bg-neutral-700">

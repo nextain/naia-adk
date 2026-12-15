@@ -401,7 +401,7 @@ export function GroupsPageView({
             <div className="flex items-center justify-between gap-2">
               <strong className="text-sm font-semibold">{t("team.groupStorageTitle")}</strong>
               {gates.groupStorageBinding ? null : (
-                <span className="rounded-full bg-neutral-800 px-2 py-0.5 text-[11px] font-bold text-neutral-400">
+                <span className="rounded-full bg-neutral-800 px-2 py-0.5 text-[0.8125rem] font-bold text-neutral-400">
                   {t("team.readySoon")}
                 </span>
               )}
@@ -426,7 +426,7 @@ export function GroupsPageView({
             <div className="flex items-center justify-between gap-2">
               <strong className="text-sm font-semibold">{t("team.groupSkillTitle")}</strong>
               {gates.groupSkillBinding ? null : (
-                <span className="rounded-full bg-neutral-800 px-2 py-0.5 text-[11px] font-bold text-neutral-400">
+                <span className="rounded-full bg-neutral-800 px-2 py-0.5 text-[0.8125rem] font-bold text-neutral-400">
                   {t("team.readySoon")}
                 </span>
               )}
@@ -476,7 +476,7 @@ export function GroupsPageView({
                             <span className="text-base font-semibold text-neutral-900 dark:text-neutral-100">
                               @{g.handle}
                             </span>
-                            <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-[11px] font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
+                            <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-[0.8125rem] font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
                               {t("msg.groupMembers")} {g.members.length}
                             </span>
                             {g.has_docs_box && (
@@ -484,8 +484,8 @@ export function GroupsPageView({
                                 data-testid={`group-docs-badge-${g.handle}`}
                                 className={
                                   g.visibility === "restricted"
-                                    ? "rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
-                                    : "rounded-full bg-blue-100 px-2 py-0.5 text-[11px] font-medium text-blue-800 dark:bg-blue-950/60 dark:text-blue-300"
+                                    ? "rounded-full bg-amber-100 px-2 py-0.5 text-[0.8125rem] font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+                                    : "rounded-full bg-blue-100 px-2 py-0.5 text-[0.8125rem] font-medium text-blue-800 dark:bg-blue-950/60 dark:text-blue-300"
                                 }
                               >
                                 {g.visibility === "restricted"
@@ -496,7 +496,7 @@ export function GroupsPageView({
                             {g.master_agent_id && (
                               <span
                                 data-testid={`group-master-badge-${g.handle}`}
-                                className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-medium text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                                className="rounded-full bg-emerald-100 px-2 py-0.5 text-[0.8125rem] font-medium text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
                               >
                                 {t("msg.groupBadgeMaster")}: @{g.master_agent_id}
                               </span>
@@ -621,7 +621,7 @@ export function GroupsPageView({
                       </form>
 
                       <div className="space-y-1.5">
-                        <div className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400">
+                        <div className="text-[0.8125rem] font-medium text-neutral-500 dark:text-neutral-400">
                           {t("msg.groupMembers")}
                         </div>
                         {g.members.length === 0 ? (
@@ -657,7 +657,7 @@ export function GroupsPageView({
 
                       {roles.length > 0 && (
                         <div className="space-y-1.5">
-                          <div className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400">
+                          <div className="text-[0.8125rem] font-medium text-neutral-500 dark:text-neutral-400">
                             {t("msg.quickAddAgents")}
                           </div>
                           <div className="flex flex-wrap gap-1.5">
@@ -672,7 +672,7 @@ export function GroupsPageView({
                                   onClick={() =>
                                     void handleAddMember(g.id, { member_id: r.id, member_kind: "agent" })
                                   }
-                                  className="inline-flex items-center gap-1 rounded-md border border-neutral-300 bg-white px-2 py-1 text-[11px] text-neutral-700 hover:border-blue-500 hover:text-blue-600 disabled:opacity-45 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-300 dark:hover:border-blue-500 dark:hover:text-white"
+                                  className="inline-flex items-center gap-1 rounded-md border border-neutral-300 bg-white px-2 py-1 text-[0.8125rem] text-neutral-700 hover:border-blue-500 hover:text-blue-600 disabled:opacity-45 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-300 dark:hover:border-blue-500 dark:hover:text-white"
                                 >
                                   {added ? <Check className="w-3 h-3 text-emerald-500" /> : <span>+</span>}
                                   <span>
