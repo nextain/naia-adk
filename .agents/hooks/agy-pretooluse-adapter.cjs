@@ -16,14 +16,22 @@
  *   notebook_execution (Code)
  *     => destructive-git, catastrophic-delete, git-push, email-send, pr-guard,
  *        remote-identity-gate, commit-secret-gate, gcs-guard,
- *        protected-path-command, guard-runpod-create, deploy-guard (async plan gate)
+ *        protected-path-command, guard-runpod-create, deploy-guard (async plan gate),
+ *        receipt-push-gate (only when NAIA_RECEIPT_PUSH_GATE=1)
  *   write_file / edit_file -> Path|TargetFile (+edits/patch)
- *     => protected-path-guard, prod-gateway-guard (reads pass)
- *   invoke_subagent (+task/spawn variants) -> delegation (guard-modes tracked)
+ *     => lead-write-guard (Tier 3 leads only, block translated to deny),
+ *        protected-path-guard, prod-gateway-guard (reads pass)
+ *   invoke_subagent (+task/spawn variants) -> subagent-guard when Tier 3 lead:
+ *     deny write-capable spawns (TypeName=self, EnableWriteTools) and formal
+ *     review/implementation bypasses (r1/r2, adversarial review, code edits);
+ *     read-only research exploration stays allowed. Non-leads always pass.
  *   run_workflow -> Script (inline, max 2MB) | ScriptPath (read, max 2MB)
  *     => classified as a shell command
  *   web_fetch / read_url_content -> url|uri => web-fetch guard
  *   anything else -> allow (cannot classify; no extra keys emitted)
+ *
+ * Payload schema: `payload.toolCall?.name` / `payload.toolCall?.args` are read
+ * first, then the legacy `tool`/`tool_name` and `tool_input`/`input` fields.
  *
  * Guard modes come from tier-profile.json harness.guard_modes (never from
  * config/deploy-gate.json). Every BLOCK appends one JSONL line to the block
@@ -36,6 +44,8 @@ const path = require("node:path");
 
 const CODE_ROOT = path.resolve(__dirname, "..", "..");
 const MAX_SCRIPT_BYTES = 2 * 1024 * 1024;
+const LEAD_WRITE_GUARD_SCRIPT = path.join(CODE_ROOT, ".claude", "hooks", "lead-write-guard.js");
+const RECEIPT_PUSH_GATE_SCRIPT = path.join(CODE_ROOT, "scripts", "hooks", "pre-push-receipt-gate.mjs");
 
 const SHELL_TOOLS = new Set(["run_command", "exec", "exec_command", "shell", "shell_command", "bash", "run_shell_command", "send_command_input"]);
 const WRITE_TOOLS = new Set(["write_file", "create_file", "save_file"]);
@@ -83,11 +93,16 @@ function firstString(obj, fields) {
 
 function toolInput(payload) {
 	if (!payload || typeof payload !== "object") return {};
-	const c = payload.tool_input ?? payload.input ?? payload.parameters ?? payload.args ?? {};
+	const call = payload.toolCall && typeof payload.toolCall === "object" ? payload.toolCall : null;
+	const fromCall = call ? (call.args ?? call.input ?? null) : null;
+	const c = fromCall ?? payload.tool_input ?? payload.input ?? payload.parameters ?? payload.args ?? {};
 	return c && typeof c === "object" ? c : {};
 }
 
 function toolName(payload) {
+	if (!payload || typeof payload !== "object") return "";
+	const call = payload.toolCall && typeof payload.toolCall === "object" ? payload.toolCall : null;
+	if (call && typeof call.name === "string" && call.name.trim()) return call.name.trim();
 	const direct = payload.tool ?? payload.tool_name ?? payload.name ?? "";
 	if (typeof direct === "string" && direct.trim()) return direct.trim();
 	const fn = payload.function;
@@ -108,6 +123,164 @@ function resolveCommand(input) {
 
 function normalizedPath(input) {
 	return firstString(input, PATH_FIELDS);
+}
+
+let cachedLeadGuard = null;
+let leadGuardFailed = false;
+function leadGuardModule() {
+	if (cachedLeadGuard || leadGuardFailed) return cachedLeadGuard;
+	try {
+		cachedLeadGuard = require(path.join(CODE_ROOT, ".claude", "hooks", "lib", "lead-guard.js"));
+	} catch {
+		cachedLeadGuard = null;
+		leadGuardFailed = true;
+	}
+	return cachedLeadGuard;
+}
+
+/**
+ * Tier 3 lead 판정. agy 세션도 lead-guard.js 가 본다: 조상에 헤드리스
+ * -p/--print 가 없고 cwd 위로 .naia-role.json(lead_guard.enabled) 이 있으면 3층이다.
+ * { lead: true } | { lead: false } | { unknown: true } (모듈 고장, fail-closed).
+ */
+function isTier3Lead({ cwd, sessionId, env } = {}) {
+	const guard = leadGuardModule();
+	if (!guard || typeof guard.leadSession !== "function") return { unknown: true };
+	try {
+		const r = guard.leadSession({ cwd: cwd || process.cwd(), session_id: sessionId || "" }, env || process.env);
+		return { lead: !!(r && r.lead), detail: r || null };
+	} catch {
+		return { unknown: true };
+	}
+}
+
+/**
+ * 3층 직접 쓰기를 lead-write-guard.js 로 막는다. child 의 { decision: "block" } 은
+ * agy 스키마의 { decision: "deny" } 로 번역한다. child 무출력(3층 아님·허용 경로)은 null.
+ */
+function checkLeadWriteGuard({ claudeTool, toolInput: guardInput, cwd, projectRoot, sessionId, transcriptPath, env }) {
+	if (!fs.existsSync(LEAD_WRITE_GUARD_SCRIPT)) {
+		return { reason: "[agy-gate] lead-write-guard.js missing (fail-closed)." };
+	}
+	let res;
+	try {
+		res = cp.spawnSync(process.execPath, [LEAD_WRITE_GUARD_SCRIPT], {
+			input: JSON.stringify({
+				tool_name: claudeTool,
+				tool_input: guardInput,
+				cwd,
+				session_id: sessionId || "",
+				transcript_path: transcriptPath || "",
+			}),
+			cwd,
+			env: { ...(env || process.env), CLAUDE_PROJECT_DIR: projectRoot || cwd, NAIA_ADK_ROOT: CODE_ROOT },
+			encoding: "utf8",
+			timeout: 15000,
+		});
+	} catch (e) {
+		return { reason: `[agy-gate] lead-write-guard execution failed (fail-closed): ${e?.message || e}` };
+	}
+	if (res.error) {
+		return { reason: `[agy-gate] lead-write-guard execution failed (fail-closed): ${res.error.message}` };
+	}
+	const out = String(res.stdout || "").trim();
+	if (!out) return null;
+	let parsed;
+	try {
+		parsed = JSON.parse(out);
+	} catch {
+		return { reason: "[agy-gate] lead-write-guard returned non-JSON (fail-closed)." };
+	}
+	if (parsed && (parsed.decision === "block" || parsed.decision === "deny")) {
+		return { reason: parsed.reason || "[agy-gate] Tier 3 lead write blocked." };
+	}
+	return null;
+}
+
+// 3층이 정식 2층 일꾼 큐를 우회해 구현·검수를 서브에이전트로 돌리는 길. 읽기 전용 탐색은 둔다.
+const SUBAGENT_BYPASS_RES = [/\br1\b/i, /\br2\b/i, /adversarial/i, /적대/i, /code[\s_-]*edit/i, /코드\s*(편집|수정)/];
+const SUBAGENT_BYPASS_ROLE_RE = /\b(review|reviewer|implement|implementation|impl|editor|worker)\b/i;
+const SUBAGENT_BYPASS_ROLE_KO_RE = /(검수|리뷰|구현)/;
+function subagentField(input, names) {
+	const direct = firstString(input, names);
+	if (direct) return direct;
+	if (!input || typeof input !== "object") return "";
+	const keys = Object.keys(input);
+	for (const n of names) {
+		const want = String(n).toLowerCase();
+		for (const k of keys) {
+			if (k.toLowerCase() === want) {
+				const v = input[k];
+				if (typeof v === "string" && v.trim()) return v;
+			}
+		}
+	}
+	return "";
+}
+/**
+ * 3층 서브에이전트 우회 차단. { isLead } 가 거짓이면 null(읽기 전용 탐색 포함 전부 통과).
+ * 막는 것: 쓰기 가능 스폰(TypeName=self, EnableWriteTools) 과 정식 검수·구현 우회
+ * (r1/r2·adversarial review·code edit·검수/구현 역할). 그 외 탐색 서브에이전트는 허용.
+ */
+function checkSubagentGuard(input, { isLead } = {}) {
+	if (!isLead) return null;
+	const src = input && typeof input === "object" ? input : {};
+	const typeName = subagentField(src, ["TypeName", "typeName", "type", "Type"]);
+	if (typeof typeName === "string" && /^\s*self\s*$/i.test(typeName)) {
+		return { reason: "[agy-gate] Tier 3 leads cannot spawn write-capable (TypeName=self) subagents; route implementation through the formal worker queue." };
+	}
+	const writeFlag = src.EnableWriteTools ?? src.enableWriteTools ?? src.enable_write_tools;
+	if (writeFlag === true || writeFlag === 1 || (typeof writeFlag === "string" && writeFlag.trim().toLowerCase() === "true")) {
+		return { reason: "[agy-gate] Tier 3 leads cannot spawn write-capable subagents (EnableWriteTools); route implementation through the formal worker queue." };
+	}
+	const tools = src.tools ?? src.Tools ?? src.allowedTools ?? src.AllowedTools;
+	if (tools !== undefined && tools !== null) {
+		const list = Array.isArray(tools) ? tools.join(",") : String(tools);
+		if (/(^|[^a-z])write([^a-z]|$)|edit/i.test(list)) {
+			return { reason: "[agy-gate] Tier 3 leads cannot grant write/edit tools to subagents; read-only exploration only." };
+		}
+	}
+	const promptText = [subagentField(src, ["prompt", "message", "task", "objective", "instruction", "description"]), subagentField(src, ["text", "query"])].filter(Boolean).join("\n");
+	for (const re of SUBAGENT_BYPASS_RES) {
+		if (re.test(promptText)) {
+			return { reason: `[agy-gate] Tier 3 leads cannot bypass formal review/implementation via subagent (${re.source}); use the formal worker queue.` };
+		}
+	}
+	const roleText = [subagentField(src, ["role", "agent", "agent_type", "agentType", "subagent_type", "subagentType", "name", "title"])].filter(Boolean).join("\n");
+	if (SUBAGENT_BYPASS_ROLE_RE.test(roleText) || SUBAGENT_BYPASS_ROLE_KO_RE.test(roleText)) {
+		return { reason: "[agy-gate] Tier 3 leads cannot delegate review/implementation roles to subagents; use the formal worker queue." };
+	}
+	return null;
+}
+
+/**
+ * NAIA_RECEIPT_PUSH_GATE=1 일 때 git push 를 영수증 게이트로 확인한다.
+ * 코드 변경이 있으면 pushed 커밋과 reviewed_sha 가 일치하는 schema-2 PASS 영수증이 있어야 한다.
+ */
+function checkReceiptPushGate(command, data) {
+	if (process.env.NAIA_RECEIPT_PUSH_GATE !== "1") return null;
+	if (!/\bgit\b[^\n]*\bpush\b/.test(String(command || ""))) return null;
+	if (!fs.existsSync(RECEIPT_PUSH_GATE_SCRIPT)) {
+		return { reason: "[receipt-push-gate] gate script missing (fail-closed)." };
+	}
+	let res;
+	try {
+		res = cp.spawnSync(process.execPath, [RECEIPT_PUSH_GATE_SCRIPT, "--command", String(command)], {
+			cwd: data.cwd,
+			env: process.env,
+			encoding: "utf8",
+			timeout: 30000,
+		});
+	} catch (e) {
+		return { reason: `[receipt-push-gate] gate execution failed (fail-closed): ${e?.message || e}` };
+	}
+	if (res.error) {
+		return { reason: `[receipt-push-gate] gate execution failed (fail-closed): ${res.error.message}` };
+	}
+	if (res.status === 0) return null;
+	const out = String(res.stdout || res.stderr || "").trim();
+	const last = out ? out.split("\n").pop() : "";
+	return { reason: last || "[receipt-push-gate] push blocked: no matching PASS receipt." };
 }
 
 /**
@@ -243,6 +416,8 @@ async function classifyShellCommand(command, data, P, modes) {
 		if (res && res.reason) return { guard: "deploy-guard", reason: res.reason };
 		if (res && res.__asyncRequired) return { guard: "deploy-guard", reason: "[agy-gate] deploy-guard needs async plan evaluation which is unavailable here (fail-closed)." };
 	}
+	const receiptHit = checkReceiptPushGate(command, data);
+	if (receiptHit && receiptHit.reason) return { guard: "receipt-push-gate", reason: receiptHit.reason };
 	return null;
 }
 
@@ -317,6 +492,27 @@ async function evaluate(payload) {
 	if (SHELL_TOOLS.has(name) || (!READ_TOOLS.has(name) && !WRITE_TOOLS.has(name) && !EDIT_TOOLS.has(name) && !SUBAGENT_TOOLS.has(name) && !WORKFLOW_TOOLS.has(name) && !WEB_TOOLS.has(name) && resolveCommand(input))) {
 		const command = resolveCommand(input);
 		if (!command) return allow();
+		const lead = isTier3Lead({ cwd: resolvedCwd, sessionId: data.sessionId, env: process.env });
+		if (lead.unknown) {
+			const reason = "[agy-gate] lead-guard unavailable (fail-closed).";
+			telemetry("lead-write-guard", reason);
+			return deny(reason);
+		}
+		if (lead.lead) {
+			const blocked = checkLeadWriteGuard({
+				claudeTool: "Bash",
+				toolInput: { ...input, command },
+				cwd: resolvedCwd,
+				projectRoot,
+				sessionId: data.sessionId,
+				transcriptPath: data.transcriptPath,
+				env: process.env,
+			});
+			if (blocked && blocked.reason) {
+				telemetry("lead-write-guard", blocked.reason);
+				return deny(blocked.reason);
+			}
+		}
 		const hit = await classifyShellCommand(command, data, P, modes);
 		if (hit && hit.reason) {
 			telemetry(hit.guard || "run_command", hit.reason);
@@ -336,6 +532,27 @@ async function evaluate(payload) {
 				...(content ? { content, new_string: content } : {}),
 			},
 		};
+		const lead = isTier3Lead({ cwd: resolvedCwd, sessionId: data.sessionId, env: process.env });
+		if (lead.unknown) {
+			const reason = "[agy-gate] lead-guard unavailable (fail-closed).";
+			telemetry("lead-write-guard", reason);
+			return deny(reason);
+		}
+		if (lead.lead) {
+			const blocked = checkLeadWriteGuard({
+				claudeTool: WRITE_TOOLS.has(name) ? "Write" : "Edit",
+				toolInput: editData.tool_input,
+				cwd: resolvedCwd,
+				projectRoot,
+				sessionId: data.sessionId,
+				transcriptPath: data.transcriptPath,
+				env: process.env,
+			});
+			if (blocked && blocked.reason) {
+				telemetry("lead-write-guard", blocked.reason);
+				return deny(blocked.reason);
+			}
+		}
 		if (P.guardModes.isGuardEnabled("protected-path-guard", modes)) {
 			let res = null;
 			try { res = P.protectedPaths.editPath(editData); } catch (e) {
@@ -361,6 +578,17 @@ async function evaluate(payload) {
 	}
 
 	if (SUBAGENT_TOOLS.has(name)) {
+		const lead = isTier3Lead({ cwd: resolvedCwd, sessionId: data.sessionId, env: process.env });
+		if (lead.unknown) {
+			const reason = "[agy-gate] lead-guard unavailable (fail-closed).";
+			telemetry("subagent-guard", reason);
+			return deny(reason);
+		}
+		const blocked = checkSubagentGuard(input, { isLead: lead.lead });
+		if (blocked && blocked.reason) {
+			telemetry("subagent-guard", blocked.reason);
+			return deny(blocked.reason);
+		}
 		return allow();
 	}
 
@@ -436,6 +664,12 @@ module.exports = {
 	findProjectRoot,
 	allow,
 	deny,
+	isTier3Lead,
+	checkSubagentGuard,
+	checkLeadWriteGuard,
+	checkReceiptPushGate,
+	toolName,
+	toolInput,
 	SHELL_TOOLS,
 	WRITE_TOOLS,
 	EDIT_TOOLS,
