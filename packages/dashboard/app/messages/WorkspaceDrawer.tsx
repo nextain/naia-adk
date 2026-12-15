@@ -145,6 +145,7 @@ export interface WorkspaceWorkSnapshot {
   workers: WorkspaceWorkerUnit[]
   host: WorkspaceHostStats | null
   subscription: WorkspaceSubscription | null
+  subscriptions: WorkspaceSubscriptionEntry[]
   thresholds: WorkspaceThresholds
   roles: string[]
   summary: {
@@ -609,6 +610,53 @@ export function parseSnapshotHost(json: { hostStats?: unknown }): WorkspaceHostS
   }
 }
 
+export interface WorkspaceSubscriptionEntry {
+  provider: string
+  modelGroup: string | null
+  windowUsedPct: number | null
+  weeklyUsedPct: number | null
+  windowRemainingPct: number | null
+  weeklyRemainingPct: number | null
+  windowResetAt: string | null
+  weeklyResetAt: string | null
+  stale: boolean
+  reason: string | null
+  observedAt: string | null
+}
+
+export function parseSnapshotSubscriptions(json: { subscriptions?: unknown }): WorkspaceSubscriptionEntry[] {
+  const raw = (json as { subscriptions?: unknown }).subscriptions
+  if (!Array.isArray(raw)) return []
+  const out: WorkspaceSubscriptionEntry[] = []
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue
+    const rec = entry as Record<string, unknown>
+    const provider = typeof rec.provider === "string" && rec.provider.trim() ? rec.provider.trim() : null
+    if (!provider) continue
+    const pick = (...keys: string[]): unknown => {
+      for (const key of keys) {
+        if (rec[key] !== undefined) return rec[key]
+      }
+      return undefined
+    }
+    const modelGroupRaw = pick("modelGroup", "model_group")
+    out.push({
+      provider,
+      modelGroup: typeof modelGroupRaw === "string" && modelGroupRaw.trim() ? modelGroupRaw.trim() : null,
+      windowUsedPct: asPctOrNull(pick("windowUsedPct", "window_used_pct", "muse_window_pct", "window_pct")),
+      weeklyUsedPct: asPctOrNull(pick("weeklyUsedPct", "weekly_used_pct", "muse_weekly_pct", "weekly_pct")),
+      windowRemainingPct: asPctOrNull(pick("windowRemainingPct", "window_remaining_pct", "remaining_window_pct")),
+      weeklyRemainingPct: asPctOrNull(pick("weeklyRemainingPct", "weekly_remaining_pct", "remaining_weekly_pct")),
+      windowResetAt: asIsoOrNull(pick("windowResetAt", "window_reset_at")),
+      weeklyResetAt: asIsoOrNull(pick("weeklyResetAt", "weekly_reset_at")),
+      stale: rec.stale === true,
+      reason: typeof rec.reason === "string" && rec.reason.trim() ? rec.reason.trim() : null,
+      observedAt: asIsoOrNull(pick("observedAt", "observed_at")),
+    })
+  }
+  return out
+}
+
 export function parseSnapshotSubscription(json: { subscription?: unknown }): WorkspaceSubscription | null {
   const raw = (json as { subscription?: unknown }).subscription
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
@@ -661,6 +709,7 @@ export function parsePortalLedgerSnapshot(
     workerUnits?: unknown
     hostStats?: unknown
     subscription?: unknown
+    subscriptions?: unknown
     thresholds?: unknown
     roles?: string[]
     summary?: {
@@ -725,6 +774,7 @@ export function parsePortalLedgerSnapshot(
     workers: parseSnapshotWorkers(json ?? {}),
     host: parseSnapshotHost(json ?? {}),
     subscription: parseSnapshotSubscription(json ?? {}),
+    subscriptions: parseSnapshotSubscriptions(json ?? {}),
     thresholds: parseSnapshotThresholds(json ?? {}),
     roles: Array.isArray(json?.roles)
       ? json.roles
@@ -1317,6 +1367,7 @@ export function WorkspaceDrawer({
   const [workWorkerUnits, setWorkWorkerUnits] = useState<WorkspaceWorkerUnit[]>([])
   const [workHostStats, setWorkHostStats] = useState<WorkspaceHostStats | null>(null)
   const [workSubscription, setWorkSubscription] = useState<WorkspaceSubscription | null>(null)
+  const [workSubscriptions, setWorkSubscriptions] = useState<WorkspaceSubscriptionEntry[]>([])
   const [workThresholds, setWorkThresholds] = useState<WorkspaceThresholds>({ cpuPct: null, ramPct: null, diskPct: null, subPct: null, staleAfterSec: null })
   const [workPanelOpen, setWorkPanelOpen] = useState<boolean>(() => readWorkerPanelOpen(WORKER_PANEL_STORAGE_KEY))
   const [workRoles, setWorkRoles] = useState<string[]>([])
@@ -1590,6 +1641,7 @@ export function WorkspaceDrawer({
       setWorkWorkerUnits(snap.workers)
       setWorkHostStats(snap.host)
       setWorkSubscription(snap.subscription)
+      setWorkSubscriptions(snap.subscriptions)
       setWorkThresholds(snap.thresholds)
       setWorkServerSummary(snap.summary)
       if (snap.roles.length > 0) {
@@ -1624,6 +1676,7 @@ export function WorkspaceDrawer({
         setWorkWorkerUnits(snap.workers)
         setWorkHostStats(snap.host)
         setWorkSubscription(snap.subscription)
+        setWorkSubscriptions(snap.subscriptions)
         setWorkThresholds(snap.thresholds)
         setWorkServerSummary(snap.summary)
         if (snap.roles.length > 0) {
@@ -3119,6 +3172,7 @@ export function WorkspaceDrawer({
                   workers={workWorkerUnits}
                   host={workHostStats}
                   subscription={workSubscription}
+                  subscriptions={workSubscriptions}
                   thresholds={workThresholds}
                   maxSubagents={workMaxSubagents}
                   roles={workRoles.filter((r) => !isReservedLedgerStem(r))}

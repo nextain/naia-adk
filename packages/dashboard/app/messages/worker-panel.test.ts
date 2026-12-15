@@ -3,13 +3,16 @@ import { describe, it } from "node:test"
 import {
   formatMemMb,
   formatPct,
+  formatResetCountdown,
   formatStaleLabel,
   formatWorkerElapsed,
   groupWorkersByRole,
+  maxSubscriptionUsedPct,
   readWorkerPanelOpen,
   summarizeWorkerPanel,
   workerBarTone,
   writeWorkerPanelOpen,
+  type WorkspaceSubscriptionEntry,
   type WorkspaceWorkerUnit,
 } from "./WorkerPanel.tsx"
 import {
@@ -18,6 +21,7 @@ import {
   parsePortalLedgerSnapshot,
   parseSnapshotHost,
   parseSnapshotSubscription,
+  parseSnapshotSubscriptions,
   parseSnapshotThresholds,
   parseSnapshotWorkers,
   sanitizeWorkerDocUrl,
@@ -305,5 +309,163 @@ describe("workspace drawer snapshot parsers (server JSON -> screen, L2)", () => 
     assert.equal(parseSnapshotHost({ hostStats: null }), null)
     assert.equal(parseSnapshotSubscription(serverJson())?.museWindowPct, 6)
     assert.equal(parseSnapshotSubscription({}), null)
+  })
+})
+
+describe("multi-provider subscriptions[] snapshot parsing (Tier 3)", () => {
+  const multiJson = () => ({
+    subscriptions: [
+      {
+        provider: "agy-gemini",
+        modelGroup: "Gemini 4",
+        windowUsedPct: 9,
+        weeklyUsedPct: 37,
+        windowRemainingPct: 91,
+        weeklyRemainingPct: 63,
+        windowResetAt: "2026-12-15T05:00:00Z",
+        weeklyResetAt: "2026-12-20T00:00:00Z",
+        stale: false,
+        reason: null,
+        observedAt: "2026-12-15T02:10:00Z",
+      },
+      {
+        provider: "Muse",
+        model_group: "Sonnet",
+        window_used_pct: 45,
+        weekly_used_pct: 60,
+        window_remaining_pct: 55,
+        weekly_remaining_pct: 40,
+        window_reset_at: "2026-12-15T06:00:00Z",
+        weekly_reset_at: "2026-12-21T00:00:00Z",
+        stale: false,
+        reason: null,
+        observed_at: "2026-12-15T02:10:00Z",
+      },
+      {
+        provider: "codex",
+        modelGroup: "GPT-5.3-Codex",
+        muse_window_pct: 12,
+        muse_weekly_pct: 30,
+        remaining_window_pct: 88,
+        remaining_weekly_pct: 70,
+        stale: true,
+        reason: "quota paused",
+        observedAt: "2026-12-15T01:00:00Z",
+      },
+      { provider: "" },
+      { provider: "   " },
+      { provider: 123 },
+      null,
+      "gemini",
+      { modelGroup: "no provider at all" },
+    ],
+  })
+
+  it("parses camelCase and snake_case entries, drops malformed rows", () => {
+    const parsed = parseSnapshotSubscriptions(multiJson())
+    assert.equal(parsed.length, 3)
+    assert.equal(parsed[0].provider, "agy-gemini")
+    assert.equal(parsed[0].modelGroup, "Gemini 4")
+    assert.equal(parsed[0].windowUsedPct, 9)
+    assert.equal(parsed[0].weeklyRemainingPct, 63)
+    assert.equal(parsed[0].windowResetAt, "2026-12-15T05:00:00Z")
+    assert.equal(parsed[0].stale, false)
+    // snake_case entry
+    assert.equal(parsed[1].provider, "Muse")
+    assert.equal(parsed[1].modelGroup, "Sonnet")
+    assert.equal(parsed[1].windowUsedPct, 45)
+    assert.equal(parsed[1].windowRemainingPct, 55)
+    assert.equal(parsed[1].windowResetAt, "2026-12-15T06:00:00Z")
+    // legacy muse_* key fallbacks + stale flag
+    assert.equal(parsed[2].provider, "codex")
+    assert.equal(parsed[2].windowUsedPct, 12)
+    assert.equal(parsed[2].windowRemainingPct, 88)
+    assert.equal(parsed[2].stale, true)
+    assert.equal(parsed[2].reason, "quota paused")
+  })
+
+  it("returns [] for missing, non-array, or empty subscriptions", () => {
+    assert.deepEqual(parseSnapshotSubscriptions({}), [])
+    assert.deepEqual(parseSnapshotSubscriptions({ subscriptions: null }), [])
+    assert.deepEqual(parseSnapshotSubscriptions({ subscriptions: "agy-gemini" }), [])
+    assert.deepEqual(parseSnapshotSubscriptions({ subscriptions: [] }), [])
+  })
+
+  it("stores subscriptions on the portal snapshot while preserving the legacy single-object fallback", () => {
+    const snap = parsePortalLedgerSnapshot({
+      ...multiJson(),
+      subscription: { provider: "agy-gemini", museWindowPct: 9, museWeeklyPct: 37, stale: false, reason: null, observedAt: "2026-12-15T02:10:00Z" },
+    })
+    assert.equal(snap.subscriptions.length, 3)
+    assert.equal(snap.subscriptions[0].provider, "agy-gemini")
+    assert.equal(snap.subscription?.museWindowPct, 9)
+    // no subscriptions key -> empty array, legacy still parsed
+    const legacyOnly = parsePortalLedgerSnapshot({
+      subscription: { museWindowPct: 6, museWeeklyPct: 20, stale: false, reason: null, observedAt: "2026-12-11T02:10:00Z" },
+    })
+    assert.deepEqual(legacyOnly.subscriptions, [])
+    assert.equal(legacyOnly.subscription?.museWeeklyPct, 20)
+  })
+})
+
+describe("subscription reset countdown (pure helper)", () => {
+  const now = Date.parse("2026-12-15T00:00:00Z")
+
+  it("formats days+hours, hours+minutes, and minutes-only in ko and en", () => {
+    const d4h19 = new Date(now + ((4 * 24 + 19) * 3600 + 5 * 60) * 1000).toISOString()
+    assert.equal(formatResetCountdown(d4h19, now, "en"), "4d 19h")
+    assert.equal(formatResetCountdown(d4h19, now, "ko"), "4일 19시간 후 초기화")
+    const h2m54 = new Date(now + (2 * 3600 + 54 * 60) * 1000).toISOString()
+    assert.equal(formatResetCountdown(h2m54, now, "en"), "2h 54m")
+    assert.equal(formatResetCountdown(h2m54, now, "ko"), "2시간 54분 후 초기화")
+    const m18 = new Date(now + 18 * 60 * 1000).toISOString()
+    assert.equal(formatResetCountdown(m18, now, "en"), "18m")
+    assert.equal(formatResetCountdown(m18, now, "ko"), "18분 후 초기화")
+  })
+
+  it("returns null for past, present, invalid, or missing ISO", () => {
+    assert.equal(formatResetCountdown(new Date(now - 1000).toISOString(), now, "en"), null)
+    assert.equal(formatResetCountdown(new Date(now).toISOString(), now, "ko"), null)
+    assert.equal(formatResetCountdown("garbage", now, "ko"), null)
+    assert.equal(formatResetCountdown(null, now, "en"), null)
+    assert.equal(formatResetCountdown("", now, "ko"), null)
+  })
+})
+
+describe("multi-provider maxSubPct prefers fresh entries", () => {
+  const entry = (partial: Partial<WorkspaceSubscriptionEntry> & { provider: string }): WorkspaceSubscriptionEntry => ({
+    modelGroup: null,
+    windowUsedPct: null,
+    weeklyUsedPct: null,
+    windowRemainingPct: null,
+    weeklyRemainingPct: null,
+    windowResetAt: null,
+    weeklyResetAt: null,
+    stale: false,
+    reason: null,
+    observedAt: null,
+    ...partial,
+  })
+
+  it("ignores stale entries when any fresh entry exists", () => {
+    const subs = [
+      entry({ provider: "agy-gemini", windowUsedPct: 9, weeklyUsedPct: 37 }),
+      entry({ provider: "Muse", windowUsedPct: 95, weeklyUsedPct: 90, stale: true }),
+    ]
+    assert.equal(maxSubscriptionUsedPct(subs, null), 37)
+  })
+
+  it("falls back to stale entries when every entry is stale", () => {
+    const subs = [entry({ provider: "codex", windowUsedPct: 95, weeklyUsedPct: 90, stale: true })]
+    assert.equal(maxSubscriptionUsedPct(subs, null), 95)
+  })
+
+  it("falls back to the legacy single subscription when subscriptions[] is empty", () => {
+    assert.equal(
+      maxSubscriptionUsedPct([], { museWindowPct: 6, museWeeklyPct: 20, stale: false, reason: null, observedAt: null }),
+      20,
+    )
+    assert.equal(maxSubscriptionUsedPct([], null), null)
+    assert.equal(maxSubscriptionUsedPct([], { museWindowPct: null, museWeeklyPct: null, stale: false, reason: "down", observedAt: null }), null)
   })
 })

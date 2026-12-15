@@ -197,6 +197,77 @@ export function summarizeWorkerPanel(input: WorkerPanelSummaryInput): string {
   return `일꾼 ${workers} · CPU ${formatPct(input.cpuPct)} · RAM ${formatPct(input.ramPct)} · 디스크 ${formatPct(input.maxDiskPct)} · 구독 ${formatPct(input.maxSubPct)}`
 }
 
+export interface WorkspaceSubscriptionEntry {
+  provider: string
+  modelGroup: string | null
+  windowUsedPct: number | null
+  weeklyUsedPct: number | null
+  windowRemainingPct: number | null
+  weeklyRemainingPct: number | null
+  windowResetAt: string | null
+  weeklyResetAt: string | null
+  stale: boolean
+  reason: string | null
+  observedAt: string | null
+}
+
+export function formatResetCountdown(
+  iso: string | null,
+  nowMs: number = Date.now(),
+  locale: "ko" | "en" = "ko",
+): string | null {
+  if (!iso) return null
+  const targetMs = Date.parse(iso)
+  if (!Number.isFinite(targetMs)) return null
+  const diffMs = targetMs - nowMs
+  if (diffMs <= 0) return null
+  const totalMin = Math.max(1, Math.floor(diffMs / 60000))
+  const days = Math.floor(totalMin / 1440)
+  if (days >= 1) {
+    const restHours = Math.floor((totalMin % 1440) / 60)
+    return locale === "en" ? `${days}d ${restHours}h` : `${days}일 ${restHours}시간 후 초기화`
+  }
+  if (totalMin >= 60) {
+    const hours = Math.floor(totalMin / 60)
+    const mins = totalMin % 60
+    return locale === "en" ? `${hours}h ${mins}m` : `${hours}시간 ${mins}분 후 초기화`
+  }
+  return locale === "en" ? `${totalMin}m` : `${totalMin}분 후 초기화`
+}
+
+export function maxSubscriptionUsedPct(
+  subscriptions: WorkspaceSubscriptionEntry[],
+  fallback: WorkspaceSubscription | null,
+): number | null {
+  const pool =
+    subscriptions.length > 0
+      ? subscriptions.some((s) => !s.stale)
+        ? subscriptions.filter((s) => !s.stale)
+        : subscriptions
+      : []
+  const vals = pool
+    .flatMap((s) => [s.windowUsedPct, s.weeklyUsedPct])
+    .filter((p): p is number => p !== null && Number.isFinite(p))
+  if (vals.length > 0) return Math.max(...vals)
+  const legacy = [fallback?.museWindowPct ?? null, fallback?.museWeeklyPct ?? null].filter(
+    (p): p is number => p !== null && Number.isFinite(p),
+  )
+  return legacy.length > 0 ? Math.max(...legacy) : null
+}
+
+export function formatSubscriptionsSummary(
+  subscriptions: WorkspaceSubscriptionEntry[],
+  locale: "ko" | "en" = "ko",
+): string | null {
+  if (subscriptions.length === 0) return null
+  const primary = subscriptions.find((s) => !s.stale) ?? subscriptions[0]
+  const label = formatSubscriptionProvider(primary.provider) ?? primary.provider
+  if (locale === "en") {
+    return subscriptions.length > 1 ? `${label} · ${subscriptions.length} connected` : label
+  }
+  return subscriptions.length > 1 ? `${label} · ${subscriptions.length}개 연결` : label
+}
+
 export interface WorkerRoleGroup {
   role: string
   units: WorkspaceWorkerUnit[]
@@ -294,6 +365,7 @@ export interface WorkerPanelProps {
   workers: WorkspaceWorkerUnit[]
   host: WorkspaceHostStats | null
   subscription: WorkspaceSubscription | null
+  subscriptions?: WorkspaceSubscriptionEntry[]
   thresholds: WorkspaceThresholds | null
   maxSubagents: number | null
   roles: string[]
@@ -304,6 +376,47 @@ export interface WorkerPanelProps {
   onToggle: () => void
 }
 
+function SubscriptionGauge(props: {
+  label: string
+  usedPct: number | null
+  remainingPct: number | null
+  resetAt: string | null
+  warn: number | null
+  locale: "ko" | "en"
+  testId: string
+}): React.ReactElement | null {
+  if (props.usedPct === null) return null
+  const tone = workerBarTone(props.usedPct, props.warn)
+  const fill =
+    tone === "warn" ? "bg-amber-400" : tone === "ok" ? "bg-sky-500" : "bg-neutral-700"
+  const width = !Number.isFinite(props.usedPct)
+    ? 0
+    : Math.max(0, Math.min(100, props.usedPct))
+  const remainingText =
+    props.remainingPct !== null && Number.isFinite(props.remainingPct)
+      ? props.locale === "en"
+        ? `${formatPct(props.remainingPct)} left (${formatPct(props.usedPct)} used)`
+        : `잔여 ${formatPct(props.remainingPct)} (사용 ${formatPct(props.usedPct)})`
+      : props.locale === "en"
+        ? `${formatPct(props.usedPct)} used`
+        : `사용 ${formatPct(props.usedPct)}`
+  const countdown = formatResetCountdown(props.resetAt, Date.now(), props.locale)
+  return (
+    <div data-testid={props.testId} className="min-w-0">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="truncate text-[10px] text-neutral-400">{props.label} · {remainingText}</span>
+        <span className={`shrink-0 text-[11px] font-semibold ${tone === "warn" ? "text-amber-300" : "text-neutral-100"}`}>
+          {formatPct(props.usedPct)}
+        </span>
+      </div>
+      <div className="mt-0.5 h-1.5 w-full overflow-hidden rounded bg-neutral-800" role="progressbar" aria-valuenow={props.usedPct} aria-valuemin={0} aria-valuemax={100}>
+        <div className={`h-full rounded ${fill}`} style={{ width: `${width}%` }} />
+      </div>
+      {countdown ? <div className="mt-0.5 truncate text-[10px] text-neutral-500">{countdown}</div> : null}
+    </div>
+  )
+}
+
 export function WorkerPanel(props: WorkerPanelProps): React.ReactElement {
   const locale = props.locale ?? "ko"
   const thresholds = props.thresholds ?? { cpuPct: null, ramPct: null, diskPct: null, subPct: null, staleAfterSec: null }
@@ -312,10 +425,8 @@ export function WorkerPanel(props: WorkerPanelProps): React.ReactElement {
   const ramPct = props.host?.ram.pct ?? null
   const diskPcts = (props.host?.disks ?? []).map((d) => d.pct).filter((p): p is number => p !== null && Number.isFinite(p))
   const maxDiskPct = diskPcts.length > 0 ? Math.max(...diskPcts) : null
-  const subPcts = [props.subscription?.museWindowPct ?? null, props.subscription?.museWeeklyPct ?? null].filter(
-    (p): p is number => p !== null && Number.isFinite(p),
-  )
-  const maxSubPct = subPcts.length > 0 ? Math.max(...subPcts) : null
+  const subscriptions = props.subscriptions ?? []
+  const maxSubPct = maxSubscriptionUsedPct(subscriptions, props.subscription)
   const safeWorkers = props.workers.filter((worker) => !isReservedLedgerStem(worker.role))
   const groups = groupWorkersByRole(safeWorkers, props.roles.filter((role) => !isReservedLedgerStem(role)))
   const title = locale === "en" ? "AI Live Concurrent Threads" : "실시간 AI 동시작업 쓰레드"
@@ -399,13 +510,66 @@ export function WorkerPanel(props: WorkerPanelProps): React.ReactElement {
               pct={maxSubPct}
               warn={thresholds.subPct}
               detail={
-                props.subscription
-                  ? formatSubscriptionDetail(props.subscription, maxSubPct, locale)
-                  : (locale === "en" ? "unavailable" : "읽기 불가")
+                subscriptions.length > 0
+                  ? formatSubscriptionsSummary(subscriptions, locale)
+                  : props.subscription
+                    ? formatSubscriptionDetail(props.subscription, maxSubPct, locale)
+                    : (locale === "en" ? "unavailable" : "읽기 불가")
               }
               testId="workspace-worker-panel-sub"
             />
           </div>
+          {subscriptions.length > 0 ? (
+            <div data-testid="workspace-worker-panel-subscriptions" className="min-w-0 space-y-1.5">
+              {subscriptions.map((entry, index) => {
+                const providerLabel = formatSubscriptionProvider(entry.provider) ?? entry.provider
+                return (
+                  <div
+                    key={`${entry.provider}-${index}`}
+                    data-testid={`workspace-worker-panel-sub-entry-${index}`}
+                    className="min-w-0 rounded border border-violet-800/50 bg-violet-950/40 px-2 py-1.5"
+                  >
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate text-[11px] font-semibold text-violet-100">{providerLabel}</span>
+                      {entry.modelGroup ? (
+                        <span className="shrink-0 truncate rounded bg-violet-900/70 px-1.5 py-0.5 text-[10px] text-violet-200">
+                          {entry.modelGroup}
+                        </span>
+                      ) : null}
+                      {entry.stale ? (
+                        <span className="shrink-0 rounded bg-amber-900/60 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
+                          {locale === "en" ? "stale" : "오래된 값"}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="mt-1 min-w-0 space-y-1">
+                      <SubscriptionGauge
+                        label={locale === "en" ? "5h" : "5시간"}
+                        usedPct={entry.windowUsedPct}
+                        remainingPct={entry.windowRemainingPct}
+                        resetAt={entry.windowResetAt}
+                        warn={thresholds.subPct}
+                        locale={locale}
+                        testId={`workspace-worker-panel-sub-entry-${index}-window`}
+                      />
+                      <SubscriptionGauge
+                        label={locale === "en" ? "Weekly" : "주간"}
+                        usedPct={entry.weeklyUsedPct}
+                        remainingPct={entry.weeklyRemainingPct}
+                        resetAt={entry.weeklyResetAt}
+                        warn={thresholds.subPct}
+                        locale={locale}
+                        testId={`workspace-worker-panel-sub-entry-${index}-weekly`}
+                      />
+                      {entry.windowUsedPct === null && entry.weeklyUsedPct === null && entry.reason ? (
+                        <p className="truncate text-[10px] text-neutral-400">{entry.reason}</p>
+                      ) : null}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          ) : null}
           <ul className="space-y-1.5">
             {groups.map((g) => (
               <li key={g.role} data-testid={`workspace-worker-panel-role-${g.role}`} className="rounded bg-violet-950/50 px-2 py-1">
