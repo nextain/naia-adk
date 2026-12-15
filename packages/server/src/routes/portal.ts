@@ -48,11 +48,18 @@ import {
   type CreateLedgerItemInput,
   type PatchLedgerItemInput,
 } from "../work-ledger-write.js"
-import { messengerEnabled, type MessengerPostGuardOptions } from "./portal-messenger.js"
+import { defaultServerPersonalScheduleDir, messengerEnabled, type MessengerPostGuardOptions } from "./portal-messenger.js"
 import { p0ReceiptFileName } from "../p0-approval-verify.js"
 import { verifyLiveP0Approval, APPROVAL_STALE_OR_INVALIDATED } from "../p0-approval-verify.js"
 import { MessengerStore } from "../messenger-store.js"
-import { resolveWorkLedgerLocation } from "@naia-adk/core"
+import {
+  issuePersonalScheduleIcsToken,
+  readPersonalSchedule,
+  resolvePersonalScheduleIcsToken,
+  revokePersonalScheduleIcsToken,
+  serializePersonalScheduleIcs,
+  resolveWorkLedgerLocation,
+} from "@naia-adk/core"
 
 function normalizeLedgerWriteItem(raw: Record<string, unknown>, role: string): WorkLedgerNormalizedItem {
   const status = typeof raw.status === "string" ? raw.status : "open"
@@ -1482,6 +1489,8 @@ export interface PortalOptions {
   messengerDbPath?: string
   /** Effective messenger agent tokens file resolved by `createServer`. */
   messengerTokensFile?: string
+  /** Personal schedule directory shared with the messenger schedule watcher. */
+  personalScheduleDir?: string
   /** Post guard options forwarded from `config.messenger?.postGuard`. */
   postGuard?: MessengerPostGuardOptions
   docSync?: DocSyncService
@@ -1516,6 +1525,7 @@ export async function withDocWriteLock<T>(realPath: string, fn: () => Promise<T>
 
 export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, done) => {
   const root = (app as FastifyInstance & { adkRoot: string }).adkRoot
+  const personalScheduleDir = opts?.personalScheduleDir ?? defaultServerPersonalScheduleDir(root)
   const getFolderCtx = (): FolderCheckContext | undefined => (app as any).folderCheckContext
   const requestRootOf = (req: FastifyRequest): string => (req as any).portalTeamCtx?.tenantRoot ?? root
   const beforeRenameHook = opts?.beforeRename
@@ -1709,6 +1719,52 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     if (typeof account !== "string" || !VERIFIED_ACCOUNT_KEY_RE.test(account)) return null
     return account
   }
+
+  // Calendar subscriptions are bearer-token reads. Token creation and revocation
+  // require the same trusted session and gate-verified human identity as decisions.
+  app.post("/schedule/personal/ics-token", async (req, reply) => {
+    reply.header("Cache-Control", "private, no-store")
+    if (!checkWriteSecurity(req, reply, false)) return
+    if (isPublicProxyRequest(req)) return reply.code(403).send({ error: "Forbidden" })
+    const user = verifiedMessengerAccount(req)
+    if (!user) return reply.code(401).send({ error: "Human identity required" })
+    try {
+      const issued = issuePersonalScheduleIcsToken(personalScheduleDir, user)
+      return reply.code(200).send({ ok: true, user, ...issued, feedPath: `/api/portal/schedule/personal/ics?token=${issued.token}` })
+    } catch {
+      return reply.code(500).send({ error: "Unable to issue calendar token" })
+    }
+  })
+
+  app.delete("/schedule/personal/ics-token", async (req, reply) => {
+    reply.header("Cache-Control", "private, no-store")
+    if (!checkWriteSecurity(req, reply, false)) return
+    if (isPublicProxyRequest(req)) return reply.code(403).send({ error: "Forbidden" })
+    const user = verifiedMessengerAccount(req)
+    if (!user) return reply.code(401).send({ error: "Human identity required" })
+    try {
+      const result = revokePersonalScheduleIcsToken(personalScheduleDir, user)
+      return reply.code(200).send({ ok: true, user, revoked: result.revoked })
+    } catch {
+      return reply.code(500).send({ error: "Unable to revoke calendar token" })
+    }
+  })
+
+  app.get("/schedule/personal/ics", async (req, reply) => {
+    reply.header("Cache-Control", "private, no-store")
+    reply.header("X-Content-Type-Options", "nosniff")
+    const rawToken = (req.query as { token?: unknown } | undefined)?.token
+    if (typeof rawToken !== "string") return reply.code(401).send({ error: "Invalid or expired calendar token" })
+    const user = resolvePersonalScheduleIcsToken(personalScheduleDir, rawToken)
+    if (!user) return reply.code(401).send({ error: "Invalid or expired calendar token" })
+    try {
+      const doc = readPersonalSchedule(user, personalScheduleDir)
+      const body = serializePersonalScheduleIcs(doc, { calendarName: `Personal Schedule (${user})` })
+      return reply.code(200).header("Content-Type", "text/calendar; charset=utf-8").header("Content-Disposition", 'inline; filename="personal-schedule.ics"').send(body)
+    } catch {
+      return reply.code(500).send({ error: "Unable to read personal schedule" })
+    }
+  })
 
   function resolvePortalUnits(req?: FastifyRequest, _configUnits?: CompanyUnitConfig[] | undefined): CompanyUnitConfig[] | undefined {
     const effRoot = req ? effectiveRootOf(req) : root
