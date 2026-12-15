@@ -634,6 +634,57 @@ describe("Portal worker panel passthrough (/api/portal/ledger)", () => {
     }
   })
 
+  it("exposes subscriptions[] from runtime-status.json through queryPortalWorkLedger", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "adk-ledger-subs-"))
+    try {
+      const ledgerDir = path.join(root, ".agents", "work", "ledger")
+      fs.mkdirSync(ledgerDir, { recursive: true })
+      fs.writeFileSync(path.join(ledgerDir, "minho.json"), JSON.stringify({ version: 1, role: "minho", items: [] }))
+      fs.writeFileSync(
+        path.join(ledgerDir, "runtime-status.json"),
+        JSON.stringify({
+          team_slug: "acme",
+          subscriptions: [
+            {
+              provider: "agy-gemini",
+              model_group: "Gemini Models",
+              window_used_pct: 9,
+              weekly_used_pct: 37,
+              remaining_window_pct: 91,
+              remaining_weekly_pct: 63,
+              window_reset_at: "2026-12-15T07:00:00Z",
+              weekly_reset_at: "2026-12-22T00:00:00Z",
+              stale: false,
+              reason: null,
+              observed_at: "2026-12-15T02:00:00Z",
+            },
+            {
+              provider: "agy-claude",
+              model_group: "Claude and GPT models",
+              window_used_pct: 5,
+              weekly_used_pct: 20,
+              remaining_window_pct: 95,
+              remaining_weekly_pct: 80,
+              window_reset_at: "2026-12-15T06:00:00Z",
+              weekly_reset_at: "2026-12-21T12:00:00Z",
+              stale: false,
+              reason: null,
+              observed_at: "2026-12-15T02:00:00Z",
+            },
+          ],
+        }),
+      )
+      const body = await queryPortalWorkLedger(root, { env: { NAIA_WORK_LEDGER_DIR: ledgerDir } })
+      expect(body.subscriptions).toHaveLength(2)
+      expect(body.subscriptions?.[0]?.provider).toBe("agy-gemini")
+      expect(body.subscriptions?.[1]?.provider).toBe("agy-claude")
+      expect(body.subscription?.provider).toBe("agy-gemini")
+      expect(body.subscription?.windowResetAt).toBe("2026-12-15T07:00:00Z")
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it("returns empty panel fields when ledgers carry no projection", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "adk-ledger-panel-empty-"))
     try {

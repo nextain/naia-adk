@@ -14,6 +14,7 @@ import {
   parseActiveSubagents,
   parseHostStats,
   parseSubscription,
+  parseSubscriptions,
   parseSystemdProbeOk,
   parseThresholds,
   parseWorkerUnits,
@@ -607,6 +608,143 @@ describe("work-ledger worker panel projection", () => {
     expect(res.activeSubagents).toBe(0)
     expect(res.maxSubagents).toBe(24)
     expect(res.systemdProbeOk).toBe(false)
+  })
+
+  it("parses subscriptions[] with snake_case and camelCase keys, preserves reset timestamps, and synthesizes legacy subscription when absent", async () => {
+    const parsed = parseSubscriptions({
+      subscriptions: [
+        {
+          provider: "agy-claude",
+          model_group: "Claude and GPT models",
+          window_used_pct: 5,
+          weekly_used_pct: 20,
+          remaining_window_pct: 95,
+          remaining_weekly_pct: 80,
+          window_reset_at: "2026-12-15T06:00:00Z",
+          weekly_reset_at: "2026-12-22T00:00:00Z",
+          stale: true,
+          reason: "cached",
+          observed_at: "2026-12-15T02:00:00Z",
+        },
+        {
+          provider: "agy-gemini",
+          modelGroup: "Gemini Models",
+          windowUsedPct: 9,
+          weeklyUsedPct: 37,
+          windowRemainingPct: 91,
+          weeklyRemainingPct: 63,
+          windowResetAt: "2026-12-15T07:00:00Z",
+          weeklyResetAt: "2026-12-22T00:00:00Z",
+          stale: false,
+          reason: null,
+          observedAt: "2026-12-15T02:00:00Z",
+        },
+        { provider: "", window_used_pct: 10 }, // invalid: empty provider skipped
+      ],
+    })
+    expect(parsed).toHaveLength(2)
+    expect(parsed[0]).toEqual({
+      provider: "agy-claude",
+      modelGroup: "Claude and GPT models",
+      windowUsedPct: 5,
+      weeklyUsedPct: 20,
+      windowRemainingPct: 95,
+      weeklyRemainingPct: 80,
+      windowResetAt: "2026-12-15T06:00:00Z",
+      weeklyResetAt: "2026-12-22T00:00:00Z",
+      stale: true,
+      reason: "cached",
+      observedAt: "2026-12-15T02:00:00Z",
+    })
+    expect(parsed[1]).toEqual({
+      provider: "agy-gemini",
+      modelGroup: "Gemini Models",
+      windowUsedPct: 9,
+      weeklyUsedPct: 37,
+      windowRemainingPct: 91,
+      weeklyRemainingPct: 63,
+      windowResetAt: "2026-12-15T07:00:00Z",
+      weeklyResetAt: "2026-12-22T00:00:00Z",
+      stale: false,
+      reason: null,
+      observedAt: "2026-12-15T02:00:00Z",
+    })
+
+    // Preserves optional windowResetAt / weeklyResetAt on legacy subscription
+    const withResets = parseSubscription({
+      subscription: {
+        provider: "agy-gemini",
+        muse_window_pct: 9,
+        muse_weekly_pct: 37,
+        remaining_window_pct: 91,
+        remaining_weekly_pct: 63,
+        window_reset_at: "2026-12-15T07:00:00Z",
+        weekly_reset_at: "2026-12-22T00:00:00Z",
+        stale: false,
+        reason: null,
+        observed_at: "2026-12-15T02:00:00Z",
+      },
+    })
+    expect(withResets?.windowResetAt).toBe("2026-12-15T07:00:00Z")
+    expect(withResets?.weeklyResetAt).toBe("2026-12-22T00:00:00Z")
+
+    // When subscriptions[] is present and subscription is absent, synthesize from first non-stale entry
+    fs.mkdirSync(path.join(tempDir, ".agents/work/ledger"), { recursive: true })
+    fs.writeFileSync(
+      path.join(tempDir, ".agents/work/ledger/runtime-status.json"),
+      JSON.stringify({
+        subscriptions: [
+          {
+            provider: "agy-claude",
+            model_group: "Claude and GPT models",
+            window_used_pct: 5,
+            weekly_used_pct: 20,
+            remaining_window_pct: 95,
+            remaining_weekly_pct: 80,
+            stale: true,
+            reason: "stale_cache",
+            observed_at: "2026-12-15T01:00:00Z",
+          },
+          {
+            provider: "agy-gemini",
+            model_group: "Gemini Models",
+            window_used_pct: 9,
+            weekly_used_pct: 37,
+            remaining_window_pct: 91,
+            remaining_weekly_pct: 63,
+            window_reset_at: "2026-12-15T07:00:00Z",
+            weekly_reset_at: "2026-12-22T00:00:00Z",
+            stale: false,
+            reason: null,
+            observed_at: "2026-12-15T02:00:00Z",
+          },
+        ],
+      }),
+    )
+    const res = await loadWorkLedgers(tempDir, { env: { NAIA_WORK_LEDGER_DIR: path.join(tempDir, ".agents/work/ledger") } })
+    expect(res.subscriptions).toHaveLength(2)
+    expect(res.subscription).toEqual({
+      provider: "agy-gemini",
+      museWindowPct: 9,
+      museWeeklyPct: 37,
+      remainingWindowPct: 91,
+      remainingWeeklyPct: 63,
+      windowResetAt: "2026-12-15T07:00:00Z",
+      weeklyResetAt: "2026-12-22T00:00:00Z",
+      stale: false,
+      reason: null,
+      observedAt: "2026-12-15T02:00:00Z",
+    })
+
+    // When all entries are stale, synthesize from the first entry
+    const allStale = parseSubscription({
+      subscriptions: [
+        { provider: "codex", window_used_pct: 50, weekly_used_pct: 60, stale: true, reason: "timeout", observed_at: "2026-12-15T01:00:00Z" },
+      ],
+    })
+    expect(allStale?.provider).toBe("codex")
+    expect(allStale?.stale).toBe(true)
+    expect(allStale?.museWindowPct).toBe(50)
   })
 })
 

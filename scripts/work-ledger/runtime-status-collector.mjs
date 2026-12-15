@@ -209,75 +209,258 @@ export function parseSystemctlShowBlocks(stdout) {
     })
 }
 
+function cleanIso(value) {
+  const text = cleanString(value, 120)
+  if (!text) return null
+  if (Number.isFinite(Date.parse(text))) return text
+  const embedded = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})/.exec(text)
+  if (embedded && Number.isFinite(Date.parse(embedded[0]))) return embedded[0]
+  return null
+}
+
 /**
- * Parse `agy usage` TSV/whitespace output into canonical subscription telemetry.
+ * Map an `agy usage` model group label (e.g. "Gemini Models", "Claude and GPT models")
+ * to a canonical provider identifier.
+ */
+export function agyModelGroupToProvider(modelGroup) {
+  const label = cleanString(modelGroup, 120) ?? ""
+  if (/\bgemini\b/i.test(label)) return "agy-gemini"
+  if (/\bclaude\b/i.test(label)) return "agy-claude"
+  if (/\bgpt\b|\bopenai\b|\bcodex\b/i.test(label)) return "agy-gpt"
+  const slug = label
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+  return slug ? `agy-${slug}` : "agy-unknown"
+}
+
+/**
+ * Read optional `tier-profile.json` (`tiers["3"]`) and infer the preferred
+ * primary subscription provider (defaulting to null -> `"agy-gemini"` when `agy` is active).
+ */
+export function resolvePrimaryProviderFromTierProfile(tierProfilePath) {
+  if (!tierProfilePath) return null
+  try {
+    const raw = JSON.parse(fs.readFileSync(tierProfilePath, "utf8"))
+    const tier3 = raw?.tiers?.["3"]
+    if (!tier3 || typeof tier3 !== "object") return null
+    const candidates = Array.isArray(tier3.candidates) ? tier3.candidates : []
+    if (candidates.length === 0) return null
+
+    const byId = new Map()
+    for (const c of candidates) {
+      if (c && typeof c === "object" && typeof c.id === "string" && c.id.trim()) {
+        byId.set(c.id.trim(), c)
+      }
+    }
+
+    let primaryCandidate = null
+    const chain = Array.isArray(tier3.fallback?.chain) ? tier3.fallback.chain : []
+    for (const id of chain) {
+      if (typeof id === "string" && byId.has(id.trim())) {
+        primaryCandidate = byId.get(id.trim())
+        break
+      }
+    }
+    if (!primaryCandidate && tier3.role_preferences && typeof tier3.role_preferences === "object") {
+      for (const id of Object.values(tier3.role_preferences)) {
+        if (typeof id === "string" && byId.has(id.trim())) {
+          primaryCandidate = byId.get(id.trim())
+          break
+        }
+      }
+    }
+    if (!primaryCandidate) primaryCandidate = candidates[0]
+    if (!primaryCandidate || typeof primaryCandidate !== "object") return null
+
+    const cli = String(primaryCandidate.cli ?? "").trim().toLowerCase()
+    const family = String(primaryCandidate.family ?? "").trim().toLowerCase()
+    const model = String(primaryCandidate.model ?? "").trim().toLowerCase()
+    const id = String(primaryCandidate.id ?? "").trim().toLowerCase()
+
+    if (cli === "agy" || id.startsWith("agy-")) {
+      if (family === "claude" || /claude|opus|sonnet|haiku/.test(model) || /claude|opus|sonnet|haiku/.test(id)) {
+        return "agy-claude"
+      }
+      if (family === "gpt" || /\bgpt\b|^o[134]-/.test(model)) {
+        return "agy-claude"
+      }
+      return "agy-gemini"
+    }
+    if (cli) return cli
+    return null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Pick the primary subscription entry from a `subscriptions[]` array using an
+ * optional preferred provider (defaulting to `"agy-gemini"` / `Gemini Models`).
+ */
+export function selectPrimarySubscription(subscriptions, primaryProvider = null) {
+  if (!Array.isArray(subscriptions) || subscriptions.length === 0) return null
+  const preferred = cleanString(primaryProvider, 64)?.toLowerCase() ?? "agy-gemini"
+
+  const matchesPreferred = (entry) => {
+    const prov = String(entry?.provider ?? "").toLowerCase()
+    const group = String(entry?.model_group ?? "").toLowerCase()
+    if (prov === preferred) return true
+    if (preferred === "agy-gemini" && group.includes("gemini")) return true
+    if (preferred === "agy-claude" && group.includes("claude")) return true
+    if (preferred === "agy-gpt" && (group.includes("gpt") || prov === "agy-claude")) return true
+    return false
+  }
+
+  const chosen =
+    subscriptions.find((e) => !e.stale && matchesPreferred(e))
+    ?? subscriptions.find((e) => matchesPreferred(e))
+    ?? subscriptions.find((e) => !e.stale && String(e?.provider ?? "").toLowerCase() === "agy-gemini")
+    ?? subscriptions.find((e) => !e.stale)
+    ?? subscriptions[0]
+
+  return {
+    provider: chosen.provider,
+    muse_window_pct: chosen.window_used_pct ?? null,
+    muse_weekly_pct: chosen.weekly_used_pct ?? null,
+    remaining_window_pct: chosen.remaining_window_pct ?? null,
+    remaining_weekly_pct: chosen.remaining_weekly_pct ?? null,
+    window_reset_at: chosen.window_reset_at ?? null,
+    weekly_reset_at: chosen.weekly_reset_at ?? null,
+    stale: Boolean(chosen.stale),
+    reason: chosen.reason ?? null,
+    observed_at: chosen.observed_at ?? null,
+  }
+}
+
+/**
+ * Parse `agy usage` TSV/whitespace output into canonical subscription telemetry
+ * across all model groups, including optional 4th-column ISO reset timestamps.
  *
  * Example lines:
- *   Gemini Models\tWeekly Limit Remaining\t63%
- *   Gemini Models\tFive Hour Limit Remaining\t91%
+ *   Gemini Models\tWeekly Limit Remaining\t63%\t2026-12-22T00:00:00Z
+ *   Gemini Models\tFive Hour Limit Remaining\t91%\t2026-12-15T07:00:00Z
+ *   Claude and GPT models\tWeekly Limit Remaining\t80%\t2026-12-22T00:00:00Z
+ *   Claude and GPT models\tFive Hour Limit Remaining\t95%\t2026-12-15T06:00:00Z
  */
-export function parseAgyUsageOutput(stdout, nowIso = new Date().toISOString()) {
+export function parseAgyUsageOutput(stdout, nowIso = new Date().toISOString(), options = {}) {
+  const primaryProvider = options?.primaryProvider ?? null
   if (typeof stdout !== "string" || !stdout.trim()) {
     return {
-      provider: "agy-gemini",
+      provider: primaryProvider || "agy-gemini",
       muse_window_pct: null,
       muse_weekly_pct: null,
       remaining_window_pct: null,
       remaining_weekly_pct: null,
+      window_reset_at: null,
+      weekly_reset_at: null,
       stale: true,
       reason: "empty_output",
       observed_at: nowIso,
+      subscriptions: [],
     }
   }
 
-  let geminiWindowRem = null
-  let geminiWeeklyRem = null
-  let fallbackWindowRem = null
-  let fallbackWeeklyRem = null
+  const groups = new Map()
+  const getOrCreateGroup = (groupLabel) => {
+    const key = groupLabel.toLowerCase()
+    let entry = groups.get(key)
+    if (!entry) {
+      entry = {
+        provider: agyModelGroupToProvider(groupLabel),
+        model_group: groupLabel,
+        remaining_window_pct: null,
+        remaining_weekly_pct: null,
+        window_reset_at: null,
+        weekly_reset_at: null,
+      }
+      groups.set(key, entry)
+    }
+    return entry
+  }
 
   for (const rawLine of stdout.split(/\r?\n/)) {
     const line = rawLine.trim()
     if (!line) continue
-    const isGemini = /^gemini\b/i.test(line)
-    const pctMatch = /(\d+(?:\.\d+)?)\s*%/.exec(line)
+
+    let groupLabel = null
+    let quotaText = line
+    let pctSource = line
+    let resetAt = null
+
+    if (line.includes("\t")) {
+      const cols = line.split("\t").map((c) => c.trim())
+      if (cols.length >= 3) {
+        groupLabel = cleanString(cols[0], 120)
+        quotaText = cols[1]
+        pctSource = cols[2]
+        resetAt = cols.length >= 4 ? cleanIso(cols[3]) : null
+      }
+    }
+
+    const pctMatch = /(\d+(?:\.\d+)?)\s*%/.exec(pctSource)
     if (!pctMatch) continue
     const rem = clampPct(Number(pctMatch[1]))
     if (rem === null) continue
 
-    if (/weekly\s+limit\s+remaining/i.test(line)) {
-      if (isGemini) geminiWeeklyRem = rem
-      else if (fallbackWeeklyRem === null) fallbackWeeklyRem = rem
-    } else if (/(?:five\s*hour|5\s*h(?:our)?|window)\s+limit\s+remaining/i.test(line)) {
-      if (isGemini) geminiWindowRem = rem
-      else if (fallbackWindowRem === null) fallbackWindowRem = rem
+    const isWeekly = /weekly\s+limit\s+remaining/i.test(quotaText)
+    const isWindow = /(?:five\s*hour|5\s*h(?:our)?|window)\s+limit\s+remaining/i.test(quotaText)
+    if (!isWeekly && !isWindow) continue
+
+    if (!groupLabel) {
+      groupLabel = /^gemini\b/i.test(line)
+        ? "Gemini Models"
+        : /^claude\b/i.test(line)
+          ? "Claude and GPT models"
+          : "Unknown Models"
+    }
+
+    const entry = getOrCreateGroup(groupLabel)
+    if (isWeekly) {
+      entry.remaining_weekly_pct = rem
+      if (resetAt !== null) entry.weekly_reset_at = resetAt
+    } else if (isWindow) {
+      entry.remaining_window_pct = rem
+      if (resetAt !== null) entry.window_reset_at = resetAt
     }
   }
 
-  const remainingWindowPct = geminiWindowRem ?? fallbackWindowRem
-  const remainingWeeklyPct = geminiWeeklyRem ?? fallbackWeeklyRem
+  const subscriptions = [...groups.values()]
+    .filter((g) => g.remaining_window_pct !== null || g.remaining_weekly_pct !== null)
+    .map((g) => ({
+      provider: g.provider,
+      model_group: g.model_group,
+      window_used_pct: g.remaining_window_pct !== null ? round1(100 - g.remaining_window_pct) : null,
+      weekly_used_pct: g.remaining_weekly_pct !== null ? round1(100 - g.remaining_weekly_pct) : null,
+      remaining_window_pct: g.remaining_window_pct,
+      remaining_weekly_pct: g.remaining_weekly_pct,
+      window_reset_at: g.window_reset_at,
+      weekly_reset_at: g.weekly_reset_at,
+      stale: false,
+      reason: null,
+      observed_at: nowIso,
+    }))
 
-  if (remainingWindowPct === null && remainingWeeklyPct === null) {
+  if (subscriptions.length === 0) {
     return {
-      provider: "agy-gemini",
+      provider: primaryProvider || "agy-gemini",
       muse_window_pct: null,
       muse_weekly_pct: null,
       remaining_window_pct: null,
       remaining_weekly_pct: null,
+      window_reset_at: null,
+      weekly_reset_at: null,
       stale: true,
       reason: "parse_failed",
       observed_at: nowIso,
+      subscriptions: [],
     }
   }
 
+  const primary = selectPrimarySubscription(subscriptions, primaryProvider)
   return {
-    provider: "agy-gemini",
-    muse_window_pct: remainingWindowPct !== null ? round1(100 - remainingWindowPct) : null,
-    muse_weekly_pct: remainingWeeklyPct !== null ? round1(100 - remainingWeeklyPct) : null,
-    remaining_window_pct: remainingWindowPct,
-    remaining_weekly_pct: remainingWeeklyPct,
-    stale: false,
-    reason: null,
-    observed_at: nowIso,
+    ...primary,
+    subscriptions,
   }
 }
 
@@ -318,6 +501,8 @@ export function buildRuntimeStatusPayload({
   maxSubagents = 8,
   host = null,
   subscription = null,
+  subscriptions = null,
+  teamSlug = null,
   thresholds = DEFAULT_THRESHOLDS,
   systemdProbeOk = true,
   nowIso = new Date().toISOString(),
@@ -387,9 +572,21 @@ export function buildRuntimeStatusPayload({
 
   const normalizedMax = Number.isInteger(maxSubagents) && maxSubagents > 0 ? maxSubagents : 8
   const hostObj = host ?? null
+  const normalizedTeamSlug = cleanString(teamSlug, 120)
+  const resolvedSubscriptions = Array.isArray(subscriptions)
+    ? subscriptions
+    : Array.isArray(subscription?.subscriptions)
+      ? subscription.subscriptions
+      : null
+  let normalizedSubscription = subscription ?? null
+  if (normalizedSubscription && typeof normalizedSubscription === "object" && "subscriptions" in normalizedSubscription) {
+    const { subscriptions: _nested, ...rest } = normalizedSubscription
+    normalizedSubscription = rest
+  }
 
   return {
     version: 1,
+    ...(normalizedTeamSlug ? { team_slug: normalizedTeamSlug } : {}),
     observed_at: nowIso,
     systemd_probe_ok: Boolean(systemdProbeOk),
     active_subagents: workerUnits.length,
@@ -398,7 +595,8 @@ export function buildRuntimeStatusPayload({
     worker_units: workerUnits,
     host: hostObj,
     host_stats: hostObj,
-    subscription: subscription ?? null,
+    subscription: normalizedSubscription,
+    ...(resolvedSubscriptions && resolvedSubscriptions.length > 0 ? { subscriptions: resolvedSubscriptions } : {}),
     thresholds: {
       cpu_pct: thresholds?.cpu_pct ?? DEFAULT_THRESHOLDS.cpu_pct,
       ram_pct: thresholds?.ram_pct ?? DEFAULT_THRESHOLDS.ram_pct,
@@ -426,50 +624,76 @@ export function writeJsonAtomic(outputPath, payload) {
   fs.renameSync(tmpPath, outputPath)
 }
 
-function collectHostStats(nowIso) {
-  const cores = Math.max(1, os.cpus().length)
-  const [load1Raw, load5Raw] = os.loadavg()
+/**
+ * Collect OS-neutral host CPU, RAM, and disk metrics across Linux, macOS, and Windows.
+ * Uses `/proc/meminfo` on Linux with clean fallback to `os.totalmem()` / `os.freemem()`,
+ * and Node's built-in `fs.statfsSync()` for disks with zero mandatory `df` dependency.
+ */
+export function collectHostStats(nowIso = new Date().toISOString(), options = {}) {
+  const platform = options.platform ?? process.platform
+  const readFileSyncFn = options.readFileSync ?? fs.readFileSync
+  const statfsSyncFn = options.statfsSync ?? fs.statfsSync
+  const existsSyncFn = options.existsSync ?? fs.existsSync
+  const totalmemFn = options.totalmem ?? os.totalmem
+  const freememFn = options.freemem ?? os.freemem
+  const cpusFn = options.cpus ?? os.cpus
+  const loadavgFn = options.loadavg ?? os.loadavg
+
+  const cores = Math.max(1, cpusFn().length)
+  const [load1Raw, load5Raw] = loadavgFn()
   const load1 = Number.isFinite(load1Raw) ? round1(load1Raw) : null
   const load5 = Number.isFinite(load5Raw) ? round1(load5Raw) : null
   const busyPct = load1 !== null ? Math.min(100, round1((load1 / cores) * 100)) : null
 
-  let totalMb = round1(os.totalmem() / (1024 * 1024))
-  let availMb = round1(os.freemem() / (1024 * 1024))
-  try {
-    const meminfo = fs.readFileSync("/proc/meminfo", "utf8")
-    const totalMatch = /^MemTotal:\s+(\d+)\s+kB/m.exec(meminfo)
-    const availMatch = /^MemAvailable:\s+(\d+)\s+kB/m.exec(meminfo)
-    if (totalMatch) totalMb = round1(Number(totalMatch[1]) / 1024)
-    if (availMatch) availMb = round1(Number(availMatch[1]) / 1024)
-  } catch {
-    // Fallback to os.totalmem/os.freemem on non-Linux hosts
+  let totalMb = round1(totalmemFn() / (1024 * 1024))
+  let availMb = round1(freememFn() / (1024 * 1024))
+  if (platform === "linux") {
+    try {
+      const meminfo = readFileSyncFn("/proc/meminfo", "utf8")
+      const totalMatch = /^MemTotal:\s+(\d+)\s+kB/m.exec(meminfo)
+      const availMatch = /^MemAvailable:\s+(\d+)\s+kB/m.exec(meminfo)
+      if (totalMatch) totalMb = round1(Number(totalMatch[1]) / 1024)
+      if (availMatch) availMb = round1(Number(availMatch[1]) / 1024)
+    } catch {
+      // Fallback to os.totalmem/os.freemem when /proc/meminfo is unavailable
+    }
   }
   const usedMb = Math.max(0, round1(totalMb - availMb))
   const ramPct = totalMb > 0 ? Math.min(100, round1((usedMb / totalMb) * 100)) : null
 
+  const defaultRoot = path.parse(options.workRoot || process.cwd()).root || "/"
+  const mountCandidates = Array.isArray(options.mounts) && options.mounts.length > 0
+    ? options.mounts
+    : [defaultRoot, ...(platform !== "win32" && existsSyncFn("/data") ? ["/data"] : [])]
+
+  const seenMounts = new Set()
   const disks = []
-  try {
-    const dfOut = execFileSync("df", ["-kP", "/"], { encoding: "utf8", timeout: 5000 })
-    const lines = dfOut.trim().split(/\r?\n/)
-    if (lines.length >= 2) {
-      const cols = lines[lines.length - 1].trim().split(/\s+/)
-      if (cols.length >= 6) {
-        const totalKb = Number(cols[1])
-        const usedKb = Number(cols[2])
-        const pctNum = Number(String(cols[4]).replace("%", ""))
-        const mount = cols[5]
-        if (Number.isFinite(totalKb) && totalKb > 0) {
-          disks.push({
-            mount,
-            total_gb: round1(totalKb / (1024 * 1024)),
-            used_gb: Number.isFinite(usedKb) ? round1(usedKb / (1024 * 1024)) : null,
-            pct: Number.isFinite(pctNum) ? clampPct(pctNum) : null,
-          })
-        }
-      }
+  for (const rawMount of mountCandidates) {
+    const mount = cleanString(rawMount, 200)
+    if (!mount || seenMounts.has(mount)) continue
+    seenMounts.add(mount)
+    try {
+      const stat = statfsSyncFn(mount)
+      if (!stat || typeof stat !== "object") continue
+      const bsize = Number(stat.bsize)
+      const blocks = Number(stat.blocks)
+      const bfree = Number(stat.bfree)
+      if (!Number.isFinite(bsize) || !Number.isFinite(blocks) || bsize <= 0 || blocks <= 0) continue
+      const totalBytes = bsize * blocks
+      const freeBytes = Number.isFinite(bfree) && bfree >= 0 ? bsize * bfree : null
+      const usedBytes = freeBytes !== null ? Math.max(0, totalBytes - freeBytes) : null
+      const totalGb = round1(totalBytes / (1024 * 1024 * 1024))
+      const usedGb = usedBytes !== null ? round1(usedBytes / (1024 * 1024 * 1024)) : null
+      const pct = usedBytes !== null ? clampPct((usedBytes / totalBytes) * 100) : null
+      disks.push({
+        mount,
+        total_gb: totalGb,
+        used_gb: usedGb,
+        pct,
+      })
+    } catch {
+      // Best-effort disk stats per mount
     }
-  } catch {
-    // Best-effort disk stats
   }
 
   return {
@@ -504,7 +728,8 @@ function probeSystemdUnits() {
 
 function detectAgyOnPath() {
   try {
-    execFileSync("which", ["agy"], { encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"] })
+    const cmd = process.platform === "win32" ? "where" : "which"
+    execFileSync(cmd, ["agy"], { encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"] })
     return true
   } catch {
     return false
@@ -526,7 +751,7 @@ function readCachedSubscription(cacheFile, cacheTtlSec, nowMs) {
   }
 }
 
-function collectSubscription({ providerCmd, cacheFile, cacheTtlSec, nowIso, nowMs }) {
+function collectSubscription({ providerCmd, cacheFile, cacheTtlSec, primaryProvider, nowIso, nowMs }) {
   const cached = readCachedSubscription(cacheFile, cacheTtlSec, nowMs)
   if (cached.fresh) return cached.fresh
 
@@ -538,9 +763,12 @@ function collectSubscription({ providerCmd, cacheFile, cacheTtlSec, nowIso, nowM
       muse_weekly_pct: null,
       remaining_window_pct: null,
       remaining_weekly_pct: null,
+      window_reset_at: null,
+      weekly_reset_at: null,
       stale: false,
       reason: "provider_unavailable",
       observed_at: nowIso,
+      subscriptions: [],
     }
   }
 
@@ -550,15 +778,26 @@ function collectSubscription({ providerCmd, cacheFile, cacheTtlSec, nowIso, nowM
     try {
       const parsedJson = JSON.parse(out)
       if (parsedJson && typeof parsedJson === "object" && !Array.isArray(parsedJson)) {
-        sub = {
-          ...parsedJson,
-          observed_at: parsedJson.observed_at ?? nowIso,
+        if (Array.isArray(parsedJson.subscriptions)) {
+          const primary = parsedJson.subscription && typeof parsedJson.subscription === "object"
+            ? { ...parsedJson.subscription, observed_at: parsedJson.subscription.observed_at ?? nowIso }
+            : selectPrimarySubscription(parsedJson.subscriptions, primaryProvider)
+          sub = {
+            ...(primary ?? {}),
+            observed_at: primary?.observed_at ?? parsedJson.observed_at ?? nowIso,
+            subscriptions: parsedJson.subscriptions,
+          }
+        } else {
+          sub = {
+            ...parsedJson,
+            observed_at: parsedJson.observed_at ?? nowIso,
+          }
         }
       } else {
-        sub = parseAgyUsageOutput(out, nowIso)
+        sub = parseAgyUsageOutput(out, nowIso, { primaryProvider })
       }
     } catch {
-      sub = parseAgyUsageOutput(out, nowIso)
+      sub = parseAgyUsageOutput(out, nowIso, { primaryProvider })
     }
     if (cacheFile && !sub.stale) {
       try {
@@ -573,14 +812,17 @@ function collectSubscription({ providerCmd, cacheFile, cacheTtlSec, nowIso, nowM
       return { ...cached.stale, stale: true, reason: "probe_failed" }
     }
     return {
-      provider: providerCmd ? "custom" : "agy-gemini",
+      provider: providerCmd ? "custom" : (primaryProvider || "agy-gemini"),
       muse_window_pct: null,
       muse_weekly_pct: null,
       remaining_window_pct: null,
       remaining_weekly_pct: null,
+      window_reset_at: null,
+      weekly_reset_at: null,
       stale: true,
       reason: "probe_failed",
       observed_at: nowIso,
+      subscriptions: [],
     }
   }
 }
@@ -593,6 +835,8 @@ export function parseCliArgs(argv) {
     providerCmd: null,
     cacheFile: null,
     cacheTtlSec: 180,
+    teamSlug: null,
+    tierProfile: null,
     once: false,
   }
   for (let i = 0; i < argv.length; i++) {
@@ -611,7 +855,9 @@ export function parseCliArgs(argv) {
     else if (token === "--cache-ttl-sec") {
       const n = Number(next())
       if (Number.isFinite(n) && n >= 0) args.cacheTtlSec = n
-    } else if (token === "--once") args.once = true
+    } else if (token === "--team-slug") args.teamSlug = next()
+    else if (token === "--tier-profile") args.tierProfile = next()
+    else if (token === "--once") args.once = true
   }
   return args
 }
@@ -620,11 +866,13 @@ export function runOnce(options) {
   const nowMs = Date.now()
   const nowIso = new Date(nowMs).toISOString()
   const probe = probeSystemdUnits()
-  const host = collectHostStats(nowIso)
+  const host = collectHostStats(nowIso, { workRoot: options.workRoot })
+  const primaryProvider = resolvePrimaryProviderFromTierProfile(options.tierProfile)
   const subscription = collectSubscription({
     providerCmd: options.providerCmd,
     cacheFile: options.cacheFile,
     cacheTtlSec: options.cacheTtlSec,
+    primaryProvider,
     nowIso,
     nowMs,
   })
@@ -635,6 +883,7 @@ export function runOnce(options) {
     maxSubagents: options.maxSubagents,
     host,
     subscription,
+    teamSlug: options.teamSlug,
     systemdProbeOk: probe.ok,
     nowIso,
   })

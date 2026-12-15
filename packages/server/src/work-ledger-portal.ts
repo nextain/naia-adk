@@ -16,6 +16,7 @@ import {
   type WorkLedgerHostStats,
   type WorkLedgerStatus,
   type WorkLedgerSubscription,
+  type WorkLedgerSubscriptionEntry,
   type WorkLedgerSummary,
   type WorkLedgerThresholds,
   type WorkLedgerWorkerUnit,
@@ -111,6 +112,7 @@ export interface LedgerApiResponse {
   workerUnits: WorkLedgerWorkerUnit[]
   hostStats: WorkLedgerHostStats | null
   subscription: WorkLedgerSubscription | null
+  subscriptions?: WorkLedgerSubscriptionEntry[]
   thresholds: WorkLedgerThresholds
   dates?: LedgerDueDateBucket[]
   items: PublicWorkLedgerItem[]
@@ -781,6 +783,7 @@ export async function queryPortalWorkLedger(
     workerUnits: loaded.workerUnits,
     hostStats: loaded.hostStats,
     subscription: loaded.subscription,
+    ...(loaded.subscriptions?.length ? { subscriptions: loaded.subscriptions } : {}),
     thresholds: loaded.thresholds,
     ...(view === "due" ? { dates: buildDueBuckets(filteredItems) } : {}),
     items: filteredItems.map((item) => {

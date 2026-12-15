@@ -4,12 +4,15 @@ import os from "node:os"
 import path from "node:path"
 import { describe, it } from "node:test"
 import {
+  agyModelGroupToProvider,
   buildRuntimeStatusPayload,
   canonicalWorkerSlot,
+  collectHostStats,
   parseAgyUsageOutput,
   parseCliArgs,
   parseSystemctlShowBlocks,
   parseSystemctlUnits,
+  resolvePrimaryProviderFromTierProfile,
   writeJsonAtomic,
 } from "./runtime-status-collector.mjs"
 
@@ -70,31 +73,74 @@ describe("runtime-status-collector", () => {
     })
   })
 
-  it("parses agy usage TSV output into canonical subscription telemetry", () => {
+  it("parses multi-group agy usage TSV output with reset timestamps into subscriptions[] and primary subscription", () => {
     const nowIso = "2026-12-15T02:00:00.000Z"
     const stdout = [
-      "Model Group\tQuota\tValue",
-      "Gemini Models\tWeekly Limit Remaining\t63%",
-      "Gemini Models\tFive Hour Limit Remaining\t91%",
-      "Other Models\tWeekly Limit Remaining\t10%",
+      "Model Group\tQuota\tValue\tReset At",
+      "Gemini Models\tWeekly Limit Remaining\t63%\t2026-12-22T00:00:00Z",
+      "Gemini Models\tFive Hour Limit Remaining\t91%\t2026-12-15T07:00:00Z",
+      "Claude and GPT models\tWeekly Limit Remaining\t80%\t2026-12-21T12:00:00Z",
+      "Claude and GPT models\tFive Hour Limit Remaining\t95%\t2026-12-15T06:00:00Z",
     ].join("\n")
 
     const sub = parseAgyUsageOutput(stdout, nowIso)
-    assert.deepEqual(sub, {
-      provider: "agy-gemini",
-      muse_window_pct: 9,
-      muse_weekly_pct: 37,
-      remaining_window_pct: 91,
-      remaining_weekly_pct: 63,
-      stale: false,
-      reason: null,
-      observed_at: nowIso,
-    })
+    assert.equal(sub.provider, "agy-gemini")
+    assert.equal(sub.muse_window_pct, 9)
+    assert.equal(sub.muse_weekly_pct, 37)
+    assert.equal(sub.remaining_window_pct, 91)
+    assert.equal(sub.remaining_weekly_pct, 63)
+    assert.equal(sub.window_reset_at, "2026-12-15T07:00:00Z")
+    assert.equal(sub.weekly_reset_at, "2026-12-22T00:00:00Z")
+    assert.equal(sub.stale, false)
+    assert.equal(sub.reason, null)
+    assert.equal(sub.observed_at, nowIso)
+    assert.deepEqual(sub.subscriptions, [
+      {
+        provider: "agy-gemini",
+        model_group: "Gemini Models",
+        window_used_pct: 9,
+        weekly_used_pct: 37,
+        remaining_window_pct: 91,
+        remaining_weekly_pct: 63,
+        window_reset_at: "2026-12-15T07:00:00Z",
+        weekly_reset_at: "2026-12-22T00:00:00Z",
+        stale: false,
+        reason: null,
+        observed_at: nowIso,
+      },
+      {
+        provider: "agy-claude",
+        model_group: "Claude and GPT models",
+        window_used_pct: 5,
+        weekly_used_pct: 20,
+        remaining_window_pct: 95,
+        remaining_weekly_pct: 80,
+        window_reset_at: "2026-12-15T06:00:00Z",
+        weekly_reset_at: "2026-12-21T12:00:00Z",
+        stale: false,
+        reason: null,
+        observed_at: nowIso,
+      },
+    ])
+
+    // Explicit primaryProvider selects Claude and GPT models as primary while preserving all subscriptions[]
+    const claudePrimary = parseAgyUsageOutput(stdout, nowIso, { primaryProvider: "agy-claude" })
+    assert.equal(claudePrimary.provider, "agy-claude")
+    assert.equal(claudePrimary.muse_window_pct, 5)
+    assert.equal(claudePrimary.muse_weekly_pct, 20)
+    assert.equal(claudePrimary.window_reset_at, "2026-12-15T06:00:00Z")
+    assert.equal(claudePrimary.weekly_reset_at, "2026-12-21T12:00:00Z")
+    assert.equal(claudePrimary.subscriptions.length, 2)
+
+    assert.equal(agyModelGroupToProvider("Gemini Models"), "agy-gemini")
+    assert.equal(agyModelGroupToProvider("Claude and GPT models"), "agy-claude")
+    assert.equal(agyModelGroupToProvider("Other Models"), "agy-other-models")
 
     const bad = parseAgyUsageOutput("unparseable text", nowIso)
     assert.equal(bad.stale, true)
     assert.equal(bad.reason, "parse_failed")
     assert.equal(bad.muse_window_pct, null)
+    assert.deepEqual(bad.subscriptions, [])
   })
 
   it("deduplicates paired naia-pipeline-w/q slots, enriches from .launch/meta.json, and emits both host and host_stats", () => {
@@ -158,16 +204,20 @@ describe("runtime-status-collector", () => {
         maxSubagents: 12,
         host,
         subscription,
+        teamSlug: "acme-team",
         nowIso,
       })
 
+      assert.equal(payload.team_slug, "acme-team")
       assert.equal(payload.active_subagents, 2)
       assert.equal(payload.max_subagents, 12)
       assert.equal(payload.worker_units.length, 2)
       assert.equal(payload.active_subagents_detail.length, 2)
       assert.deepEqual(payload.host, host)
       assert.deepEqual(payload.host_stats, host)
-      assert.deepEqual(payload.subscription, subscription)
+      const { subscriptions: expectedSubs, ...expectedPrimarySub } = subscription
+      assert.deepEqual(payload.subscription, expectedPrimarySub)
+      assert.deepEqual(payload.subscriptions, expectedSubs)
 
       const alpha = payload.worker_units.find((u) => u.unit === "naia-pipeline-w-alpha-01.service")
       assert.ok(alpha)
@@ -209,6 +259,8 @@ describe("runtime-status-collector", () => {
         "--provider-cmd", "agy usage",
         "--cache-file", path.join(tmpDir, "cache.json"),
         "--cache-ttl-sec", "90",
+        "--team-slug", "team-alpha",
+        "--tier-profile", path.join(tmpDir, "tier-profile.json"),
         "--once",
       ])
       assert.equal(cli.output, outPath)
@@ -216,9 +268,109 @@ describe("runtime-status-collector", () => {
       assert.equal(cli.maxSubagents, 16)
       assert.equal(cli.providerCmd, "agy usage")
       assert.equal(cli.cacheTtlSec, 90)
+      assert.equal(cli.teamSlug, "team-alpha")
+      assert.equal(cli.tierProfile, path.join(tmpDir, "tier-profile.json"))
       assert.equal(cli.once, true)
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true })
     }
+  })
+
+  it("resolves primary provider from tier-profile.json tiers['3']", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "runtime-tier-profile-"))
+    try {
+      const claudeProfile = path.join(tmpDir, "tier-claude.json")
+      fs.writeFileSync(
+        claudeProfile,
+        JSON.stringify({
+          schema: "tier-profile/v1",
+          tiers: {
+            "3": {
+              candidates: [
+                { id: "agy-neon-high-t3", cli: "agy", model: "gemini-4-neon-high" },
+                { id: "agy-opus-high-t3", cli: "agy", model: "claude-opus-5-5-high" },
+              ],
+              fallback: { chain: ["agy-opus-high-t3", "agy-neon-high-t3"] },
+            },
+          },
+        }),
+      )
+      assert.equal(resolvePrimaryProviderFromTierProfile(claudeProfile), "agy-claude")
+
+      const geminiProfile = path.join(tmpDir, "tier-gemini.json")
+      fs.writeFileSync(
+        geminiProfile,
+        JSON.stringify({
+          schema: "tier-profile/v1",
+          tiers: {
+            "3": {
+              candidates: [
+                { id: "agy-neon-high-t3", cli: "agy", model: "gemini-4-neon-high" },
+              ],
+            },
+          },
+        }),
+      )
+      assert.equal(resolvePrimaryProviderFromTierProfile(geminiProfile), "agy-gemini")
+      assert.equal(resolvePrimaryProviderFromTierProfile(path.join(tmpDir, "missing.json")), null)
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it("collects OS-neutral host stats using fs.statfsSync() and falls back to os.totalmem/freemem", () => {
+    const nowIso = "2026-12-15T02:20:00.000Z"
+
+    // Real fs.statfsSync() smoke test on current host
+    const realStats = collectHostStats(nowIso)
+    assert.ok(realStats.cpu.cores >= 1)
+    assert.ok(realStats.ram.total_mb > 0)
+    assert.ok(realStats.disks.length >= 1)
+    assert.ok(realStats.disks[0].total_gb > 0)
+
+    // Simulated Windows host (no /proc/meminfo, C:\ mount via statfsSync)
+    const winStats = collectHostStats(nowIso, {
+      platform: "win32",
+      mounts: ["C:\\"],
+      cpus: () => [{}, {}, {}, {}],
+      loadavg: () => [0, 0, 0],
+      totalmem: () => 16 * 1024 * 1024 * 1024,
+      freemem: () => 4 * 1024 * 1024 * 1024,
+      readFileSync: () => {
+        throw new Error("should not read /proc/meminfo on win32")
+      },
+      statfsSync: (mount) => {
+        assert.equal(mount, "C:\\")
+        return { bsize: 4096, blocks: 256 * 1024 * 1024, bfree: 64 * 1024 * 1024 }
+      },
+    })
+    assert.equal(winStats.cpu.cores, 4)
+    assert.equal(winStats.ram.total_mb, 16384)
+    assert.equal(winStats.ram.avail_mb, 4096)
+    assert.equal(winStats.ram.used_mb, 12288)
+    assert.equal(winStats.ram.pct, 75)
+    assert.deepEqual(winStats.disks, [
+      { mount: "C:\\", total_gb: 1024, used_gb: 768, pct: 75 },
+    ])
+
+    // Simulated POSIX host with /data mount present
+    const posixStats = collectHostStats(nowIso, {
+      platform: "darwin",
+      workRoot: "/srv/work",
+      existsSync: (p) => p === "/data",
+      cpus: () => [{}, {}],
+      loadavg: () => [1.0, 0.5, 0.2],
+      totalmem: () => 8 * 1024 * 1024 * 1024,
+      freemem: () => 2 * 1024 * 1024 * 1024,
+      statfsSync: (mount) => ({
+        bsize: 4096,
+        blocks: mount === "/data" ? 128 * 1024 * 1024 : 64 * 1024 * 1024,
+        bfree: mount === "/data" ? 64 * 1024 * 1024 : 16 * 1024 * 1024,
+      }),
+    })
+    assert.deepEqual(posixStats.disks, [
+      { mount: "/", total_gb: 256, used_gb: 192, pct: 75 },
+      { mount: "/data", total_gb: 512, used_gb: 256, pct: 50 },
+    ])
   })
 })

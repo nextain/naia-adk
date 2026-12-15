@@ -228,6 +228,7 @@ export interface LoadedWorkLedgers {
   workerUnits: WorkLedgerWorkerUnit[]
   hostStats: WorkLedgerHostStats | null
   subscription: WorkLedgerSubscription | null
+  subscriptions?: WorkLedgerSubscriptionEntry[]
   thresholds: WorkLedgerThresholds
   warnings: string[]
 }
@@ -381,6 +382,22 @@ export interface WorkLedgerSubscription {
   museWeeklyPct: number | null
   remainingWindowPct?: number | null
   remainingWeeklyPct?: number | null
+  windowResetAt?: string | null
+  weeklyResetAt?: string | null
+  stale: boolean
+  reason: string | null
+  observedAt: string | null
+}
+
+export interface WorkLedgerSubscriptionEntry {
+  provider: string
+  modelGroup: string | null
+  windowUsedPct: number | null
+  weeklyUsedPct: number | null
+  windowRemainingPct: number | null
+  weeklyRemainingPct: number | null
+  windowResetAt: string | null
+  weeklyResetAt: string | null
   stale: boolean
   reason: string | null
   observedAt: string | null
@@ -534,29 +551,96 @@ export function parseHostStats(value: unknown): WorkLedgerHostStats | null {
   }
 }
 
+function parsePct0To100(value: unknown): number | null {
+  const n = asFiniteNumber(value)
+  return n !== null && n >= 0 && n <= 100 ? n : null
+}
+
+export function parseSubscriptions(value: unknown): WorkLedgerSubscriptionEntry[] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return []
+  const raw = (value as Record<string, unknown>).subscriptions
+  if (!Array.isArray(raw)) return []
+  const out: WorkLedgerSubscriptionEntry[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue
+    const obj = item as Record<string, unknown>
+    const provider = asNonEmptyString(obj.provider, 64)
+    if (!provider) continue
+    out.push({
+      provider,
+      modelGroup: asNonEmptyString(obj.modelGroup ?? obj.model_group, 120),
+      windowUsedPct: parsePct0To100(
+        obj.windowUsedPct ?? obj.window_used_pct ?? obj.muse_window_pct ?? obj.window_pct,
+      ),
+      weeklyUsedPct: parsePct0To100(
+        obj.weeklyUsedPct ?? obj.weekly_used_pct ?? obj.muse_weekly_pct ?? obj.weekly_pct,
+      ),
+      windowRemainingPct: parsePct0To100(
+        obj.windowRemainingPct ?? obj.window_remaining_pct ?? obj.remaining_window_pct,
+      ),
+      weeklyRemainingPct: parsePct0To100(
+        obj.weeklyRemainingPct ?? obj.weekly_remaining_pct ?? obj.remaining_weekly_pct,
+      ),
+      windowResetAt: asValidIso(obj.windowResetAt ?? obj.window_reset_at),
+      weeklyResetAt: asValidIso(obj.weeklyResetAt ?? obj.weekly_reset_at),
+      stale: obj.stale === true,
+      reason: asNonEmptyString(obj.reason) ?? null,
+      observedAt: asValidIso(obj.observedAt ?? obj.observed_at),
+    })
+  }
+  return out
+}
+
+export function synthesizeSubscriptionFromEntries(
+  entries: readonly WorkLedgerSubscriptionEntry[],
+): WorkLedgerSubscription | null {
+  if (!entries.length) return null
+  const primary = entries.find((e) => !e.stale) ?? entries[0]
+  return {
+    provider: primary.provider,
+    museWindowPct: primary.windowUsedPct,
+    museWeeklyPct: primary.weeklyUsedPct,
+    remainingWindowPct: primary.windowRemainingPct,
+    remainingWeeklyPct: primary.weeklyRemainingPct,
+    windowResetAt: primary.windowResetAt,
+    weeklyResetAt: primary.weeklyResetAt,
+    stale: primary.stale,
+    reason: primary.reason,
+    observedAt: primary.observedAt,
+  }
+}
+
 export function parseSubscription(value: unknown): WorkLedgerSubscription | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null
   const rec = (value as Record<string, unknown>).subscription
-  if (!rec || typeof rec !== "object" || Array.isArray(rec)) return null
+  if (!rec || typeof rec !== "object" || Array.isArray(rec)) {
+    const entries = parseSubscriptions(value)
+    return entries.length > 0 ? synthesizeSubscriptionFromEntries(entries) : null
+  }
   const obj = rec as Record<string, unknown>
-  const pctOk = (n: number | null) => (n !== null && n >= 0 && n <= 100 ? n : null)
   const win = asFiniteNumber(obj.muse_window_pct) ?? asFiniteNumber(obj.window_pct)
   const week = asFiniteNumber(obj.muse_weekly_pct) ?? asFiniteNumber(obj.weekly_pct)
   const out: WorkLedgerSubscription = {
-    museWindowPct: pctOk(win),
-    museWeeklyPct: pctOk(week),
+    museWindowPct: parsePct0To100(win),
+    museWeeklyPct: parsePct0To100(week),
     stale: obj.stale === true,
     reason: asNonEmptyString(obj.reason) ?? null,
-    observedAt: asValidIso(obj.observed_at),
+    observedAt: asValidIso(obj.observed_at ?? obj.observedAt),
   }
   if (obj.provider !== undefined) {
     out.provider = asNonEmptyString(obj.provider, 64)
   }
-  if (obj.remaining_window_pct !== undefined) {
-    out.remainingWindowPct = pctOk(asFiniteNumber(obj.remaining_window_pct))
+  if (obj.remaining_window_pct !== undefined || obj.windowRemainingPct !== undefined) {
+    out.remainingWindowPct = parsePct0To100(obj.windowRemainingPct ?? obj.remaining_window_pct)
   }
-  if (obj.remaining_weekly_pct !== undefined) {
-    out.remainingWeeklyPct = pctOk(asFiniteNumber(obj.remaining_weekly_pct))
+  if (obj.remaining_weekly_pct !== undefined || obj.weeklyRemainingPct !== undefined) {
+    out.remainingWeeklyPct = parsePct0To100(obj.weeklyRemainingPct ?? obj.remaining_weekly_pct)
+  }
+  if (obj.window_reset_at !== undefined || obj.windowResetAt !== undefined) {
+    out.windowResetAt = asValidIso(obj.windowResetAt ?? obj.window_reset_at)
+  }
+  if (obj.weekly_reset_at !== undefined || obj.weeklyResetAt !== undefined) {
+    out.weeklyResetAt = asValidIso(obj.weeklyResetAt ?? obj.weekly_reset_at)
   }
   return out
 }
@@ -940,6 +1024,7 @@ export async function loadWorkLedgers(
   const workerUnitMap = new Map<string, WorkLedgerWorkerUnit>()
   let hostStats: WorkLedgerHostStats | null = null
   let subscription: WorkLedgerSubscription | null = null
+  let subscriptions: WorkLedgerSubscriptionEntry[] | undefined = undefined
   const thresholds: WorkLedgerThresholds = { ...emptyThresholds }
   let runtimePublication: Record<string, unknown> | null = null
   const runtimeFile = path.join(realLedgerDir, "runtime-status.json")
@@ -1006,6 +1091,10 @@ export async function loadWorkLedgers(
       if (hostStats === null) {
         const parsedHost = parseHostStats(parsed.publication)
         if (parsedHost !== null) hostStats = parsedHost
+      }
+      if (subscriptions === undefined) {
+        const parsedSubs = parseSubscriptions(parsed.publication)
+        if (parsedSubs.length > 0) subscriptions = parsedSubs
       }
       if (subscription === null) {
         const parsedSub = parseSubscription(parsed.publication)
@@ -1127,6 +1216,8 @@ export async function loadWorkLedgers(
     }
     const host = parseHostStats(runtimePublication)
     if (host !== null) hostStats = host
+    const runtimeSubs = parseSubscriptions(runtimePublication)
+    if (runtimeSubs.length > 0) subscriptions = runtimeSubs
     const sub = parseSubscription(runtimePublication)
     if (sub !== null) subscription = sub
     const runtimeThresholds = parseThresholds(runtimePublication)
@@ -1152,6 +1243,7 @@ export async function loadWorkLedgers(
     workerUnits: [...workerUnitMap.values()].sort((a, b) => a.unit.localeCompare(b.unit)),
     hostStats,
     subscription,
+    ...(subscriptions ? { subscriptions } : {}),
     thresholds,
     warnings,
   }
