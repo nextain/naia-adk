@@ -113,8 +113,18 @@ export function createClient({ url, token, fetchImpl = fetch, env = process.env,
         throw new Error(KST_FUTURE_STAMP_GUIDE);
       }
       const files = attachments.map(path => ({name:basename(path), bytes:readFileSync(path)}));
+      const ALLOWED_EXT_RE = /^(png|jpg|jpeg|webp|gif|pdf|txt|md|csv|json|zip|xlsx|xls|docx|doc|pptx|ppt|hwp|hwpx|webm|ogg|m4a|mp4|mp3|wav)$/i;
+      const BLOCKED_INNER_EXT_RE = /^(exe|bat|cmd|com|sh|ps1|js|mjs|cjs|msi|scr|vbs|jar|docm|xlsm|pptm|html|htm|svg)$/i;
       for (const file of files) {
-        if (file.bytes.length > 25 * 1024 * 1024 || !/^[^.]+\.(png|jpg|webp|gif|pdf|txt|md|csv|json|zip)$/i.test(file.name)) throw new Error('첨부 확장자 또는 25MB 제한을 확인하세요');
+        const parts = file.name.split('.');
+        const ext = parts.length >= 2 ? parts[parts.length - 1] : '';
+        const nameOk = Boolean(file.name) && file.name.length <= 255 && file.name === file.name.trim()
+          && !/[/\\\x00-\x1f\x7f:%]/u.test(file.name)
+          && !file.name.startsWith('.') && !file.name.endsWith('.') && !file.name.includes('..')
+          && parts.length >= 2 && !parts.some(p => p.length === 0)
+          && ALLOWED_EXT_RE.test(ext)
+          && !parts.slice(1, -1).some(p => BLOCKED_INNER_EXT_RE.test(p.trim()));
+        if (file.bytes.length > 25 * 1024 * 1024 || !nameOk) throw new Error('첨부 확장자 또는 25MB 제한을 확인하세요');
       }
       const message = await json(`/channels/${encodeURIComponent(ch.id)}/messages`, { body, ...(reply === '-' ? {} : {reply_to_id:reply}) });
       if (approvalWarning) console.error(approvalWarning);
