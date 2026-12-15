@@ -787,6 +787,16 @@ test("allow_scripts: 운영 대본 허용 목록 — 셸/Node 동적 쓰기 허�
 	// 미등록 대본은 허용 목록이 있어도 막힌다.
 	blocked(allowBash(`bash ${otherSh}`));
 
+	// 물결(~): HOME 기준 Node 대본도 허용 목록 판정을 받는다.
+	const tildeOps = path.join(scratch, "tilde-ops");
+	const tildeJs = path.join(tildeOps, "msg.mjs");
+	put(tildeJs, "import fs from 'node:fs';\nfs.writeFileSync(process.argv[2], 'x');\n");
+	const tildeOther = path.join(scratch, "tilde-other", "evil.mjs");
+	put(tildeOther, "import fs from 'node:fs';\nfs.writeFileSync(process.argv[2], 'x');\n");
+	setAllow([tildeOps]);
+	passed(bash("node ~/tilde-ops/msg.mjs", { cwd: allowRole, env: { HOME: scratch } }));
+	blocked(bash("node ~/tilde-other/evil.mjs", { cwd: allowRole, env: { HOME: scratch } }));
+
 	// 너무 넓은 항목("/tmp", "/")은 무시된다: 허용도 자기 보호도 안 먹는다.
 	setAllow(["/tmp", "/"]);
 	blocked(allowBash(`bash ${trustedSh}`));
