@@ -613,13 +613,23 @@ export function parseSnapshotSubscription(json: { subscription?: unknown }): Wor
   const raw = (json as { subscription?: unknown }).subscription
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
   const rec = raw as Record<string, unknown>
-  return {
+  const out: WorkspaceSubscription = {
     museWindowPct: asPctOrNull(rec.museWindowPct),
     museWeeklyPct: asPctOrNull(rec.museWeeklyPct),
     stale: rec.stale === true,
     reason: typeof rec.reason === "string" && rec.reason.trim() ? rec.reason.trim() : null,
     observedAt: asIsoOrNull(rec.observedAt),
   }
+  if (rec.provider !== undefined) {
+    out.provider = typeof rec.provider === "string" && rec.provider.trim() ? rec.provider.trim() : null
+  }
+  if (rec.remainingWindowPct !== undefined) {
+    out.remainingWindowPct = asPctOrNull(rec.remainingWindowPct)
+  }
+  if (rec.remainingWeeklyPct !== undefined) {
+    out.remainingWeeklyPct = asPctOrNull(rec.remainingWeeklyPct)
+  }
+  return out
 }
 
 export function parseSnapshotThresholds(json: { thresholds?: unknown }): WorkspaceThresholds {

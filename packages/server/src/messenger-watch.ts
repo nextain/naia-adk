@@ -598,17 +598,45 @@ export class MessengerWatch {
 
   private cancelAnswered(): void {
     // An answer must be newer, non-deleted, by the requested role, in the same channel,
-    // and explicitly matched to the original message via reply_to_id or thread_root_id.
+    // and matched to the original message via:
+    // 1) explicit reply_to_id or thread_root_id, OR
+    // 2) an unthreaded reply in a DM channel (channels.kind = 'dm'), OR
+    // 3) a reply to a same-author rapid-burst sibling within 5 minutes (300,000 ms).
     const answered = this.store.db.prepare(`DELETE FROM watch_state WHERE EXISTS (
-      SELECT 1 FROM messages original JOIN messages answer ON answer.channel_id = original.channel_id
-      WHERE original.id = watch_state.message_id AND answer.author_kind = 'agent'
-        AND answer.author_id = watch_state.target_id AND answer.id != original.id
+      SELECT 1
+      FROM messages original
+      JOIN channels ch ON ch.id = original.channel_id
+      JOIN messages answer ON answer.channel_id = original.channel_id
+      WHERE original.id = watch_state.message_id
+        AND answer.author_kind = 'agent'
+        AND answer.author_id = watch_state.target_id
+        AND answer.id != original.id
         AND answer.deleted_at IS NULL
         AND (answer.created_at > original.created_at OR (answer.created_at = original.created_at AND answer.id > original.id))
         AND (
           answer.reply_to_id = original.id
           OR answer.thread_root_id = original.id
           OR (original.thread_root_id IS NOT NULL AND answer.thread_root_id = original.thread_root_id)
+          OR (
+            ch.kind = 'dm'
+            AND original.thread_root_id IS NULL
+            AND answer.thread_root_id IS NULL
+          )
+          OR (
+            original.thread_root_id IS NULL
+            AND original.author_kind = 'human'
+            AND answer.reply_to_id IS NOT NULL
+            AND EXISTS (
+              SELECT 1 FROM messages sib
+              WHERE sib.id = answer.reply_to_id
+                AND sib.channel_id = original.channel_id
+                AND sib.author_id = original.author_id
+                AND sib.author_kind = 'human'
+                AND sib.thread_root_id IS NULL
+                AND sib.deleted_at IS NULL
+                AND ABS(sib.created_at - original.created_at) <= 300000
+            )
+          )
         )
     ) RETURNING message_id, target_id, stage`).all()
     for (const row of answered) {

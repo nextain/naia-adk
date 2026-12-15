@@ -376,8 +376,11 @@ export interface WorkLedgerHostStats {
 }
 
 export interface WorkLedgerSubscription {
+  provider?: string | null
   museWindowPct: number | null
   museWeeklyPct: number | null
+  remainingWindowPct?: number | null
+  remainingWeeklyPct?: number | null
   stale: boolean
   reason: string | null
   observedAt: string | null
@@ -504,7 +507,8 @@ function parseHostRam(value: unknown): WorkLedgerHostStats["ram"] {
 
 export function parseHostStats(value: unknown): WorkLedgerHostStats | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null
-  const rec = (value as Record<string, unknown>).host
+  const container = value as Record<string, unknown>
+  const rec = container.host ?? container.host_stats
   if (!rec || typeof rec !== "object" || Array.isArray(rec)) return null
   const obj = rec as Record<string, unknown>
   const disksRaw = Array.isArray(obj.disks) ? obj.disks : []
@@ -535,16 +539,26 @@ export function parseSubscription(value: unknown): WorkLedgerSubscription | null
   const rec = (value as Record<string, unknown>).subscription
   if (!rec || typeof rec !== "object" || Array.isArray(rec)) return null
   const obj = rec as Record<string, unknown>
-  const win = asFiniteNumber(obj.muse_window_pct)
-  const week = asFiniteNumber(obj.muse_weekly_pct)
   const pctOk = (n: number | null) => (n !== null && n >= 0 && n <= 100 ? n : null)
-  return {
+  const win = asFiniteNumber(obj.muse_window_pct) ?? asFiniteNumber(obj.window_pct)
+  const week = asFiniteNumber(obj.muse_weekly_pct) ?? asFiniteNumber(obj.weekly_pct)
+  const out: WorkLedgerSubscription = {
     museWindowPct: pctOk(win),
     museWeeklyPct: pctOk(week),
     stale: obj.stale === true,
     reason: asNonEmptyString(obj.reason) ?? null,
     observedAt: asValidIso(obj.observed_at),
   }
+  if (obj.provider !== undefined) {
+    out.provider = asNonEmptyString(obj.provider, 64)
+  }
+  if (obj.remaining_window_pct !== undefined) {
+    out.remainingWindowPct = pctOk(asFiniteNumber(obj.remaining_window_pct))
+  }
+  if (obj.remaining_weekly_pct !== undefined) {
+    out.remainingWeeklyPct = pctOk(asFiniteNumber(obj.remaining_weekly_pct))
+  }
+  return out
 }
 
 function asPositiveSecs(value: unknown): number | null {

@@ -87,11 +87,52 @@ export interface WorkspaceHostStats {
 }
 
 export interface WorkspaceSubscription {
+  provider?: string | null
   museWindowPct: number | null
   museWeeklyPct: number | null
+  remainingWindowPct?: number | null
+  remainingWeeklyPct?: number | null
   stale: boolean
   reason: string | null
   observedAt: string | null
+}
+
+const SUBSCRIPTION_PROVIDER_LABELS: Record<string, string> = {
+  "agy-gemini": "Gemini 4",
+  muse: "Muse",
+  codex: "Codex",
+}
+
+export function formatSubscriptionProvider(provider: string | null | undefined): string | null {
+  if (typeof provider !== "string") return null
+  const trimmed = provider.trim()
+  if (!trimmed) return null
+  return SUBSCRIPTION_PROVIDER_LABELS[trimmed.toLowerCase()] ?? trimmed
+}
+
+export function formatSubscriptionDetail(
+  sub: WorkspaceSubscription,
+  maxSubPct: number | null,
+  locale: "ko" | "en" = "ko",
+): string | null {
+  const providerLabel = formatSubscriptionProvider(sub.provider)
+  const formatPart = (label: string, usedPct: number | null, remainingPct: number | null | undefined): string | null => {
+    if (usedPct === null) return null
+    const base = `${label} ${formatPct(usedPct)}`
+    if (remainingPct !== undefined && remainingPct !== null && Number.isFinite(remainingPct)) {
+      return locale === "en"
+        ? `${base} (${formatPct(remainingPct)} left)`
+        : `${base} (잔여 ${formatPct(remainingPct)})`
+    }
+    return base
+  }
+  return [
+    providerLabel,
+    formatPart("Window", sub.museWindowPct, sub.remainingWindowPct),
+    formatPart("Weekly", sub.museWeeklyPct, sub.remainingWeeklyPct),
+    sub.stale ? (locale === "en" ? "stale" : "오래된 값") : null,
+    sub.reason && maxSubPct === null ? sub.reason : null,
+  ].filter(Boolean).join(" · ") || null
 }
 
 export interface WorkspaceThresholds {
@@ -359,12 +400,7 @@ export function WorkerPanel(props: WorkerPanelProps): React.ReactElement {
               warn={thresholds.subPct}
               detail={
                 props.subscription
-                  ? [
-                    props.subscription.museWindowPct !== null ? `Window ${formatPct(props.subscription.museWindowPct)}` : null,
-                    props.subscription.museWeeklyPct !== null ? `Weekly ${formatPct(props.subscription.museWeeklyPct)}` : null,
-                    props.subscription.stale ? (locale === "en" ? "stale" : "오래된 값") : null,
-                    props.subscription.reason && maxSubPct === null ? props.subscription.reason : null,
-                  ].filter(Boolean).join(" · ") || null
+                  ? formatSubscriptionDetail(props.subscription, maxSubPct, locale)
                   : (locale === "en" ? "unavailable" : "읽기 불가")
               }
               testId="workspace-worker-panel-sub"

@@ -183,4 +183,49 @@ describe("worker panel render contract", () => {
     assert.match(html, /data-testid="workspace-worker-panel-summary"/)
     assert.doesNotMatch(html, /workspace-worker-panel-role-/)
   })
+
+  it("renders subscription provider name and remaining % in ko and en when present", () => {
+    const multiSub: WorkspaceSubscription = {
+      provider: "agy-gemini",
+      museWindowPct: 10,
+      museWeeklyPct: 37,
+      remainingWindowPct: 90,
+      remainingWeeklyPct: 63,
+      stale: false,
+      reason: null,
+      observedAt: "2026-12-15T02:10:00Z",
+    }
+
+    const koHtml = renderToStaticMarkup(
+      <WorkerPanel
+        workers={[]}
+        host={host}
+        subscription={multiSub}
+        thresholds={thresholds}
+        maxSubagents={8}
+        roles={["minho"]}
+        issueSlotCount={0}
+        locale="ko"
+        open={true}
+        onToggle={() => {}}
+      />,
+    )
+    assert.match(koHtml, /Gemini 4 · Window 10% \(잔여 90%\) · Weekly 37% \(잔여 63%\)/)
+
+    const enHtml = renderToStaticMarkup(
+      <WorkerPanel
+        workers={[]}
+        host={host}
+        subscription={multiSub}
+        thresholds={thresholds}
+        maxSubagents={8}
+        roles={["minho"]}
+        issueSlotCount={0}
+        locale="en"
+        open={true}
+        onToggle={() => {}}
+      />,
+    )
+    assert.match(enHtml, /Gemini 4 · Window 10% \(90% left\) · Weekly 37% \(63% left\)/)
+  })
 })

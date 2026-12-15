@@ -177,7 +177,7 @@ describe('messenger wake and response watch', () => {
     const s = setup()
     const human = { id: 'owner', kind: 'human' as const }
     const m1 = s.post('@coder 첫 번째 요청', human)
-    s.advance(1_000)
+    s.advance(301_000)
     const m2 = s.post('@coder 두 번째 요청', human)
     expect(s.store.db.prepare('SELECT message_id FROM watch_state ORDER BY message_id').all()).toHaveLength(2)
 

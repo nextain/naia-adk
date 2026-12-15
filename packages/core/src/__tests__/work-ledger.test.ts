@@ -526,6 +526,60 @@ describe("work-ledger worker panel projection", () => {
     expect(parseActiveSubagents(null)).toBeNull()
   })
 
+  it("supports legacy host_stats alias and multi-provider subscription fields with generic window_pct/weekly_pct fallback", () => {
+    const legacyHost = parseHostStats({
+      host_stats: {
+        cpu: { cores: 8, load1: 1.2, load5: 0.9, busy_pct: 42 },
+        ram: { total_mb: 16384, used_mb: 8192, avail_mb: 8192, pct: 50 },
+        disks: [{ mount: "/", total_gb: 200, used_gb: 100, pct: 50 }],
+        observed_at: "2026-12-15T02:00:00Z",
+      },
+    })
+    expect(legacyHost).toEqual({
+      cpu: { cores: 8, load1: 1.2, load5: 0.9, busyPct: 42 },
+      ram: { totalMb: 16384, usedMb: 8192, availMb: 8192, pct: 50 },
+      disks: [{ mount: "/", totalGb: 200, usedGb: 100, pct: 50 }],
+      observedAt: "2026-12-15T02:00:00Z",
+    })
+
+    const multiSub = parseSubscription({
+      subscription: {
+        provider: "agy-gemini",
+        window_pct: 9,
+        weekly_pct: 37,
+        remaining_window_pct: 91,
+        remaining_weekly_pct: 63,
+        stale: false,
+        reason: null,
+        observed_at: "2026-12-15T02:00:00Z",
+      },
+    })
+    expect(multiSub).toEqual({
+      provider: "agy-gemini",
+      museWindowPct: 9,
+      museWeeklyPct: 37,
+      remainingWindowPct: 91,
+      remainingWeeklyPct: 63,
+      stale: false,
+      reason: null,
+      observedAt: "2026-12-15T02:00:00Z",
+    })
+
+    // Out-of-range remaining pcts become null
+    const badRemaining = parseSubscription({
+      subscription: {
+        provider: "codex",
+        muse_window_pct: 12,
+        muse_weekly_pct: 44,
+        remaining_window_pct: -5,
+        remaining_weekly_pct: 120,
+      },
+    })
+    expect(badRemaining?.provider).toBe("codex")
+    expect(badRemaining?.remainingWindowPct).toBeNull()
+    expect(badRemaining?.remainingWeeklyPct).toBeNull()
+  })
+
   it("aggregates panel fields across role files with unit dedupe", async () => {
     writeLedger("jina", panelPublication())
     writeLedger("minho", panelPublication())
