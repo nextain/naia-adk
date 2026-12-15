@@ -24,8 +24,14 @@ import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { withLock as withLedgerLock, atomicJson as atomicLedgerJson } from '../../packages/core/ledger-lock.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const _pipelineCoreDir = path.dirname(fileURLToPath(import.meta.url));
+const _bundledLedgerLock = path.join(_pipelineCoreDir, 'vendor', 'ledger-lock.mjs');
+const _repoLedgerLock = path.resolve(_pipelineCoreDir, '../../packages/core/ledger-lock.mjs');
+const { withLock: withLedgerLock, atomicJson: atomicLedgerJson } = await import(
+  pathToFileURL(fs.existsSync(_bundledLedgerLock) ? _bundledLedgerLock : _repoLedgerLock).href
+);
 
 export const RESULT_DONE = 'done';
 export const RESULT_FAILED = 'failed';
