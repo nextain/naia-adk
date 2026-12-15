@@ -1,0 +1,454 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://naia-adk.dev/artifacts-spec/bridge-reverse-tools.schema.json",
+  "title": "Bridge Reverse Tools Contract (bridge-reverse-tools/v1)",
+  "description": "JSON Schema for NAIA Bridge reverse WebSocket RPC envelopes (bridge.reverse_rpc.request / bridge.reverse_rpc.response) and all 10 bidirectional OPFS / Web Deploy tools.",
+  "oneOf": [
+    { "$ref": "#/$defs/reverseRpcRequest" },
+    { "$ref": "#/$defs/reverseRpcResponse" }
+  ],
+  "$defs": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "bridge-reverse-tools/v1"
+    },
+    "riskTier": {
+      "type": "string",
+      "enum": ["none", "standard", "destructive"],
+      "description": "Risk classification aligned with naia-bridge approval.ts."
+    },
+    "approvalScope": {
+      "type": "string",
+      "enum": ["once", "session_exact"],
+      "description": "Approval persistence scope. Destructive operations allow 'once' only."
+    },
+    "approvalBinding": {
+      "type": "object",
+      "required": ["riskTier", "scope", "digest"],
+      "properties": {
+        "riskTier": { "$ref": "#/$defs/riskTier" },
+        "scope": { "$ref": "#/$defs/approvalScope" },
+        "digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "Canonical JSON SHA-256 hex digest binding approval to exact tool and params."
+        },
+        "approvedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "additionalProperties": false
+    },
+    "opfsRelativePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^(?!/)(?!.*\\\\)(?!^[A-Za-z]:)(?!.*(?:^|/)\\.\\.(?:/|$))[^\\u0000-\\u001f\\u007f]+$",
+      "description": "Non-empty relative POSIX OPFS path without leading slash, backslashes, Windows drive letters, '..' traversal, or control characters."
+    },
+    "opfsOptionalPath": {
+      "type": "string",
+      "maxLength": 512,
+      "pattern": "^(|\\.|(?!/)(?!.*\\\\)(?!^[A-Za-z]:)(?!.*(?:^|/)\\.\\.(?:/|$))[^\\u0000-\\u001f\\u007f]+)$",
+      "description": "Relative POSIX OPFS path; empty string or '.' denotes the OPFS root."
+    },
+    "encoding": {
+      "type": "string",
+      "enum": ["utf8", "base64"],
+      "default": "utf8"
+    },
+    "maxBytes": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10485760,
+      "description": "Payload size cap in bytes (maximum 10 MiB = 10,485,760 bytes)."
+    },
+    "toolName": {
+      "type": "string",
+      "enum": [
+        "opfs_list",
+        "opfs_read",
+        "opfs_stat",
+        "opfs_preview_status",
+        "opfs_write",
+        "opfs_push",
+        "opfs_pull",
+        "opfs_preview",
+        "opfs_delete",
+        "web_deploy"
+      ]
+    },
+    "tools": {
+      "opfs_list": {
+        "x-mcp-name": "mcp__naia__opfs_list",
+        "x-cli-command": "naia-bridge opfs list",
+        "x-default-risk-tier": "none",
+        "params": {
+          "type": "object",
+          "properties": {
+            "path": { "$ref": "#/$defs/opfsOptionalPath" },
+            "recursive": { "type": "boolean", "default": false },
+            "maxEntries": { "type": "integer", "minimum": 1, "maximum": 10000 }
+          },
+          "additionalProperties": false
+        },
+        "result": {
+          "type": "object",
+          "required": ["path", "entries"],
+          "properties": {
+            "path": { "type": "string" },
+            "entries": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["path", "kind"],
+                "properties": {
+                  "path": { "type": "string" },
+                  "kind": { "type": "string", "enum": ["file", "directory"] },
+                  "size": { "type": "integer", "minimum": 0 },
+                  "modifiedAt": { "type": "string", "format": "date-time" }
+                },
+                "additionalProperties": false
+              }
+            },
+            "truncated": { "type": "boolean" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "opfs_read": {
+        "x-mcp-name": "mcp__naia__opfs_read",
+        "x-cli-command": "naia-bridge opfs read",
+        "x-default-risk-tier": "none",
+        "params": {
+          "type": "object",
+          "required": ["path"],
+          "properties": {
+            "path": { "$ref": "#/$defs/opfsRelativePath" },
+            "encoding": { "$ref": "#/$defs/encoding" },
+            "maxBytes": { "$ref": "#/$defs/maxBytes" }
+          },
+          "additionalProperties": false
+        },
+        "result": {
+          "type": "object",
+          "required": ["path", "encoding", "content", "bytes"],
+          "properties": {
+            "path": { "type": "string" },
+            "encoding": { "$ref": "#/$defs/encoding" },
+            "content": { "type": "string" },
+            "bytes": { "type": "integer", "minimum": 0 },
+            "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "opfs_stat": {
+        "x-mcp-name": "mcp__naia__opfs_stat",
+        "x-cli-command": "naia-bridge opfs stat",
+        "x-default-risk-tier": "none",
+        "params": {
+          "type": "object",
+          "required": ["path"],
+          "properties": {
+            "path": { "$ref": "#/$defs/opfsRelativePath" }
+          },
+          "additionalProperties": false
+        },
+        "result": {
+          "type": "object",
+          "required": ["path", "exists"],
+          "properties": {
+            "path": { "type": "string" },
+            "exists": { "type": "boolean" },
+            "kind": { "type": "string", "enum": ["file", "directory"] },
+            "size": { "type": "integer", "minimum": 0 },
+            "modifiedAt": { "type": "string", "format": "date-time" },
+            "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "opfs_preview_status": {
+        "x-mcp-name": "mcp__naia__opfs_preview_status",
+        "x-cli-command": "naia-bridge opfs preview status",
+        "x-default-risk-tier": "none",
+        "params": {
+          "type": "object",
+          "properties": {
+            "previewId": { "type": "string", "minLength": 1, "maxLength": 128 }
+          },
+          "additionalProperties": false
+        },
+        "result": {
+          "type": "object",
+          "required": ["active"],
+          "properties": {
+            "active": { "type": "boolean" },
+            "url": { "type": "string", "format": "uri" },
+            "previewId": { "type": "string" },
+            "rootPath": { "type": "string" },
+            "updatedAt": { "type": "string", "format": "date-time" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "opfs_write": {
+        "x-mcp-name": "mcp__naia__opfs_write",
+        "x-cli-command": "naia-bridge opfs write",
+        "x-default-risk-tier": "standard",
+        "params": {
+          "type": "object",
+          "required": ["path", "content"],
+          "properties": {
+            "path": { "$ref": "#/$defs/opfsRelativePath" },
+            "content": { "type": "string" },
+            "encoding": { "$ref": "#/$defs/encoding" },
+            "createParents": { "type": "boolean", "default": true },
+            "maxBytes": { "$ref": "#/$defs/maxBytes" }
+          },
+          "additionalProperties": false
+        },
+        "result": {
+          "type": "object",
+          "required": ["path", "bytes"],
+          "properties": {
+            "path": { "type": "string" },
+            "bytes": { "type": "integer", "minimum": 0 },
+            "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "opfs_push": {
+        "x-mcp-name": "mcp__naia__opfs_push",
+        "x-cli-command": "naia-bridge opfs push",
+        "x-default-risk-tier": "standard",
+        "x-risk-escalation": "dryRun: true -> none; deleteExtraneous: true -> destructive (once only)",
+        "params": {
+          "type": "object",
+          "properties": {
+            "sourcePath": { "$ref": "#/$defs/opfsOptionalPath" },
+            "targetPath": { "$ref": "#/$defs/opfsOptionalPath" },
+            "dryRun": { "type": "boolean", "default": false },
+            "deleteExtraneous": { "type": "boolean", "default": false },
+            "exclude": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1, "maxLength": 256 }
+            },
+            "maxBytes": { "$ref": "#/$defs/maxBytes" }
+          },
+          "additionalProperties": false
+        },
+        "result": {
+          "type": "object",
+          "required": ["dryRun", "uploaded", "deleted", "skipped", "totalBytes"],
+          "properties": {
+            "dryRun": { "type": "boolean" },
+            "uploaded": { "type": "array", "items": { "type": "string" } },
+            "deleted": { "type": "array", "items": { "type": "string" } },
+            "skipped": { "type": "array", "items": { "type": "string" } },
+            "totalBytes": { "type": "integer", "minimum": 0 }
+          },
+          "additionalProperties": false
+        }
+      },
+      "opfs_pull": {
+        "x-mcp-name": "mcp__naia__opfs_pull",
+        "x-cli-command": "naia-bridge opfs pull",
+        "x-default-risk-tier": "standard",
+        "params": {
+          "type": "object",
+          "properties": {
+            "sourcePath": { "$ref": "#/$defs/opfsOptionalPath" },
+            "targetPath": { "$ref": "#/$defs/opfsOptionalPath" },
+            "dryRun": { "type": "boolean", "default": false },
+            "exclude": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1, "maxLength": 256 }
+            },
+            "maxBytes": { "$ref": "#/$defs/maxBytes" }
+          },
+          "additionalProperties": false
+        },
+        "result": {
+          "type": "object",
+          "required": ["dryRun", "downloaded", "skipped", "totalBytes"],
+          "properties": {
+            "dryRun": { "type": "boolean" },
+            "downloaded": { "type": "array", "items": { "type": "string" } },
+            "skipped": { "type": "array", "items": { "type": "string" } },
+            "totalBytes": { "type": "integer", "minimum": 0 }
+          },
+          "additionalProperties": false
+        }
+      },
+      "opfs_preview": {
+        "x-mcp-name": "mcp__naia__opfs_preview",
+        "x-cli-command": "naia-bridge opfs preview",
+        "x-default-risk-tier": "standard",
+        "params": {
+          "type": "object",
+          "properties": {
+            "rootPath": { "$ref": "#/$defs/opfsOptionalPath" },
+            "entry": { "$ref": "#/$defs/opfsRelativePath" }
+          },
+          "additionalProperties": false
+        },
+        "result": {
+          "type": "object",
+          "required": ["active", "url", "rootPath"],
+          "properties": {
+            "active": { "type": "boolean" },
+            "url": { "type": "string", "format": "uri" },
+            "previewId": { "type": "string" },
+            "rootPath": { "type": "string" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "opfs_delete": {
+        "x-mcp-name": "mcp__naia__opfs_delete",
+        "x-cli-command": "naia-bridge opfs delete",
+        "x-default-risk-tier": "destructive",
+        "params": {
+          "type": "object",
+          "required": ["path"],
+          "properties": {
+            "path": { "$ref": "#/$defs/opfsRelativePath" },
+            "recursive": { "type": "boolean", "default": false }
+          },
+          "additionalProperties": false
+        },
+        "result": {
+          "type": "object",
+          "required": ["path", "deleted"],
+          "properties": {
+            "path": { "type": "string" },
+            "deleted": { "type": "boolean" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "web_deploy": {
+        "x-mcp-name": "mcp__naia__web_deploy",
+        "x-cli-command": "naia-bridge web deploy",
+        "x-default-risk-tier": "destructive",
+        "x-risk-escalation": "dryRun: true -> none; target: preview -> standard; target: production -> destructive (once only)",
+        "params": {
+          "type": "object",
+          "properties": {
+            "sourcePath": { "$ref": "#/$defs/opfsOptionalPath" },
+            "target": { "type": "string", "enum": ["preview", "production"], "default": "preview" },
+            "dryRun": { "type": "boolean", "default": false },
+            "project": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "note": { "type": "string", "maxLength": 512 }
+          },
+          "additionalProperties": false
+        },
+        "result": {
+          "type": "object",
+          "required": ["dryRun", "target"],
+          "properties": {
+            "dryRun": { "type": "boolean" },
+            "target": { "type": "string", "enum": ["preview", "production"] },
+            "url": { "type": "string", "format": "uri" },
+            "deploymentId": { "type": "string" },
+            "filesCount": { "type": "integer", "minimum": 0 }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "reverseRpcRequest": {
+      "type": "object",
+      "required": ["type", "schema", "requestId", "tool", "params"],
+      "properties": {
+        "type": { "const": "bridge.reverse_rpc.request" },
+        "schema": { "$ref": "#/$defs/schemaVersion" },
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "tool": { "$ref": "#/$defs/toolName" },
+        "params": { "type": "object" },
+        "approval": { "$ref": "#/$defs/approvalBinding" },
+        "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 600000 }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "tool": { "const": "opfs_list" } }, "required": ["tool"] },
+          "then": { "properties": { "params": { "$ref": "#/$defs/tools/opfs_list/params" } } }
+        },
+        {
+          "if": { "properties": { "tool": { "const": "opfs_read" } }, "required": ["tool"] },
+          "then": { "properties": { "params": { "$ref": "#/$defs/tools/opfs_read/params" } } }
+        },
+        {
+          "if": { "properties": { "tool": { "const": "opfs_stat" } }, "required": ["tool"] },
+          "then": { "properties": { "params": { "$ref": "#/$defs/tools/opfs_stat/params" } } }
+        },
+        {
+          "if": { "properties": { "tool": { "const": "opfs_preview_status" } }, "required": ["tool"] },
+          "then": { "properties": { "params": { "$ref": "#/$defs/tools/opfs_preview_status/params" } } }
+        },
+        {
+          "if": { "properties": { "tool": { "const": "opfs_write" } }, "required": ["tool"] },
+          "then": { "properties": { "params": { "$ref": "#/$defs/tools/opfs_write/params" } } }
+        },
+        {
+          "if": { "properties": { "tool": { "const": "opfs_push" } }, "required": ["tool"] },
+          "then": { "properties": { "params": { "$ref": "#/$defs/tools/opfs_push/params" } } }
+        },
+        {
+          "if": { "properties": { "tool": { "const": "opfs_pull" } }, "required": ["tool"] },
+          "then": { "properties": { "params": { "$ref": "#/$defs/tools/opfs_pull/params" } } }
+        },
+        {
+          "if": { "properties": { "tool": { "const": "opfs_preview" } }, "required": ["tool"] },
+          "then": { "properties": { "params": { "$ref": "#/$defs/tools/opfs_preview/params" } } }
+        },
+        {
+          "if": { "properties": { "tool": { "const": "opfs_delete" } }, "required": ["tool"] },
+          "then": { "properties": { "params": { "$ref": "#/$defs/tools/opfs_delete/params" } } }
+        },
+        {
+          "if": { "properties": { "tool": { "const": "web_deploy" } }, "required": ["tool"] },
+          "then": { "properties": { "params": { "$ref": "#/$defs/tools/web_deploy/params" } } }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "reverseRpcError": {
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 2048 },
+        "details": { "type": "object" }
+      },
+      "additionalProperties": false
+    },
+    "reverseRpcResponse": {
+      "type": "object",
+      "required": ["type", "schema", "requestId", "ok"],
+      "properties": {
+        "type": { "const": "bridge.reverse_rpc.response" },
+        "schema": { "$ref": "#/$defs/schemaVersion" },
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ok": { "type": "boolean" },
+        "result": { "type": "object" },
+        "error": { "$ref": "#/$defs/reverseRpcError" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "ok": { "const": true } }, "required": ["ok"] },
+          "then": { "required": ["result"], "not": { "required": ["error"] } }
+        },
+        {
+          "if": { "properties": { "ok": { "const": false } }, "required": ["ok"] },
+          "then": { "required": ["error"], "not": { "required": ["result"] } }
+        }
+      ],
+      "additionalProperties": false
+    }
+  }
+}
