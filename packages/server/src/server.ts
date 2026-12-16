@@ -37,6 +37,10 @@ export interface ServerConfig {
   docSyncOptions?: DocSyncOptions
   /** Shared personal schedule directory for calendar feeds and the messenger alarm watcher. */
   personalScheduleDir?: string
+  /** Delegation allowlist (`agentRole -> owner account keys`) for `/schedule/personal`. */
+  personalScheduleDelegates?: Record<string, string[]>
+  /** Append-only JSONL audit file for `/schedule/personal` delegation. */
+  personalScheduleAuditFile?: string
 }
 
 export function getExpectedPort(app: FastifyInstance, configPort: number): number {
@@ -162,6 +166,8 @@ export async function createServer(config: ServerConfig) {
     messengerDbPath: resolvedMessengerDbPath,
     messengerTokensFile: config.messenger?.tokensFile,
     personalScheduleDir,
+    personalScheduleDelegates: config.personalScheduleDelegates,
+    personalScheduleAuditFile: config.personalScheduleAuditFile,
     postGuard: config.messenger?.postGuard,
     docSync: config.docSync,
     docSyncOptions: config.docSyncOptions,

@@ -53,13 +53,31 @@ import { p0ReceiptFileName } from "../p0-approval-verify.js"
 import { verifyLiveP0Approval, APPROVAL_STALE_OR_INVALIDATED } from "../p0-approval-verify.js"
 import { MessengerStore } from "../messenger-store.js"
 import {
+  acquirePersonalScheduleLock,
+  assertPersonalScheduleUnchanged,
+  ensurePersonalScheduleDir,
+  getPersonalScheduleFilePath,
+  isValidScheduleItemId as isValidPersonalScheduleItemId,
   issuePersonalScheduleIcsToken,
+  PersonalScheduleBusyError,
+  PersonalScheduleConflictError,
+  personalScheduleRevision,
   readPersonalSchedule,
+  readVersionedPersonalSchedule,
   resolvePersonalScheduleIcsToken,
+  resolveWorkLedgerLocation,
   revokePersonalScheduleIcsToken,
   serializePersonalScheduleIcs,
-  resolveWorkLedgerLocation,
+  serializePersonalScheduleYaml,
+  snapshotPersonalSchedule,
+  validateAndNormalizeItem,
+  writePersonalScheduleAtomic,
 } from "@naia-adk/core"
+import {
+  appendPersonalScheduleAudit,
+  parsePersonalScheduleDelegates,
+  resolveDelegatedOwner,
+} from "../personal-schedule-delegation.js"
 
 function normalizeLedgerWriteItem(raw: Record<string, unknown>, role: string): WorkLedgerNormalizedItem {
   const status = typeof raw.status === "string" ? raw.status : "open"
@@ -1491,6 +1509,10 @@ export interface PortalOptions {
   messengerTokensFile?: string
   /** Personal schedule directory shared with the messenger schedule watcher. */
   personalScheduleDir?: string
+  /** Delegation allowlist (`agentRole -> owner account keys`) for `/schedule/personal`. */
+  personalScheduleDelegates?: Record<string, string[]>
+  /** Append-only JSONL audit file for `/schedule/personal` delegation. */
+  personalScheduleAuditFile?: string
   /** Post guard options forwarded from `config.messenger?.postGuard`. */
   postGuard?: MessengerPostGuardOptions
   docSync?: DocSyncService
@@ -1765,6 +1787,183 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       return reply.code(500).send({ error: "Unable to read personal schedule" })
     }
   })
+
+  // Agent-delegated personal schedule access (`alpha -> luke` by default).
+  // Strictly allowlisted via `personalScheduleDelegates` / NAIA_PERSONAL_SCHEDULE_DELEGATES.
+  const delegationAuditFile = () => opts?.personalScheduleAuditFile ?? path.join(personalScheduleDir, "_delegation-audit.jsonl")
+
+  const authenticateDelegatedAgent = (req: FastifyRequest, reply: FastifyReply): string | null => {
+    try {
+      const role = verifiedAgentRoleFromRequest(req, opts?.messengerTokensFile)
+      if (!role) {
+        reply.code(401).send({ error: "Agent authentication required" })
+        return null
+      }
+      return role
+    } catch (error) {
+      if (error instanceof PortalRbacError) {
+        const status = error.statusCode === 503 ? 503 : 401
+        reply.code(status).send({ error: status === 503 ? "Agent authentication unavailable" : "Agent authentication required" })
+        return null
+      }
+      throw error
+    }
+  }
+
+  const resolveDelegatedScheduleOwner = (
+    req: FastifyRequest,
+    reply: FastifyReply,
+    agentRole: string,
+  ): string | null => {
+    const query = (req.query ?? {}) as Record<string, unknown>
+    const body = (req.body ?? {}) as Record<string, unknown>
+    const rawUser = query.user ?? (typeof body === "object" && body !== null ? body.user : undefined)
+    const resolved = resolveDelegatedOwner(agentRole, rawUser, parsePersonalScheduleDelegates(process.env.NAIA_PERSONAL_SCHEDULE_DELEGATES, opts?.personalScheduleDelegates))
+    if (resolved.ok) return resolved.owner
+    if (resolved.status === 403) {
+      appendPersonalScheduleAudit(delegationAuditFile(), {
+        actorAgent: agentRole,
+        targetUser: typeof rawUser === "string" ? rawUser : "unknown",
+        method: req.method,
+        status: 403,
+        outcome: "denied",
+        error: resolved.error,
+      })
+    }
+    reply.code(resolved.status).send({ error: resolved.error })
+    return null
+  }
+
+  // GET /api/portal/schedule/personal
+  app.get("/schedule/personal", async (req, reply) => {
+    reply.header("Cache-Control", "private, no-store")
+    reply.header("X-Content-Type-Options", "nosniff")
+    const agentRole = authenticateDelegatedAgent(req, reply)
+    if (!agentRole) return
+    if (isPublicProxyRequest(req)) return reply.code(403).send({ error: "Forbidden" })
+    const owner = resolveDelegatedScheduleOwner(req, reply, agentRole)
+    if (!owner) return
+    try {
+      const doc = readVersionedPersonalSchedule(owner, personalScheduleDir)
+      return reply.code(200).header("ETag", doc.revision).send({ ...doc, delegatedBy: owner, actorAgent: agentRole })
+    } catch (error) {
+      if (error instanceof PersonalScheduleConflictError) return reply.code(409).send({ error: "personal-schedule-conflict" })
+      return reply.code(500).send({ error: "personal-schedule-read-failed" })
+    }
+  })
+
+  const handleDelegatedScheduleWrite = async (req: FastifyRequest, reply: FastifyReply, method: string) => {
+    reply.header("Cache-Control", "private, no-store")
+    reply.header("X-Content-Type-Options", "nosniff")
+    const agentRole = authenticateDelegatedAgent(req, reply)
+    if (!agentRole) return
+    if (isPublicProxyRequest(req)) return reply.code(403).send({ error: "Forbidden" })
+    const expectedRevision = req.headers["if-match"]
+    if (typeof expectedRevision !== "string" || !/^"[a-f0-9]{64}"$/.test(expectedRevision)) {
+      return reply.code(428).send({ error: "personal-schedule-revision-required" })
+    }
+    const owner = resolveDelegatedScheduleOwner(req, reply, agentRole)
+    if (!owner) return
+    const auditFile = delegationAuditFile()
+    const auditError = (itemId: string | undefined, status: number, error: string) => {
+      appendPersonalScheduleAudit(auditFile, {
+        actorAgent: agentRole, targetUser: owner, method, itemId, beforeRevision: expectedRevision, status, outcome: "error", error,
+      })
+    }
+    const rawBody: unknown = req.body ?? {}
+    if (typeof rawBody !== "object" || rawBody === null || Array.isArray(rawBody)) {
+      auditError(undefined, 400, "invalid-request")
+      return reply.code(400).send({ error: "invalid-request" })
+    }
+    const body = rawBody as Record<string, unknown>
+    let releaseLock: (() => void) | undefined
+    try {
+      const safeDir = ensurePersonalScheduleDir(personalScheduleDir)
+      const file = getPersonalScheduleFilePath(owner, safeDir)
+      releaseLock = await acquirePersonalScheduleLock(file)
+      const original = snapshotPersonalSchedule(file)
+      if (personalScheduleRevision(owner, original) !== expectedRevision) throw new PersonalScheduleConflictError()
+      let doc: ReturnType<typeof readPersonalSchedule>
+      try {
+        doc = readPersonalSchedule(owner, safeDir)
+      } catch (error) {
+        assertPersonalScheduleUnchanged(file, original)
+        throw error
+      }
+      assertPersonalScheduleUnchanged(file, original)
+      if (doc.warnings?.length) {
+        auditError(undefined, 409, "personal-schedule-has-warnings")
+        return reply.code(409).send({ error: "personal-schedule-has-warnings" })
+      }
+      const items = [...doc.items]
+      let id: string | undefined
+      if (method === "POST") {
+        id = `ps-${crypto.randomBytes(12).toString("hex")}`
+      } else {
+        const query = (req.query ?? {}) as Record<string, unknown>
+        const supplied = body.id ?? query.id
+        if (!isValidPersonalScheduleItemId(supplied)) {
+          auditError(undefined, 400, "invalid-id")
+          return reply.code(400).send({ error: "invalid-id" })
+        }
+        id = (supplied as string).trim()
+      }
+      const index = method === "POST" ? -1 : items.findIndex((item) => item.id === id)
+      if (method !== "POST" && index < 0) {
+        auditError(id, 404, "schedule-item-not-found")
+        return reply.code(404).send({ error: "schedule-item-not-found" })
+      }
+      if (method === "DELETE") {
+        items.splice(index, 1)
+      } else {
+        const existing = index >= 0 ? items[index] : undefined
+        const input = method === "PATCH"
+          ? { ...existing, ...body, id }
+          : {
+              ...body,
+              ...(method === "PUT" && !Object.hasOwn(body, "beforeMinutes") && existing?.beforeMinutes !== undefined
+                ? { beforeMinutes: existing.beforeMinutes }
+                : {}),
+              ...(method === "PUT" && !Object.hasOwn(body, "alarm") && existing?.alarm !== undefined
+                ? { alarm: existing.alarm }
+                : {}),
+              id,
+            }
+        const checked = validateAndNormalizeItem(input as never, Math.max(index, 0))
+        if (!checked.ok) {
+          auditError(id, 400, (checked as { error: string }).error)
+          return reply.code(400).send({ error: (checked as { error: string }).error })
+        }
+        if (method === "POST") items.push({ ...checked.item, id: id! })
+        else items[index] = { ...checked.item, id: id! }
+      }
+      writePersonalScheduleAtomic(file, serializePersonalScheduleYaml(owner, items), original)
+      const after = readVersionedPersonalSchedule(owner, safeDir)
+      appendPersonalScheduleAudit(auditFile, {
+        actorAgent: agentRole, targetUser: owner, method, itemId: id, beforeRevision: expectedRevision,
+        afterRevision: after.revision, status: method === "POST" ? 201 : 200, outcome: "ok",
+      })
+      return reply.code(method === "POST" ? 201 : 200).header("ETag", after.revision).send({ ...after, delegatedBy: owner, actorAgent: agentRole })
+    } catch (error) {
+      if (error instanceof PersonalScheduleBusyError) {
+        auditError(undefined, 409, "personal-schedule-busy")
+        return reply.code(409).send({ error: "personal-schedule-busy" })
+      }
+      if (error instanceof PersonalScheduleConflictError) {
+        auditError(undefined, 409, "personal-schedule-conflict")
+        return reply.code(409).send({ error: "personal-schedule-conflict" })
+      }
+      auditError(undefined, 500, "personal-schedule-write-failed")
+      return reply.code(500).send({ error: "personal-schedule-write-failed" })
+    } finally {
+      releaseLock?.()
+    }
+  }
+
+  app.post("/schedule/personal", async (req, reply) => { await handleDelegatedScheduleWrite(req, reply, "POST") })
+  app.put("/schedule/personal", async (req, reply) => { await handleDelegatedScheduleWrite(req, reply, "PUT") })
+  app.patch("/schedule/personal", async (req, reply) => { await handleDelegatedScheduleWrite(req, reply, "PATCH") })
+  app.delete("/schedule/personal", async (req, reply) => { await handleDelegatedScheduleWrite(req, reply, "DELETE") })
 
   function resolvePortalUnits(req?: FastifyRequest, _configUnits?: CompanyUnitConfig[] | undefined): CompanyUnitConfig[] | undefined {
     const effRoot = req ? effectiveRootOf(req) : root
