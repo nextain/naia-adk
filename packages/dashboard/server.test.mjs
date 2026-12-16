@@ -12,6 +12,10 @@ import {
   parseArgs,
   normalizeIp,
   inheritedSocketFd,
+  resolvePreviewForward,
+  PREVIEW_SLUG_RE,
+  getProxySecretPath,
+  clearProxySecretCache,
 } from "./server.mjs"
 import { clearGateSecretCache } from "./identity-header-guard.mjs"
 
@@ -973,3 +977,117 @@ describe("M1: x-ax-role unconditional strip & headless teams strip-only branch",
 })
 
 import "./identity-header-guard.test.mjs"
+
+describe("사내 HTML 미리보기 프록시 (/preview)", () => {
+  it("경로 판정: 목록·슬러그 통과, 나쁜 경로는 거절", () => {
+    assert.equal(resolvePreviewForward("/preview", "").ok, true)
+    assert.deepEqual(resolvePreviewForward("/preview", ""), { ok: true, forwardPath: "/api/portal/previews" })
+    assert.deepEqual(resolvePreviewForward("/preview/", "?format=json"), { ok: true, forwardPath: "/api/portal/previews?format=json" })
+    assert.deepEqual(resolvePreviewForward("/preview/sample-deck", ""), { ok: true, forwardPath: "/api/portal/previews/sample-deck" })
+    assert.deepEqual(resolvePreviewForward("/preview/sample-deck/", ""), { ok: true, forwardPath: "/api/portal/previews/sample-deck" })
+
+    for (const bad of [
+      "/preview/../etc",
+      "/preview/%2e%2e/etc",
+      "/preview/Bad_Slug",
+      "/preview/UPPER",
+      "/preview/a",
+      "/preview/-ab",
+      "/preview/a/b",
+      "/preview/sample-deck/extra/path",
+      "/preview/%2fetc",
+    ]) {
+      assert.equal(resolvePreviewForward(bad, "").ok, false, bad)
+    }
+    assert.match("sample-deck", PREVIEW_SLUG_RE)
+    assert.doesNotMatch("Bad_Slug", PREVIEW_SLUG_RE)
+  })
+
+  async function withDashAndApi(t, apiHandler) {
+    const prevXdg = process.env.XDG_RUNTIME_DIR
+    const runDir = fs.mkdtempSync(path.join(os.tmpdir(), "preview-proxy-test-"))
+    process.env.XDG_RUNTIME_DIR = runDir
+    const apiHits = []
+    const api = http.createServer((apiReq, apiRes) => {
+      let data = ""
+      apiReq.on("data", (c) => (data += c))
+      apiReq.on("end", () => {
+        apiHits.push({ url: apiReq.url, method: apiReq.method, headers: apiReq.headers, body: data })
+        apiHandler(apiReq, apiRes, apiHits)
+      })
+    })
+    await new Promise((r) => api.listen(0, "127.0.0.1", r))
+    const apiPort = api.address().port
+    const secret = `preview-secret-${apiPort}`
+    fs.mkdirSync(path.dirname(getProxySecretPath(apiPort)), { recursive: true })
+    fs.writeFileSync(getProxySecretPath(apiPort), secret)
+    clearProxySecretCache()
+
+    let nextCalls = 0
+    const handler = createRequestHandler(
+      () => { nextCalls += 1 },
+      {},
+      { NAIA_API_PORT: String(apiPort) },
+    )
+    const dash = http.createServer(handler)
+    await new Promise((r) => dash.listen(0, "127.0.0.1", r))
+    const dashPort = dash.address().port
+    t.after(() => {
+      process.env.XDG_RUNTIME_DIR = prevXdg
+      clearProxySecretCache()
+      dash.close()
+      api.close()
+      fs.rmSync(runDir, { recursive: true, force: true })
+    })
+    function dashRequest(pathname, method = "GET") {
+      return new Promise((resolve, reject) => {
+        const req = http.request(
+          { host: "127.0.0.1", port: dashPort, method, path: pathname, headers: { host: `127.0.0.1:${dashPort}` } },
+          (res) => {
+            let data = ""
+            res.setEncoding("utf8")
+            res.on("data", (c) => (data += c))
+            res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: data }))
+          },
+        )
+        req.on("error", reject)
+        req.end()
+      })
+    }
+    return { apiHits, dashRequest, getNextCalls: () => nextCalls }
+  }
+
+  it("/preview 와 /preview/<슬러그> 를 API 로 넘기고 비밀 값을 붙인다", async (t) => {
+    const { apiHits, dashRequest } = await withDashAndApi(t, (apiReq, apiRes) => {
+      apiRes.statusCode = 200
+      apiRes.setHeader("content-type", "application/json; charset=utf-8")
+      apiRes.end(JSON.stringify({ ok: true, url: apiReq.url }))
+    })
+    const list = await dashRequest("/preview")
+    assert.equal(list.status, 200)
+    const one = await dashRequest("/preview/sample-deck")
+    assert.equal(one.status, 200)
+    const withSlash = await dashRequest("/preview/sample-deck/")
+    assert.equal(withSlash.status, 200)
+    assert.equal(apiHits.length, 3)
+    assert.equal(apiHits[0].url, "/api/portal/previews")
+    assert.equal(apiHits[1].url, "/api/portal/previews/sample-deck")
+    assert.equal(apiHits[2].url, "/api/portal/previews/sample-deck")
+    for (const hit of apiHits) {
+      assert.ok(String(hit.headers["x-naia-proxy-secret"] || "").startsWith("preview-secret-"))
+    }
+  })
+
+  it("나쁜 /preview/... 경로는 400 으로 막고 API·화면으로 넘기지 않는다", async (t) => {
+    const { apiHits, dashRequest, getNextCalls } = await withDashAndApi(t, (apiReq, apiRes) => {
+      apiRes.statusCode = 200
+      apiRes.end("{}")
+    })
+    for (const bad of ["/preview/../etc", "/preview/Bad_Slug", "/preview/a/b/c"]) {
+      const res = await dashRequest(bad)
+      assert.equal(res.status, 400, bad)
+    }
+    assert.equal(apiHits.length, 0)
+    assert.equal(getNextCalls(), 0)
+  })
+})

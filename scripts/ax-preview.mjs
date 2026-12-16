@@ -98,10 +98,10 @@ export function bundleLocalAssets(html, baseDir) {
       const ext = path.extname(resolved.abs).toLowerCase()
       if (!IMAGE_MIME[ext]) return tag
       const data = fs.readFileSync(resolved.abs)
-      return tag.replace(
-        new RegExp(`src\\s*=\\s*${quote === '"' ? '"[\\s\\S]*?"' : "'[\\s\\S]*?'"}`),
-        `src=${quote}data:${IMAGE_MIME[ext]};base64,${data.toString("base64")}${quote}`,
-      )
+      const inlined = `src=${quote}data:${IMAGE_MIME[ext]};base64,${data.toString("base64")}${quote}`
+      const needle = `src=${quote}${src}${quote}`
+      if (tag.includes(needle)) return tag.replace(needle, inlined)
+      return tag.replace(/(^|\s)src\s*=\s*(["'])[\s\S]*?\2/, `$1${inlined}`)
     },
   )
   return withImages.replace(/<link\b[^>]*>/gi, (tag) => {
