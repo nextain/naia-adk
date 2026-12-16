@@ -307,7 +307,7 @@ test('CLI humans / read --humans / messages pass filter query params and reject 
  assert.equal((await invoke(['humans','--limit','999'])).code,1);
 });
 
-test('client.withdraw resolves ULID/prefixed/code ids and sends reason', async t => {
+test('client.withdraw passes id/code through to messenger approvals endpoint and sends reason', async t => {
  const seen=[];
  const server=createServer(async(req,res)=>{
   let body=''; for await (const chunk of req) body+=chunk;
@@ -323,10 +323,10 @@ test('client.withdraw resolves ULID/prefixed/code ids and sends reason', async t
  await client.withdraw('channel-approval:MAIL-AB12CD');
  await assert.rejects(()=>client.withdraw('   '),/회수할/);
  assert.deepEqual(seen.map(s=>s.url),[
-  `/api/portal/decisions/${encodeURIComponent(`approval:${ulid}`)}/withdraw`,
-  `/api/portal/decisions/${encodeURIComponent(`approval:${ulid}`)}/withdraw`,
-  `/api/portal/decisions/${encodeURIComponent('channel-approval:MAIL-AB12CD')}/withdraw`,
-  `/api/portal/decisions/${encodeURIComponent('channel-approval:MAIL-AB12CD')}/withdraw`,
+  `/api/portal/messenger/approvals/${encodeURIComponent(ulid)}/withdraw`,
+  `/api/portal/messenger/approvals/${encodeURIComponent(`approval:${ulid}`)}/withdraw`,
+  `/api/portal/messenger/approvals/${encodeURIComponent('MAIL-AB12CD')}/withdraw`,
+  `/api/portal/messenger/approvals/${encodeURIComponent('channel-approval:MAIL-AB12CD')}/withdraw`,
  ]);
  assert.deepEqual(seen.map(s=>s.body),[{},{},{reason:'방향 변경'},{}]);
  assert.ok(seen.every(s=>s.token==='test-only'));
@@ -345,11 +345,11 @@ test('CLI withdraw passes id/code through, keeps --reason, and rejects bad arity
  const r1=await invoke(['withdraw',ulid,'--reason','방향 변경']);
  assert.equal(r1.code,0,r1.stderr);
  assert.equal(JSON.parse(r1.stdout).item.status,'withdrawn');
- assert.equal(seen.at(-1).url,`/api/portal/decisions/${encodeURIComponent(`approval:${ulid}`)}/withdraw`);
+ assert.equal(seen.at(-1).url,`/api/portal/messenger/approvals/${encodeURIComponent(ulid)}/withdraw`);
  assert.deepEqual(seen.at(-1).body,{reason:'방향 변경'});
  const r2=await invoke(['withdraw','MAIL-AB12CD']);
  assert.equal(r2.code,0,r2.stderr);
- assert.equal(seen.at(-1).url,`/api/portal/decisions/${encodeURIComponent('channel-approval:MAIL-AB12CD')}/withdraw`);
+ assert.equal(seen.at(-1).url,`/api/portal/messenger/approvals/${encodeURIComponent('MAIL-AB12CD')}/withdraw`);
  assert.deepEqual(seen.at(-1).body,{});
  assert.equal((await invoke(['withdraw'])).code,1);
  const bad=await invoke(['withdraw',ulid,'--supersede','other']);

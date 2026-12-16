@@ -371,3 +371,109 @@ describe("HTTP: supersede validation, response, SSE, and audit", () => {
     expect((second.json() as any).message).toBe("Only the requester may withdraw")
   })
 })
+
+describe("HTTP: agent-direct withdraw route on /api/portal/messenger", () => {
+  const withdraw = (app: any, url: string, idOrCode: string, headers: Record<string, string>, body?: unknown) =>
+    app.inject({
+      method: "POST",
+      url: `${url}/approvals/${encodeURIComponent(idOrCode)}/withdraw`,
+      headers,
+      payload: body ?? {},
+    })
+
+  it("withdraws by bare ULID via agent token, emits SSE, and audits via messenger-withdraw", async () => {
+    const { root, app, url, agentCoder, post } = await httpFixture()
+    const first = await post({ body: formBody("SUP-000201") }, agentCoder)
+    expect(first.statusCode).toBe(200)
+    const v1 = first.json() as any
+    const res = await withdraw(app, url, v1.id, agentCoder, { reason: "방향 변경" })
+    expect(res.statusCode).toBe(200)
+    const out = res.json() as any
+    expect(out.ok).toBe(true)
+    expect(out.message.approval.status).toBe("withdrawn")
+    const dbPath = path.join(root, "data-company", "messenger", "messenger.db")
+    const store = new MessengerStore(dbPath)
+    try {
+      expect(approvalStatus(store, v1.id)).toBe("withdrawn")
+      const events = store.db
+        .prepare("SELECT type, data FROM messenger_events WHERE type='approval'")
+        .all() as Array<{ type: string; data: string }>
+      const forV1 = events.filter((e) => e.data.includes(v1.id))
+      expect(forV1.length).toBeGreaterThan(0)
+      expect(forV1.some((e) => e.data.includes('"withdrawn"'))).toBe(true)
+    } finally {
+      store.close()
+    }
+    const audit = readAuditLog(root)
+    const mirrored = audit.filter((e: any) => e.action === "withdraw" && e.via === "messenger-withdraw")
+    expect(mirrored.length).toBeGreaterThan(0)
+    expect(mirrored.some((e: any) => e.id === `approval:${v1.id}` && String(e.comment ?? "").includes("방향 변경"))).toBe(true)
+  })
+
+  it("withdraws by approval:<id> prefix", async () => {
+    const { url, app, agentCoder, post } = await httpFixture()
+    const first = await post({ body: formBody("SUP-000202") }, agentCoder)
+    expect(first.statusCode).toBe(200)
+    const v1 = first.json() as any
+    const res = await withdraw(app, url, `approval:${v1.id}`, agentCoder)
+    expect(res.statusCode).toBe(200)
+    expect((res.json() as any).message.approval.status).toBe("withdrawn")
+  })
+
+  it("withdraws by bare plan_code", async () => {
+    const { url, app, agentCoder, post } = await httpFixture()
+    const first = await post({ body: formBody("SUP-000203") }, agentCoder)
+    expect(first.statusCode).toBe(200)
+    const res = await withdraw(app, url, "SUP-000203", agentCoder)
+    expect(res.statusCode).toBe(200)
+    expect((res.json() as any).message.approval.status).toBe("withdrawn")
+  })
+
+  it("withdraws by channel-approval:<code>", async () => {
+    const { url, app, agentCoder, post } = await httpFixture()
+    const first = await post({ body: formBody("SUP-000204") }, agentCoder)
+    expect(first.statusCode).toBe(200)
+    const res = await withdraw(app, url, "channel-approval:SUP-000204", agentCoder)
+    expect(res.statusCode).toBe(200)
+    expect((res.json() as any).message.approval.status).toBe("withdrawn")
+  })
+
+  it("rejects another agent's card with 403", async () => {
+    const { url, app, agentCoder, agentMinho, post } = await httpFixture()
+    const first = await post({ body: formBody("SUP-000205") }, agentMinho)
+    expect(first.statusCode).toBe(200)
+    const v1 = first.json() as any
+    const res = await withdraw(app, url, v1.id, agentCoder)
+    expect(res.statusCode).toBe(403)
+    expect((res.json() as any).message).toBe("Only the requester may withdraw")
+  })
+
+  it("returns 409 for an already-decided approval", async () => {
+    const { root, url, app, agentCoder, post } = await httpFixture()
+    const first = await post({ body: formBody("SUP-000206") }, agentCoder)
+    expect(first.statusCode).toBe(200)
+    const v1 = first.json() as any
+    const ok = await withdraw(app, url, v1.id, agentCoder)
+    expect(ok.statusCode).toBe(200)
+    const again = await withdraw(app, url, v1.id, agentCoder)
+    expect(again.statusCode).toBe(409)
+    expect((again.json() as any).message).toBe("Approval already decided")
+    const dbPath = path.join(root, "data-company", "messenger", "messenger.db")
+    const store = new MessengerStore(dbPath)
+    try {
+      expect(approvalStatus(store, v1.id)).toBe("withdrawn")
+    } finally {
+      store.close()
+    }
+  })
+
+  it("returns 404 for unknown ids and codes", async () => {
+    const { url, app, agentCoder } = await httpFixture()
+    const unknownId = await withdraw(app, url, "01M9DOESNOTEXIST000000000001", agentCoder)
+    expect(unknownId.statusCode).toBe(404)
+    expect((unknownId.json() as any).message).toBe("Approval not found")
+    const unknownCode = await withdraw(app, url, "NOPE-000000", agentCoder)
+    expect(unknownCode.statusCode).toBe(404)
+    expect((unknownCode.json() as any).message).toBe("Approval not found")
+  })
+})

@@ -1274,6 +1274,54 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     }
     return result.message
   })
+  app.post('/approvals/:id/withdraw', async req => {
+    const who = actor(req)
+    const rawId = String((req.params as any)?.id ?? '').trim()
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as any
+    const reason = typeof body?.reason === 'string' && body.reason.trim() ? body.reason.trim().slice(0, 2000) : undefined
+    const resolveByPlanCode = (code: string): string | undefined => {
+      const trimmed = code.trim()
+      if (!trimmed) return undefined
+      const params: Array<string> = who.kind === 'agent' ? [trimmed, who.id, who.kind] : [trimmed]
+      const rows = store.db.prepare(
+        `SELECT a.message_id AS messageId FROM approvals a JOIN messages m ON m.id=a.message_id WHERE a.plan_code=? AND m.deleted_at IS NULL ORDER BY (a.status='pending') DESC${who.kind === 'agent' ? ', (m.author_id=? AND m.author_kind=?) DESC' : ''}, a.message_id DESC LIMIT 1`,
+      ).all(...params) as any[]
+      return rows.length > 0 ? String(rows[0].messageId) : undefined
+    }
+    let messageId: string | undefined
+    if (rawId.startsWith('approval:')) {
+      messageId = rawId.slice('approval:'.length).trim() || undefined
+    } else if (rawId.startsWith('channel-approval:')) {
+      messageId = resolveByPlanCode(rawId.slice('channel-approval:'.length).trim())
+    } else if (/^01[0-9A-Za-z]{20,30}$/.test(rawId)) {
+      messageId = rawId
+    } else if (rawId) {
+      messageId = resolveByPlanCode(rawId)
+    }
+    if (!messageId) throw failure(404, 'Approval not found')
+    if (!store.db.prepare('SELECT message_id FROM approvals WHERE message_id=?').get(messageId)) {
+      throw failure(404, 'Approval not found')
+    }
+    const result = store.withdrawApproval(messageId, who)
+    publish('approval', result.message)
+    try {
+      const approval = (result.message as any)?.approval
+      await appendDecisionAudit(effectiveRootOf(req), messengerApprovalAuditEntry({
+        messageId,
+        body: String((result.message as any)?.body ?? ''),
+        planCode: String(approval?.plan_code ?? ''),
+        stepCode: String(approval?.step_code ?? ''),
+        action: 'withdraw',
+        outcome: 'withdrawn',
+        actor: who.id,
+        via: 'messenger-withdraw',
+        comment: reason ?? null,
+      }), process.env, teamSlugOf(req))
+    } catch (error) {
+      app.log.warn({ messageId, error: String((error as any)?.message ?? error) }, 'Messenger withdraw audit mirror failed')
+    }
+    return { ok: true, message: result.message }
+  })
   app.get('/alerts', async req => {
     const who = actor(req)
     const tsSlug = teamSlugOf(req)

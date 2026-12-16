@@ -96,24 +96,11 @@ export function createClient({ url, token, fetchImpl = fetch, env = process.env,
     }
     return false;
   }
-  // 승인 회수: POST /api/portal/decisions/:id/withdraw (id 앞자리로 대상을 푼다).
+  // 승인 회수: POST /api/portal/messenger/approvals/:id/withdraw (에이전트 직접 회수).
   async function withdraw(idOrCode, { reason } = {}) {
     const trimmed = String(idOrCode ?? '').trim();
     if (!trimmed) throw new Error('회수할 승인 id 또는 코드를 입력하세요');
-    let decisionId;
-    if (trimmed.startsWith('approval:') || trimmed.startsWith('channel-approval:')) decisionId = trimmed;
-    else if (/^01[0-9A-Za-z]{20,30}$/.test(trimmed)) decisionId = `approval:${trimmed}`;
-    else if (/^[A-Z][A-Z0-9]{1,12}(?:-[A-Z0-9]{2,16}){1,4}$/.test(trimmed)) decisionId = `channel-approval:${trimmed}`;
-    else decisionId = trimmed;
-    const portalPrefix = base.href.replace(/\/$/, '') + '/api/portal';
-    const response = await fetchImpl(portalPrefix + `/decisions/${encodeURIComponent(decisionId)}/withdraw`, {
-      method: 'POST', redirect: 'error',
-      headers: { 'X-AX-Agent-Token': token, 'Content-Type': 'application/json' },
-      body: JSON.stringify(reason ? { reason } : {}),
-    });
-    if (!response.ok) throw new Error(`메신저 요청 실패 (${response.status})`);
-    const text = await response.text();
-    return text ? JSON.parse(text) : null;
+    return json(`/approvals/${encodeURIComponent(trimmed)}/withdraw`, { ...(reason ? { reason } : {}) });
   }
   return { request, channels, withdraw,
     async post(value, reply, bodyFile, attachments = [], opts = {}) {
