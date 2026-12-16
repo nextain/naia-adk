@@ -4,7 +4,10 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import http from "node:http"
-import { execFileSync } from "node:child_process"
+import { execFile } from "node:child_process"
+import { promisify } from "node:util"
+
+const execFileAsync = promisify(execFile)
 import { fileURLToPath } from "node:url"
 import { bundleLocalAssets } from "./ax-preview.mjs"
 
@@ -134,17 +137,17 @@ describe("ax-preview CLI publish/list/delete round-trip", () => {
       const htmlFile = path.join(dir, "deck.html")
       fs.writeFileSync(htmlFile, "<html><body><p>검수용</p></body></html>")
       const env = { ...process.env, AX_AGENT_TOKEN: "test-token", AX_API_BASE: `http://127.0.0.1:${port}` }
-      const pub = execFileSync("node", [CLI, "publish", "cli-deck", htmlFile, "--title", "검수 덱"], { encoding: "utf8", env })
+      const { stdout: pub } = await execFileAsync("node", [CLI, "publish", "cli-deck", htmlFile, "--title", "검수 덱"], { env, encoding: "utf8" })
       assert.ok(pub.includes("/preview/cli-deck"), `publish 출력에 URL이 있어야 함: ${pub}`)
       assert.ok(pub.includes("bytes"), `publish 출력에 바이트가 있어야 함: ${pub}`)
 
-      const listed = execFileSync("node", [CLI, "list"], { encoding: "utf8", env })
+      const { stdout: listed } = await execFileAsync("node", [CLI, "list"], { env, encoding: "utf8" })
       assert.ok(listed.includes("cli-deck"), `list에 슬러그가 있어야 함: ${listed}`)
 
-      const deleted = execFileSync("node", [CLI, "delete", "cli-deck"], { encoding: "utf8", env })
+      const { stdout: deleted } = await execFileAsync("node", [CLI, "delete", "cli-deck"], { env, encoding: "utf8" })
       assert.ok(deleted.includes("cli-deck"), `delete 확인에 슬러그가 있어야 함: ${deleted}`)
 
-      const listed2 = execFileSync("node", [CLI, "list"], { encoding: "utf8", env })
+      const { stdout: listed2 } = await execFileAsync("node", [CLI, "list"], { env, encoding: "utf8" })
       assert.ok(!listed2.includes("cli-deck"), "삭제 후 list에 없어야 함")
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
@@ -156,9 +159,7 @@ describe("ax-preview CLI publish/list/delete round-trip", () => {
     const { server, port } = await withMockApi()
     try {
       const env = { ...process.env, AX_AGENT_TOKEN: "test-token", AX_API_BASE: `http://127.0.0.1:${port}` }
-      assert.throws(() =>
-        execFileSync("node", [CLI, "publish", "Bad_Slug", CLI], { encoding: "utf8", env, stdio: "pipe" }),
-      )
+      await assert.rejects(() => execFileAsync("node", [CLI, "publish", "Bad_Slug", CLI], { env, encoding: "utf8" }), (err) => typeof err?.code === "number" && err.code !== 0)
     } finally {
       await new Promise((r) => server.close(r))
     }
