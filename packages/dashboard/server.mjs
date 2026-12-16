@@ -256,6 +256,25 @@ function isPublishPathname(pathname) {
 }
 
 /**
+ * 사내 HTML 미리보기 경로 검증 (`/preview`, `/preview/<슬러그>`)
+ * - 정확히 `/preview` 또는 `/preview/` → API 목록 경로로 전달
+ * - `/preview/<슬러그>` (선택적 끝 슬래시) → 슬러그가 엄격한 정규식과 맞을 때만 API 경로로 전달
+ * - 그 밖의 `/preview/...` (탈출, 대문자, 추가 조각)는 400 으로 막는다
+ */
+export const PREVIEW_SLUG_RE = /^[a-z0-9][a-z0-9-]{1,63}$/
+
+export function resolvePreviewForward(rawPathname, rawQuery = "") {
+  if (rawPathname === "/preview" || rawPathname === "/preview/") {
+    return { ok: true, forwardPath: `/api/portal/previews${rawQuery}` }
+  }
+  const match = /^\/preview\/([^/]+)(\/)?$/.exec(rawPathname)
+  if (!match || !PREVIEW_SLUG_RE.test(match[1])) {
+    return { ok: false }
+  }
+  return { ok: true, forwardPath: `/api/portal/previews/${match[1]}` }
+}
+
+/**
  * API 프록시 전송 함수 (FE 8장 127행, 140행)
  * - 런타임 NAIA_API_PORT의 127.0.0.1로 직접 전달
  * - 영상 스트림 끊김 방지를 위해 timeout 0
@@ -601,6 +620,30 @@ export function createRequestHandler(nextHandler, shortLinkOpts = {}, envOrPubli
       }
       const apiPort = Number(env.NAIA_API_PORT) || 3141
       proxyToApi(req, res, DISPLAY_NAME_PATH, apiPort, readProxySecret(apiPort), null, env)
+      return
+    }
+
+    // 2c. 사내 HTML 미리보기 (/preview, /preview/<슬러그>) → API 로 전달
+    if (rawPathname === "/preview" || rawPathname.startsWith("/preview/")) {
+      const previewResolved = resolvePreviewForward(rawPathname, rawQuery)
+      if (!previewResolved.ok) {
+        res.statusCode = 400
+        res.setHeader("content-type", "application/json; charset=utf-8")
+        res.setHeader("cache-control", "no-store")
+        res.end(JSON.stringify({ error: "Invalid path" }))
+        return
+      }
+      const previewMethod = (req.method || "GET").toUpperCase()
+      if (previewMethod !== "GET" && previewMethod !== "HEAD") {
+        res.setHeader("allow", "GET, HEAD")
+        res.statusCode = 405
+        res.setHeader("content-type", "application/json; charset=utf-8")
+        res.setHeader("cache-control", "no-store")
+        res.end(JSON.stringify({ error: "Method Not Allowed" }))
+        return
+      }
+      const previewApiPort = Number(env.NAIA_API_PORT) || 3141
+      proxyToApi(req, res, previewResolved.forwardPath, previewApiPort, readProxySecret(previewApiPort), null, env)
       return
     }
 

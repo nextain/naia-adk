@@ -13,6 +13,7 @@ import { loadInstanceConfig } from "./instance-config.js"
 import { portalMessengerRoutes, messengerEnabled, type MessengerOptions } from "./routes/portal-messenger.js"
 import { createPairingContext, extPairingRoutes, type MutablePairingContext } from "./messenger-pairing.js"
 import { portalTeamsRoutes } from "./routes/portal-teams.js"
+import { portalHtmlPreviewRoutes } from "./routes/portal-html-preview.js"
 import {
   validateHost,
   validatePath,
@@ -41,6 +42,8 @@ export interface ServerConfig {
   personalScheduleDelegates?: Record<string, string[]>
   /** Append-only JSONL audit file for `/schedule/personal` delegation. */
   personalScheduleAuditFile?: string
+  /** Storage dir for internal HTML previews (`/api/portal/previews`). */
+  previewsDir?: string
 }
 
 export function getExpectedPort(app: FastifyInstance, configPort: number): number {
@@ -179,6 +182,11 @@ export async function createServer(config: ServerConfig) {
     messengerTokensFile: config.messenger?.tokensFile,
   })
   app.register(portalTeamsRoutes, { prefix: "/api/portal/teams", dbPath: resolvedMessengerDbPath, adkRoot: config.root, messengerStatus })
+  app.register(portalHtmlPreviewRoutes, {
+    prefix: "/api/portal/previews",
+    messengerTokensFile: config.messenger?.tokensFile,
+    previewsDir: config.previewsDir,
+  })
 
   if (messengerStatus.enabled) {
     const pairingContext = createPairingContext({
