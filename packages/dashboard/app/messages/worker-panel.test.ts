@@ -272,9 +272,10 @@ describe("workspace drawer snapshot parsers (server JSON -> screen, L2)", () => 
     assert.equal(snap.summary?.interrupted, 1)
     assert.equal(classifyWorkStatus("in_progress"), "inProgress")
     assert.equal(classifyWorkStatus("review_pending"), "inProgress")
-    assert.equal(classifyWorkStatus("interrupted"), "inProgress")
+    assert.equal(classifyWorkStatus("interrupted"), "interrupted")
     const local = summarizeWorkspaceWork(snap.items)
-    assert.equal(local.inProgress, 3)
+    assert.equal(local.inProgress, 2)
+    assert.equal(local.interrupted, 1)
     assert.equal(local.done, 1)
   })
 

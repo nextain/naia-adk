@@ -4819,7 +4819,10 @@ export function MessengerView({
       <DecisionsDrawer
         open={decisionsPopupOpen}
         onClose={() => setDecisionsPopupOpen(false)}
-        onChanged={() => void refreshDecisionsCount()}
+        onChanged={() => {
+          void refreshDecisionsCount()
+          notifyWorkspaceDecisionsChanged()
+        }}
         fetchFn={f}
       />
       {handsFreeOpen && activeChannel && (

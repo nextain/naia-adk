@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useEffect, useState } from "react"
-import { fetchDecisions } from "./decisions-client"
+import { fetchDecisions, notifyWorkspaceDecisionsChanged, WORKSPACE_DECISIONS_CHANGED_EVENT } from "./decisions-client"
 import { DecisionsDrawer } from "./DecisionsDrawer"
 import { formatMessage } from "../i18n/index.ts"
 import { useT } from "../i18n/provider.tsx"
@@ -35,6 +35,14 @@ export function DecisionsBadge({ initialCount }: { initialCount?: number | null 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  useEffect(() => {
+    if (initialCount !== undefined) return
+    if (typeof window === "undefined") return
+    const onExternal = () => refresh()
+    window.addEventListener(WORKSPACE_DECISIONS_CHANGED_EVENT, onExternal)
+    return () => window.removeEventListener(WORKSPACE_DECISIONS_CHANGED_EVENT, onExternal)
+  }, [initialCount])
+
   return (
     <>
       {count !== null && count > 0 && (
@@ -50,7 +58,14 @@ export function DecisionsBadge({ initialCount }: { initialCount?: number | null 
           {formatMessage(t("nav.reviewBadge"), { count })}
         </button>
       )}
-      <DecisionsDrawer open={open} onClose={() => setOpen(false)} onChanged={refresh} />
+      <DecisionsDrawer
+        open={open}
+        onClose={() => setOpen(false)}
+        onChanged={() => {
+          refresh()
+          notifyWorkspaceDecisionsChanged()
+        }}
+      />
     </>
   )
 }

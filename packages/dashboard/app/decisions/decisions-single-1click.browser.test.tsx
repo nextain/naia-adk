@@ -63,9 +63,27 @@ const DECISIONS_BODY = {
 };
 
 const b64 = (obj: unknown) => Buffer.from(JSON.stringify(obj)).toString("base64");
+// Stateful decisions mock: after POST .../resolve the GET feed flips to
+// pending:[] + history:[approved] so live-approve -> history assertions hold.
+const APPROVED_ITEM = {
+  ...(DECISIONS_BODY.pending[0] as Record<string, unknown>),
+  status: "approved",
+  updatedAt: "2026-12-16T00:05:00.000Z",
+};
+const APPROVED_BODY = {
+  pending: [],
+  history: [APPROVED_ITEM],
+  counts: { total: 0, approvals: 0, workWaits: 0, publish: 0 },
+  warnings: [],
+};
+let decisionsResolved = false;
 function mockFor(url: string, method: string): { code: number; body: string } | null {
   const u = new URL(url);
   const p = u.pathname;
+  if (p.startsWith("/api/portal/decisions/") && p.endsWith("/resolve") && method === "POST") {
+    decisionsResolved = true;
+    return { code: 200, body: b64({ item: APPROVED_ITEM }) };
+  }
   if (p.startsWith("/api/portal/messenger")) {
     const rest = p.slice("/api/portal/messenger".length);
     if (rest === "/me" && method === "GET") return { code: 200, body: b64({ id: "luke" }) };
@@ -80,7 +98,7 @@ function mockFor(url: string, method: string): { code: number; body: string } | 
     if (rest === "/stream") return { code: 204, body: "" };
     return { code: 200, body: b64({ ok: true }) };
   }
-  if (p === "/api/portal/decisions" && method === "GET") return { code: 200, body: b64(DECISIONS_BODY) };
+  if (p === "/api/portal/decisions" && method === "GET") return { code: 200, body: b64(decisionsResolved ? APPROVED_BODY : DECISIONS_BODY) };
   if (p === "/api/portal" && method === "GET") return { code: 200, body: b64(PORTAL_BODY) };
   return null;
 }
@@ -302,7 +320,18 @@ describe("decisions single-pill + 1-click approval (real Chrome browser UT)", ()
         if (!ok) throw new Error(`click target missing: ${testId}`);
         await sleep(900);
       };
-      const clickSel = async (ws: CdpWs, selector: string, label: string) => {
+      const type = async (ws: CdpWs, testId: string, text: string) => {
+      const ok = await evaluate(ws, `async () => {
+        const el = document.querySelector('[data-testid="${testId}"]');
+        if (!el) return false;
+        el.focus();
+        return true;
+      }`);
+      if (!ok) throw new Error(`type target missing: ${testId}`);
+      await ws.call("Input.insertText", { text });
+      await sleep(600);
+    };
+    const clickSel = async (ws: CdpWs, selector: string, label: string) => {
         const ok = await evaluate(ws, `async () => {
           const el = document.querySelector(${JSON.stringify(selector)});
           if (!el) return false;
@@ -315,6 +344,7 @@ describe("decisions single-pill + 1-click approval (real Chrome browser UT)", ()
 
       // ---------- desktop 1366x768 ----------
       {
+        decisionsResolved = false;
         const ws = await attach(`${BASE}/messages`, [1366, 768, 1, false]);
         try {
           await waitFor(ws, `async () => document.querySelectorAll('[data-testid="channel-item"]').length >= 1`, 180000, "channels load");
@@ -344,6 +374,30 @@ describe("decisions single-pill + 1-click approval (real Chrome browser UT)", ()
           check("desktop: no redundant <code> tag", codeTags === 0, `codeTags=${codeTags}`);
           check("desktop: pill shows MAIL-AAAAAA", await evaluate(ws, `async () => (document.querySelector('[data-testid="decisions-drawer"]')?.textContent ?? "").includes("MAIL-AAAAAA")`));
           await png(ws, "decisions-1click-desktop-02-drawer.png");
+
+          // Live-approve -> history + cross-surface refresh: type the approval
+          // code, confirm, and the drawer must flip to history while the
+          // header badge count clears without reload.
+          await click(ws, "decision-approve-channel-approval:MAIL-AAAAAA");
+          await waitFor(ws, `async () => !!document.querySelector('[data-testid="decision-channel-approval:MAIL-AAAAAA-confirm-input"]')`, 30000, "approval code confirm opens");
+          await type(ws, "decision-channel-approval:MAIL-AAAAAA-confirm-input", "MAIL-AAAAAA");
+          await click(ws, "decision-channel-approval:MAIL-AAAAAA-confirm-submit");
+          await waitFor(ws, `async () => !!document.querySelector('[data-testid="decisions-drawer-history"]')`, 30000, "history section appears after approve");
+          check("desktop: history section renders after approve", await evaluate(ws, `async () => !!document.querySelector('[data-testid="decisions-drawer-history"]')`));
+          check("desktop: approved item leaves pending", await evaluate(ws, `async () => !document.querySelector('[data-testid="decision-row-channel-approval:MAIL-AAAAAA"]')`));
+          check("desktop: history shows approved badge", await evaluate(ws, `async () => (document.querySelector('[data-testid="decisions-drawer-history"]')?.textContent ?? "").includes("MAIL-AAAAAA")`));
+          check("desktop: header badge count clears after approve", await evaluate(ws, `async () => !(document.querySelector('[data-testid="messenger-approval-badge-btn"]')?.textContent ?? "").includes("1")`));
+          await png(ws, "decisions-1click-desktop-03-approved-history.png");
+
+          // WorkspaceDrawer 결재 tab reflects the same approval via the
+          // cross-surface event (no manual refresh).
+          await click(ws, "decisions-drawer-close");
+          await click(ws, "workspace-drawer-toggle");
+          await waitFor(ws, `async () => !!document.querySelector('[data-testid="workspace-tab-decisions"]')`, 30000, "workspace drawer tabs");
+          await click(ws, "workspace-tab-decisions");
+          await waitFor(ws, `async () => (document.body?.innerText ?? "").includes("approved")`, 30000, "workspace decisions show approved");
+          check("desktop: workspace 결재 tab shows approved status", await evaluate(ws, `async () => (document.body?.innerText ?? "").includes("approved")`));
+          await png(ws, "decisions-1click-desktop-04-workspace.png");
         } finally {
           try { await ws.call("Page.close"); } catch { /* ignore */ }
         }
@@ -351,6 +405,7 @@ describe("decisions single-pill + 1-click approval (real Chrome browser UT)", ()
 
       // ---------- mobile 390x844 ----------
       {
+        decisionsResolved = false;
         const ws = await attach(`${BASE}/messages`, [390, 844, 2, true]);
         try {
           await waitFor(ws, `async () => document.querySelectorAll('[data-testid="channel-item"]').length >= 1`, 180000, "mobile channels load");

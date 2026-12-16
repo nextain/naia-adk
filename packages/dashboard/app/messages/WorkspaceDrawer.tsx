@@ -34,7 +34,7 @@ import {
   makeClientRequestId,
 } from "../work/work-ledger-view.ts"
 import type { DocTreeNode } from "../docs/markdown.ts"
-import { formatDecisionTimestamp } from "../decisions/decisions-client.ts"
+import { formatDecisionTimestamp, WORKSPACE_DECISIONS_CHANGED_EVENT } from "../decisions/decisions-client.ts"
 import { useLocale, useT } from "../i18n/provider.tsx"
 import type { Locale } from "../i18n/types.ts"
 
@@ -150,6 +150,13 @@ export interface WorkspaceDecisionItem {
   title: string
   status: string
   kind?: string
+  detail?: string | null
+  fullDetail?: string | null
+  url?: string | null
+  displayId?: string | null
+  actor?: string | null
+  method?: string | null
+  source?: string
   createdAt?: string | null
   updatedAt?: string | null
 }
@@ -1309,11 +1316,12 @@ export function filterAndSortWorkspaceSchedule(
   return sortWorkspaceScheduleItems(filtered)
 }
 
-const IN_PROGRESS_STATUSES = new Set(["open", "running", "in_progress", "review", "review_pending", "interrupted", "active"])
+const IN_PROGRESS_STATUSES = new Set(["open", "running", "in_progress", "review", "review_pending", "active"])
 const DONE_STATUSES = new Set(["done", "completed", "passed", "dropped"])
 
-export function classifyWorkStatus(status: string): "inProgress" | "pending" | "done" {
+export function classifyWorkStatus(status: string): "inProgress" | "pending" | "interrupted" | "done" {
   const norm = (status ?? "").trim().toLowerCase()
+  if (norm === "interrupted") return "interrupted"
   if (IN_PROGRESS_STATUSES.has(norm)) return "inProgress"
   if (DONE_STATUSES.has(norm)) return "done"
   return "pending"
@@ -1327,17 +1335,20 @@ export function summarizeWorkspaceWork(items: WorkspaceWorkItem[]): {
   total: number
   inProgress: number
   pending: number
+  interrupted: number
   done: number
   groups: Array<{ key: string; count: number }>
 } {
   let inProgress = 0
   let pending = 0
+  let interrupted = 0
   let done = 0
   const groupCounts = new Map<string, number>()
 
   for (const item of items) {
     const bucket = classifyWorkStatus(item.status)
     if (bucket === "inProgress") inProgress += 1
+    else if (bucket === "interrupted") interrupted += 1
     else if (bucket === "done") done += 1
     else pending += 1
 
@@ -1355,6 +1366,7 @@ export function summarizeWorkspaceWork(items: WorkspaceWorkItem[]): {
     total: items.length,
     inProgress,
     pending,
+    interrupted,
     done,
     groups,
   }
@@ -1463,19 +1475,9 @@ export function buildWorkspaceDocsCopyLink(origin: string, source: string, path:
   return `${cleanOrigin}/docs?${q.toString()}`
 }
 
-// Broadcast by MessengerView after an approval SSE event or an inline
-// approve/reject decision so the open WorkspaceDrawer 결재 tab refreshes.
-export const WORKSPACE_DECISIONS_CHANGED_EVENT = "naia:decisions-changed"
-
-export function notifyWorkspaceDecisionsChanged(): void {
-  try {
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new CustomEvent(WORKSPACE_DECISIONS_CHANGED_EVENT))
-    }
-  } catch {
-    // never break approval flows on event dispatch
-  }
-}
+// Single source of truth lives in decisions-client; re-exported here so
+// existing importers (`MessengerView`, tests) keep working.
+export { WORKSPACE_DECISIONS_CHANGED_EVENT, notifyWorkspaceDecisionsChanged } from "../decisions/decisions-client.ts"
 
 export async function loadWorkspaceDecisions(
   fetchFn: typeof fetch = fetch,
@@ -1488,6 +1490,13 @@ export async function loadWorkspaceDecisions(
     title: item.title,
     status: item.status,
     ...(item.kind !== undefined ? { kind: item.kind } : {}),
+    ...((item.detail ?? null) !== null ? { detail: item.detail } : {}),
+    ...((item.fullDetail ?? null) !== null ? { fullDetail: item.fullDetail } : {}),
+    ...((item.url ?? null) !== null ? { url: item.url } : {}),
+    ...((item.displayId ?? null) !== null ? { displayId: item.displayId } : {}),
+    ...((item.actor ?? null) !== null ? { actor: item.actor } : {}),
+    ...((item.method ?? null) !== null ? { method: item.method } : {}),
+    ...((item.source ?? null) !== null ? { source: item.source } : {}),
     ...((item.createdAt ?? null) !== null ? { createdAt: item.createdAt } : {}),
     ...((item.updatedAt ?? null) !== null ? { updatedAt: item.updatedAt } : {}),
   })
@@ -1700,6 +1709,7 @@ export function WorkspaceDrawer({
   const [workAddNote, setWorkAddNote] = useState("")
   const [workAddResultLinks, setWorkAddResultLinks] = useState("")
   const [expandedWorkIds, setExpandedWorkIds] = useState<ReadonlySet<string>>(new Set())
+  const [expandedDecisionIds, setExpandedDecisionIds] = useState<ReadonlySet<string>>(new Set())
   const [workAddRole, setWorkAddRole] = useState("")
   const [workAddScope, setWorkAddScope] = useState<"personal" | "agent" | "group">("agent")
   const [workAddType, setWorkAddType] = useState<"once" | "ongoing" | "recurring" | "undecided">("once")
@@ -3519,43 +3529,94 @@ export function WorkspaceDrawer({
               {decisionItems.map((item) => {
                 const requestIso = item.createdAt ?? item.updatedAt ?? null
                 const requestLabel = formatDecisionTimestamp(requestIso)
+                const expanded = expandedDecisionIds.has(item.id)
+                const detailText = item.fullDetail ?? item.detail ?? null
+                const createdLabel = item.createdAt ? formatDecisionTimestamp(item.createdAt) : null
+                const updatedLabel = item.updatedAt ? formatDecisionTimestamp(item.updatedAt) : null
                 return (
                 <li
                   key={item.id}
-                  className="flex items-start justify-between gap-2 rounded-md border border-neutral-800/80 bg-neutral-900/40 px-2.5 py-2"
+                  className="rounded-md border border-neutral-800/80 bg-neutral-900/40 px-2.5 py-2"
                 >
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-[0.9375rem] font-medium text-neutral-100">{item.title}</div>
-                    <div className="mt-1 flex items-center gap-1.5">
-                      <span className="rounded bg-amber-950 px-1.5 py-0.5 text-xs font-medium text-amber-200">
-                        {item.status}
-                      </span>
-                      {item.kind && <span className="text-[0.8125rem] text-neutral-500">{item.kind}</span>}
-                      {requestLabel && (
-                        <time
-                          dateTime={requestIso ?? undefined}
-                          title={requestIso ?? undefined}
-                          data-testid={`decision-time-${item.id}`}
-                          className="shrink-0 whitespace-nowrap text-xs font-medium text-neutral-300 tabular-nums"
+                  <div className="flex items-start justify-between gap-2">
+                    <button
+                      type="button"
+                      data-testid={`workspace-decision-card-toggle-${item.id}`}
+                      aria-expanded={expanded}
+                      title={expanded ? t("msg.wsWorkHideDetails") : t("msg.wsWorkShowDetails")}
+                      onClick={() =>
+                        setExpandedDecisionIds((prev) => {
+                          const next = new Set(prev)
+                          if (next.has(item.id)) next.delete(item.id)
+                          else next.add(item.id)
+                          return next
+                        })
+                      }
+                      className="min-w-0 flex-1 text-left"
+                    >
+                      <div className="truncate text-[0.9375rem] font-medium text-neutral-100">{item.title}</div>
+                      <div className="mt-1 flex items-center gap-1.5">
+                        <span className="rounded bg-amber-950 px-1.5 py-0.5 text-xs font-medium text-amber-200">
+                          {item.status}
+                        </span>
+                        {item.kind && <span className="text-[0.8125rem] text-neutral-500">{item.kind}</span>}
+                        {requestLabel && (
+                          <time
+                            dateTime={requestIso ?? undefined}
+                            title={requestIso ?? undefined}
+                            data-testid={`decision-time-${item.id}`}
+                            className="shrink-0 whitespace-nowrap text-xs font-medium text-neutral-300 tabular-nums"
+                          >
+                            {requestLabel}
+                          </time>
+                        )}
+                      </div>
+                    </button>
+                    <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                      {onCiteToChat && (
+                        <button
+                          type="button"
+                          data-testid="workspace-cite-btn"
+                          title={t("msg.wsCiteInChat")}
+                          onClick={() =>
+                            onCiteToChat(formatWorkspaceCite("decisions", { title: item.title, meta: item.status }, locale))
+                          }
+                          className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[0.8125rem] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
                         >
-                          {requestLabel}
-                        </time>
+                          <MessageSquareQuote className="w-3 h-3" />
+                          <span>{t("msg.wsCite")}</span>
+                        </button>
                       )}
                     </div>
                   </div>
-                  {onCiteToChat && (
-                    <button
-                      type="button"
-                      data-testid="workspace-cite-btn"
-                      title={t("msg.wsCiteInChat")}
-                      onClick={() =>
-                        onCiteToChat(formatWorkspaceCite("decisions", { title: item.title, meta: item.status }, locale))
-                      }
-                      className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[0.8125rem] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
+                  {expanded && (
+                    <div
+                      data-testid={`workspace-decision-card-detail-${item.id}`}
+                      className="mt-2 space-y-1.5 border-t border-neutral-800/70 pt-2 text-[0.8125rem] text-neutral-300"
                     >
-                      <MessageSquareQuote className="w-3 h-3" />
-                      <span>{t("msg.wsCite")}</span>
-                    </button>
+                      <div className="text-[0.9375rem] font-medium text-neutral-100">{item.title}</div>
+                      {detailText && <div className="whitespace-pre-wrap text-neutral-200">{detailText}</div>}
+                      {item.url && isSafeWorkspaceWorkLink(item.url) && (
+                        <div>
+                          <a href={item.url} target="_blank" rel="noreferrer" className="text-blue-300 underline break-all">
+                            {item.url}
+                          </a>
+                        </div>
+                      )}
+                      {(item.displayId || item.source || item.actor) && (
+                        <div className="text-xs text-neutral-500">
+                          {[item.displayId ?? "", item.source ?? "", item.actor ?? ""].filter(Boolean).join(" · ")}
+                        </div>
+                      )}
+                      {(createdLabel || updatedLabel) && (
+                        <div className="text-xs text-neutral-500 tabular-nums">
+                          {[
+                            item.createdAt ? `${locale === "en" ? "created " : "생성 "}${createdLabel ?? item.createdAt}` : "",
+                            item.updatedAt ? `${locale === "en" ? "updated " : "수정 "}${updatedLabel ?? item.updatedAt}` : "",
+                          ].filter(Boolean).join(" · ")}
+                        </div>
+                      )}
+                    </div>
                   )}
                 </li>
                 )
@@ -3575,7 +3636,7 @@ export function WorkspaceDrawer({
             const summary = {
               total: workServerSummary ? workServerSummary.total : localSummary.total,
               inProgress: workServerSummary
-                ? workServerSummary.open + workServerSummary.in_progress + workServerSummary.review_pending + workServerSummary.interrupted
+                ? workServerSummary.open + workServerSummary.in_progress + workServerSummary.review_pending
                 : localSummary.inProgress,
               pending: workServerSummary
                 ? workServerSummary.waiting + workServerSummary.waiting_human + workServerSummary.escalated_human

@@ -225,6 +225,21 @@ export async function withdrawDecisionItem(
   return postDecisionAction(id, "withdraw", reason ? { reason } : {}, opts)
 }
 
+// Cross-surface refresh bus: dispatched after any approval resolve (drawer,
+// WorkspaceDrawer 결재 tab, inline message button, chat SSE `approval` event)
+// so every open decisions surface refreshes immediately without manual reload.
+export const WORKSPACE_DECISIONS_CHANGED_EVENT = "naia:decisions-changed"
+
+export function notifyWorkspaceDecisionsChanged(): void {
+  try {
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent(WORKSPACE_DECISIONS_CHANGED_EVENT))
+    }
+  } catch {
+    // never break approval flows on event dispatch
+  }
+}
+
 export function decisionDocHref(item: DecisionItem): { href: string; external: boolean } | null {
   if (item.source && item.path) {
     return {

@@ -12,8 +12,10 @@ import {
   resolveDecisionItem,
   decisionStatusBadgeClass,
   displayDecisionId,
+  notifyWorkspaceDecisionsChanged,
   postDecisionComment,
   withdrawDecisionItem,
+  WORKSPACE_DECISIONS_CHANGED_EVENT,
   type DecisionAction,
   type DecisionItem,
   type DecisionKind,
@@ -74,6 +76,27 @@ const TABS: { id: DecisionTabFilter; labelKey: "dec.tabAll" | "dec.tabApprovals"
   { id: "", labelKey: "dec.tabAll" },
   { id: "approval", labelKey: "dec.tabApprovals" },
 ]
+
+export function historyStatusLabel(status: DecisionItem["status"], t: (key: any) => string): string {
+  switch (status) {
+    case "approved":
+      return t("dec.approve")
+    case "rejected":
+      return t("dec.reject")
+    case "withdrawn":
+      return t("dec.withdrawn")
+    case "acknowledged":
+      return t("dec.acknowledge")
+    case "resolved":
+      return t("dec.resolved")
+    case "invalidated":
+      return t("dec.invalidated")
+    case "expired":
+      return status
+    default:
+      return t("dec.pendingTab")
+  }
+}
 
 export function kindBadgeClass(kind: DecisionKind): string {
   switch (kind) {
@@ -437,6 +460,16 @@ export function DecisionsDrawer({ open, onClose, onChanged, initialSnapshot, fet
   }, [open, initialSnapshot, refresh])
 
   useEffect(() => {
+    if (!open || initialSnapshot) return
+    if (typeof window === "undefined") return
+    const onExternal = () => {
+      void refresh()
+    }
+    window.addEventListener(WORKSPACE_DECISIONS_CHANGED_EVENT, onExternal)
+    return () => window.removeEventListener(WORKSPACE_DECISIONS_CHANGED_EVENT, onExternal)
+  }, [open, initialSnapshot, refresh])
+
+  useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose()
@@ -453,9 +486,11 @@ export function DecisionsDrawer({ open, onClose, onChanged, initialSnapshot, fet
       if (res.ok) {
         await refresh()
         onChanged?.()
+        notifyWorkspaceDecisionsChanged()
       } else if (isApprovalInvalidatedError(res)) {
         await refresh()
         onChanged?.()
+        notifyWorkspaceDecisionsChanged()
         setError(t("dec.resolveInvalidated"))
       } else {
         setError(t("dec.resolveFailed"))
@@ -477,6 +512,12 @@ export function DecisionsDrawer({ open, onClose, onChanged, initialSnapshot, fet
       approval: reviewPending.filter((i) => i.kind === "approval").length,
     }
   }, [reviewPending])
+  const reviewHistory = useMemo(() => {
+    const history = snapshot?.history ?? []
+    const filtered = history.filter((i) => isReviewKind(i.kind))
+    const byTab = tab ? filtered.filter((i) => i.kind === tab) : filtered
+    return byTab.slice(0, 10)
+  }, [snapshot, tab])
 
   if (!open) return null
 
@@ -538,9 +579,54 @@ export function DecisionsDrawer({ open, onClose, onChanged, initialSnapshot, fet
             onChanged={() => {
               void refresh()
               onChanged?.()
+              notifyWorkspaceDecisionsChanged()
             }}
           />
         ))}
+        {reviewHistory.length > 0 && (
+          <section data-testid="decisions-drawer-history" aria-label={`${t("dec.historyTab")} (${reviewHistory.length})`}>
+            <h3 className="px-1 pt-2 text-xs font-semibold text-neutral-400">
+              {t("dec.historyTab")} ({reviewHistory.length})
+            </h3>
+            <div className="space-y-1.5 pt-1">
+              {reviewHistory.map((item) => {
+                const code = item.kind === "approval" ? extractDecisionApprovalCode(item) : null
+                const stamp = formatDecisionTimestamp(item.updatedAt ?? item.createdAt)
+                return (
+                  <div
+                    key={item.id}
+                    data-testid={`decision-history-row-${item.id}`}
+                    className="rounded-lg border border-neutral-800 bg-neutral-900/40 p-2.5"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[0.625rem] font-semibold ${decisionStatusBadgeClass(item.status)}`}>
+                        {historyStatusLabel(item.status, t)}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-sm text-neutral-200" title={item.title}>
+                        {item.title}
+                      </span>
+                      {stamp && (
+                        <time
+                          dateTime={item.updatedAt ?? item.createdAt ?? undefined}
+                          className="shrink-0 text-xs text-neutral-500 tabular-nums"
+                        >
+                          {stamp}
+                        </time>
+                      )}
+                    </div>
+                    {code && (
+                      <div className="pt-1">
+                        <span className="inline-flex items-center rounded border border-amber-800/60 bg-amber-950/40 px-1.5 py-0.5 font-mono text-[0.6875rem] font-medium text-amber-200">
+                          {code}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          </section>
+        )}
       </div>
 
       <div className="border-t border-neutral-800 p-3">
