@@ -64,7 +64,9 @@ describe('messenger storage', () => {
     const s = store();
     const count = () => s.messages('업무-요청', human).length;
     const a = s.createMessage('업무-요청',agent,`${form}\nPLAN-ABC123 STEP-DEF456`);
-    const b = s.createMessage('업무-요청',agent,`${form}\nPLAN-ZZZ999 STEP-DEF456`);
+    // Independent second request: distinct title/doc so it does NOT auto-supersede `a`.
+    const formB = '1. 제목: [배포] 검증\n2. 요약: 확인\n3. 문서: https://dashboard.example.com/d/key-2\n4. 승인 코드';
+    const b = s.createMessage('업무-요청',agent,`${formB}\nPLAN-ZZZ999 STEP-DEF456`);
     const before = count();
     const approved = s.decideApproval(a.id,human,'approve');
     expect(approved.message.approval?.status).toBe('approved');

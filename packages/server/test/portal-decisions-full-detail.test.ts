@@ -164,7 +164,10 @@ describe("Decision fullDetail (untruncated approval text + attachments)", () => 
   })
 
   it("approval:* exposes only its own message attachments (no cross-message leakage)", async () => {
+    // Independent second request: distinct code/title/doc so it does NOT auto-supersede the first.
     const secondBody = LONG_BODY.replace("PLAN-AAAAAA STEP-BBBBBB", "PLAN-CCCCCC STEP-DDDDDD")
+      .replace("1. 제목: [메일 발송] 고객 안내문 발송", "1. 제목: [메일 발송] 두번째 안내문 발송")
+      .replace("3. 문서: https://docs.example.test/d/mail01", "3. 문서: https://docs.example.test/d/mail02")
     const store = new MessengerStore(dbPath)
     let firstId: string
     let secondId: string

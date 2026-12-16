@@ -22,11 +22,11 @@ const GATE_HEADERS = {
   "x-ax-account-key": "reviewer",
 }
 
-function makeSingleCodeForm(code: string, title = "[메일 발송] 고객 안내문 발송") {
+function makeSingleCodeForm(code: string, title = "[메일 발송] 고객 안내문 발송", doc = "https://docs.example.test/d/mail-draft-01") {
   return [
     `1. 제목: ${title}`,
     "2. 요약: 대외 메일 발송 승인 요청입니다.",
-    "3. 문서: https://docs.example.test/d/mail-draft-01",
+    `3. 문서: ${doc}`,
     `4. 승인 코드: ${code}`,
   ].join("\n")
 }
@@ -308,12 +308,12 @@ describe("Unified single-code approvals (#업무-요청 -> approvals table -> /a
       approveId = store.createMessage(
         "업무-요청",
         { id: "minho", kind: "agent" },
-        makeSingleCodeForm("MAIL-B8FBD3", "[메일 발송] 승인 버튼 테스트"),
+        makeSingleCodeForm("MAIL-B8FBD3", "[메일 발송] 승인 버튼 테스트", "https://docs.example.test/d/mail-approve-btn"),
       ).id
       rejectId = store.createMessage(
         "업무-요청",
         { id: "minho", kind: "agent" },
-        makeSingleCodeForm("MAIL-REJ001", "[메일 발송] 반려 버튼 테스트"),
+        makeSingleCodeForm("MAIL-REJ001", "[메일 발송] 반려 버튼 테스트", "https://docs.example.test/d/mail-reject-btn"),
       ).id
 
       const approved = store.decideApproval(approveId, { id: "reviewer", kind: "human" }, "approve")
@@ -490,11 +490,13 @@ describe("Unified single-code approvals (#업무-요청 -> approvals table -> /a
     let newerApprovedId: string
     let deletedPendingId: string
     try {
-      olderPendingId = store.createMessage("업무-요청", { id: "minho", kind: "agent" }, makeSingleCodeForm("DUP-CODE-01", "[중복] 이전 대기 건")).id
-      newerApprovedId = store.createMessage("업무-요청", { id: "minho", kind: "agent" }, makeSingleCodeForm("DUP-CODE-01", "[중복] 최신 완료 건")).id
+      olderPendingId = store.createMessage("업무-요청", { id: "minho", kind: "agent" }, makeSingleCodeForm("DUP-CODE-01", "[중복] 이전 대기 건", "https://docs.example.test/d/dup-older")).id
+      // Same plan code, different requester: independent pending rows that must
+      // NOT auto-supersede each other, so channel-approval:<code> can prioritize one.
+      newerApprovedId = store.createMessage("업무-요청", { id: "alpha", kind: "agent" }, makeSingleCodeForm("DUP-CODE-01", "[중복] 최신 완료 건", "https://docs.example.test/d/dup-newer")).id
       store.decideApproval(newerApprovedId, { id: "reviewer", kind: "human" }, "approve")
 
-      deletedPendingId = store.createMessage("업무-요청", { id: "minho", kind: "agent" }, makeSingleCodeForm("DEL-GHOST-01", "[삭제] 고스트 방지")).id
+      deletedPendingId = store.createMessage("업무-요청", { id: "minho", kind: "agent" }, makeSingleCodeForm("DEL-GHOST-01", "[삭제] 고스트 방지", "https://docs.example.test/d/del-ghost")).id
       store.db.prepare("UPDATE messages SET deleted_at=? WHERE id=?").run(Date.now(), deletedPendingId)
     } finally {
       store.close()

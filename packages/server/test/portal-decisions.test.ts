@@ -13,6 +13,15 @@ const APPROVAL_BODY = [
   "PLAN-AAAAAA STEP-BBBBBB",
 ].join("\n")
 
+// Same plan/step as APPROVAL_BODY (dedupe target) but an independent request:
+// distinct requester/title/doc so it coexists instead of auto-superseding.
+const SECOND_APPROVAL_BODY = [
+  "1. 제목: [승인 요청] 새 문서 발행 (추가 접수분)",
+  "2. 요약: 테스트 요약입니다",
+  "3. 문서: https://docs.example.test/d/abc123-second",
+  "PLAN-AAAAAA STEP-BBBBBB",
+].join("\n")
+
 describe("Portal unified decisions (/api/portal/decisions)", () => {
   const TEST_SECRET = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
   const READ_HEADERS = {
@@ -118,7 +127,7 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
   it("dedupes by explicit linkage id (same plan/step twice -> one item)", async () => {
     const store = new MessengerStore(path.join(tempRoot, "data-company", "messenger", "messenger.db"))
     try {
-      secondApprovalMessageId = store.createMessage("업무-요청", { id: "boss", kind: "human" }, `${APPROVAL_BODY}\n추가 설명`).id
+      secondApprovalMessageId = store.createMessage("업무-요청", { id: "boss2", kind: "human" }, `${SECOND_APPROVAL_BODY}\n추가 설명`).id
     } finally {
       store.close()
     }
