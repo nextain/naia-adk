@@ -146,26 +146,6 @@ export function DecisionFullDetailSheet({ item, approvalCode, busy, onClose, onR
           )}
           <button
             type="button"
-            data-testid={`decision-full-copy-id-${item.id}`}
-            title={t("dec.copyId")}
-            aria-label={`${t("dec.copyId")}: ${displayId}`}
-            onClick={() => void handleCopyId()}
-            className="inline-flex shrink-0 items-center gap-1 rounded border border-neutral-700 bg-neutral-800 px-1.5 py-0.5 text-[0.6875rem] font-medium text-neutral-200 hover:bg-neutral-700 hover:text-white"
-          >
-            {idCopied ? (
-              <>
-                <Check className="h-3 w-3 text-emerald-400" />
-                <span>{t("common.copied")} ✓</span>
-              </>
-            ) : (
-              <>
-                <Copy className="h-3 w-3" />
-                <span>{displayId}</span>
-              </>
-            )}
-          </button>
-          <button
-            type="button"
             data-testid={`decision-full-close-${item.id}`}
             onClick={onClose}
             aria-label={t("common.close")}
@@ -254,26 +234,59 @@ export function DecisionFullDetailSheet({ item, approvalCode, busy, onClose, onR
           </div>
         )}
         <div className="flex flex-wrap items-center gap-2 border-t border-neutral-800 p-3">
-          {approvalCode && (
-            <button
-              type="button"
-              data-testid={`decision-full-copy-code-${item.id}`}
-              onClick={() => void handleCopyCode()}
-              className="inline-flex items-center gap-1 rounded border border-neutral-700 bg-neutral-800 px-2 py-1 text-[0.6875rem] font-medium text-neutral-200 hover:bg-neutral-700 hover:text-white"
-            >
-              {copied ? (
+          {(approvalCode || displayId) &&
+            (() => {
+              const primaryCode = approvalCode ?? displayId
+              const showSecondaryId = Boolean(
+                approvalCode && displayId && displayId.trim() !== approvalCode.trim(),
+              )
+              return (
                 <>
-                  <Check className="h-3 w-3 text-emerald-400" />
-                  <span>{t("common.copied")} ✓</span>
+                  <button
+                    type="button"
+                    data-testid={approvalCode ? `decision-full-copy-code-${item.id}` : `decision-full-copy-id-${item.id}`}
+                    title={approvalCode ? approvalCode : `${t("dec.copyId")}: ${displayId}`}
+                    aria-label={approvalCode ? `${t("dec.copyId")}: ${approvalCode}` : `${t("dec.copyId")}: ${displayId}`}
+                    onClick={() => void (approvalCode ? handleCopyCode() : handleCopyId())}
+                    className="inline-flex items-center gap-1 rounded border border-amber-800/60 bg-amber-950/40 px-2 py-1 text-[0.6875rem] font-medium text-amber-200 hover:bg-amber-900/50"
+                  >
+                    {(approvalCode ? copied : idCopied) ? (
+                      <>
+                        <Check className="h-3 w-3 text-emerald-400" />
+                        <span>{t("common.copied")} ✓</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3 w-3" />
+                        <span className="font-mono">{primaryCode}</span>
+                      </>
+                    )}
+                  </button>
+                  {showSecondaryId && (
+                    <button
+                      type="button"
+                      data-testid={`decision-full-copy-id-${item.id}`}
+                      title={t("dec.copyId")}
+                      aria-label={`${t("dec.copyId")}: ${displayId}`}
+                      onClick={() => void handleCopyId()}
+                      className="inline-flex items-center gap-1 rounded border border-neutral-700 bg-neutral-800 px-2 py-1 text-[0.6875rem] font-medium text-neutral-200 hover:bg-neutral-700 hover:text-white"
+                    >
+                      {idCopied ? (
+                        <>
+                          <Check className="h-3 w-3 text-emerald-400" />
+                          <span>{t("common.copied")} ✓</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" />
+                          <span>{displayId}</span>
+                        </>
+                      )}
+                    </button>
+                  )}
                 </>
-              ) : (
-                <>
-                  <Copy className="h-3 w-3" />
-                  <span>{approvalCode}</span>
-                </>
-              )}
-            </button>
-          )}
+              )
+            })()}
           {isPending ? (
             <span className="ml-auto flex flex-wrap items-center gap-1.5">
               <button

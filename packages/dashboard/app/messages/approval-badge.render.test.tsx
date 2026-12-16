@@ -65,10 +65,24 @@ describe("UX bundle section 3: approval badge opens DecisionsDrawer directly", (
     assert.ok(!toggle.includes("messenger-approval-badge-btn"), "badge button must be separate from the toggle")
   })
 
-  it("zero pending hides the badge button but keeps the workspace toggle", () => {
+  it("zero pending still renders the 1-click ShieldCheck button (neutral) and keeps the workspace toggle", () => {
     const html = renderThread(0, () => {})
-    assert.ok(!html.includes('data-testid="messenger-approval-badge-btn"'), "no badge button at zero")
+    assert.ok(html.includes('data-testid="messenger-approval-badge-btn"'), "1-click approval button must ALWAYS render, even at zero")
     assert.ok(html.includes('data-testid="workspace-drawer-toggle"'), "workspace toggle stays")
+    const btn = html.match(/<button[^>]*data-testid="messenger-approval-badge-btn"[^>]*>[\s\S]*?<\/button>/)?.[0] ?? ""
+    assert.ok(btn.includes("<svg"), "ShieldCheck icon must render inside the 1-click button")
+    assert.ok(btn.includes("border-neutral-800"), "zero pending must render the neutral button")
+    assert.ok(!btn.includes(">0<"), "zero count must not render count clutter")
+  })
+
+  it("pending button is amber with ShieldCheck + count and opens DecisionsDrawer directly", () => {
+    const html = renderThread(3, () => {})
+    const btn = html.match(/<button[^>]*data-testid="messenger-approval-badge-btn"[^>]*>[\s\S]*?<\/button>/)?.[0] ?? ""
+    assert.ok(btn.length > 0, "badge button must render")
+    assert.ok(btn.includes("<svg"), "ShieldCheck icon must render")
+    assert.ok(btn.includes("border-amber-600/70"), "pending button must be amber highlighted")
+    assert.ok(btn.includes(">3<"), "pending count must render")
+    assert.ok(btn.includes("h-7"), "button must be full-height to match the WorkspaceDrawer toggle")
   })
 
   it("MessengerView wires badge buttons to setDecisionsPopupOpen and keeps mobile sidebar toggle for docs", () => {

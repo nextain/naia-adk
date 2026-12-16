@@ -21,7 +21,7 @@ import {
   type FontSizeStep,
   type ThemePreference,
 } from "../theme-prefs"
-import { AlertTriangle, ArrowDown, AtSign, Bell, BellOff, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, Hash, Lock, MessageSquarePlus, MoreHorizontal, PanelRight, Pin, Plus, Search, Settings, Smile, Upload, User, Users, X } from "lucide-react"
+import { AlertTriangle, ArrowDown, AtSign, Bell, BellOff, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, Hash, Lock, MessageSquarePlus, MoreHorizontal, PanelRight, Pin, Plus, Search, Settings, ShieldCheck, Smile, Upload, User, Users, X } from "lucide-react"
 import {
   MESSENGER_NOTIFICATION_TAG,
   NOTIFY_OPT_IN_STORAGE_KEY,
@@ -1421,16 +1421,23 @@ export function ThreadMainView({
                 <ChevronRight className="w-3.5 h-3.5 shrink-0" />
               </button>
             )}
-            {pendingDecisionsCount > 0 && onOpenDecisionsPopup && (
+            {onOpenDecisionsPopup && (
               <button
                 type="button"
                 data-testid="messenger-approval-badge-btn"
                 aria-label={t("nav.reviewTitle")}
                 title={t("nav.reviewTitle")}
                 onClick={onOpenDecisionsPopup}
-                className="inline-flex min-w-[16px] h-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[0.625rem] font-bold leading-none text-neutral-950 hover:bg-amber-400"
+                className={`inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border h-7 px-2 text-xs font-medium transition-colors ${
+                  pendingDecisionsCount > 0
+                    ? "border-amber-600/70 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30"
+                    : "border-neutral-800 text-neutral-300 hover:bg-neutral-900 hover:text-white"
+                }`}
               >
-                {pendingDecisionsCount}
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                {pendingDecisionsCount > 0 && (
+                  <span className="font-bold tabular-nums">{pendingDecisionsCount}</span>
+                )}
               </button>
             )}
             {onToggleWorkspace && (
@@ -3680,18 +3687,23 @@ export function MessengerView({
               />
             </button>
             <div data-testid="messenger-sidebar-actions" className="flex items-center gap-1 shrink-0">
-              {pendingDecisionsCount > 0 && (
-                <button
-                  type="button"
-                  data-testid="mobile-sidebar-approval-badge-btn"
-                  title={t("nav.reviewTitle")}
-                  aria-label={t("nav.reviewTitle")}
-                  onClick={() => setDecisionsPopupOpen(true)}
-                  className="sm:hidden min-w-[28px] h-7 inline-flex items-center justify-center rounded-md border border-amber-700/70 bg-amber-950/60 px-1.5 text-[0.625rem] font-bold text-amber-300 hover:bg-amber-900/60 hover:text-amber-200 transition-colors"
-                >
-                  {pendingDecisionsCount}
-                </button>
-              )}
+              <button
+                type="button"
+                data-testid="mobile-sidebar-approval-badge-btn"
+                title={t("nav.reviewTitle")}
+                aria-label={t("nav.reviewTitle")}
+                onClick={() => setDecisionsPopupOpen(true)}
+                className={`sm:hidden h-7 inline-flex items-center justify-center gap-1 rounded-md border px-1.5 text-xs font-medium transition-colors ${
+                  pendingDecisionsCount > 0
+                    ? "border-amber-600/70 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30"
+                    : "border-neutral-800 text-neutral-300 hover:bg-neutral-900 hover:text-white"
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                {pendingDecisionsCount > 0 && (
+                  <span className="font-bold tabular-nums">{pendingDecisionsCount}</span>
+                )}
+              </button>
               <button
                 type="button"
                 data-testid="mobile-sidebar-workspace-btn"
@@ -4273,18 +4285,23 @@ export function MessengerView({
                   <ChevronRight className="w-3.5 h-3.5 shrink-0" />
                 </button>
               )}
-              {pendingDecisionsCount > 0 && (
-                <button
-                  type="button"
-                  data-testid="messenger-approval-badge-btn"
-                  aria-label={t("nav.reviewTitle")}
-                  title={t("nav.reviewTitle")}
-                  onClick={() => setDecisionsPopupOpen(true)}
-                  className="inline-flex min-w-[16px] h-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[0.625rem] font-bold leading-none text-neutral-950 hover:bg-amber-400"
-                >
-                  {pendingDecisionsCount}
-                </button>
-              )}
+              <button
+                type="button"
+                data-testid="messenger-approval-badge-btn"
+                aria-label={t("nav.reviewTitle")}
+                title={t("nav.reviewTitle")}
+                onClick={() => setDecisionsPopupOpen(true)}
+                className={`inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border h-7 px-2 text-xs font-medium transition-colors ${
+                  pendingDecisionsCount > 0
+                    ? "border-amber-600/70 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30"
+                    : "border-neutral-800 text-neutral-300 hover:bg-neutral-900 hover:text-white"
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                {pendingDecisionsCount > 0 && (
+                  <span className="font-bold tabular-nums">{pendingDecisionsCount}</span>
+                )}
+              </button>
               <button
                 type="button"
                 data-testid="workspace-drawer-toggle"

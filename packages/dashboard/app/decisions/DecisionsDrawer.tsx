@@ -237,49 +237,58 @@ function DecisionRow({
       )}
       {(approvalCode || displayId) && (
         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-          <code className="rounded border border-amber-800/60 bg-amber-950/40 px-1.5 py-0.5 font-mono text-[0.6875rem] text-amber-200">
-            {approvalCode ?? displayId}
-          </code>
-          {approvalCode && (
-            <button
-              type="button"
-              data-testid={`decision-copy-code-${item.id}`}
-              onClick={() => void handleCopyCode()}
-              className="inline-flex items-center gap-1 rounded border border-neutral-700 bg-neutral-800 px-1.5 py-0.5 text-[0.6875rem] font-medium text-neutral-200 hover:bg-neutral-700 hover:text-white"
-            >
-              {copied ? (
-                <>
-                  <Check className="h-3 w-3 text-emerald-400" />
-                  <span>{t("common.copied")} ✓</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3 w-3" />
-                  <span>{approvalCode}</span>
-                </>
-              )}
-            </button>
-          )}
-          <button
-            type="button"
-            data-testid={`decision-copy-id-${item.id}`}
-            title={t("dec.copyId")}
-            aria-label={`${t("dec.copyId")}: ${displayId}`}
-            onClick={() => void handleCopyId()}
-            className="inline-flex items-center gap-1 rounded border border-neutral-700 bg-neutral-800 px-1.5 py-0.5 text-[0.6875rem] font-medium text-neutral-200 hover:bg-neutral-700 hover:text-white"
-          >
-            {idCopied ? (
+          {(() => {
+            const primaryCode = approvalCode ?? displayId
+            const showSecondaryId = Boolean(
+              approvalCode && displayId && displayId.trim() !== approvalCode.trim(),
+            )
+            return (
               <>
-                <Check className="h-3 w-3 text-emerald-400" />
-                <span>{t("common.copied")} ✓</span>
+                <button
+                  type="button"
+                  data-testid={approvalCode ? `decision-copy-code-${item.id}` : `decision-copy-id-${item.id}`}
+                  title={approvalCode ? approvalCode : `${t("dec.copyId")}: ${displayId}`}
+                  aria-label={approvalCode ? `${t("dec.copyId")}: ${approvalCode}` : `${t("dec.copyId")}: ${displayId}`}
+                  onClick={() => void (approvalCode ? handleCopyCode() : handleCopyId())}
+                  className="inline-flex items-center gap-1 rounded border border-amber-800/60 bg-amber-950/40 px-1.5 py-0.5 text-[0.6875rem] font-medium text-amber-200 hover:bg-amber-900/50"
+                >
+                  {(approvalCode ? copied : idCopied) ? (
+                    <>
+                      <Check className="h-3 w-3 text-emerald-400" />
+                      <span>{t("common.copied")} ✓</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3" />
+                      <span className="font-mono">{primaryCode}</span>
+                    </>
+                  )}
+                </button>
+                {showSecondaryId && (
+                  <button
+                    type="button"
+                    data-testid={`decision-copy-id-${item.id}`}
+                    title={t("dec.copyId")}
+                    aria-label={`${t("dec.copyId")}: ${displayId}`}
+                    onClick={() => void handleCopyId()}
+                    className="inline-flex items-center gap-1 rounded border border-neutral-700 bg-neutral-800 px-1.5 py-0.5 text-[0.6875rem] font-medium text-neutral-200 hover:bg-neutral-700 hover:text-white"
+                  >
+                    {idCopied ? (
+                      <>
+                        <Check className="h-3 w-3 text-emerald-400" />
+                        <span>{t("common.copied")} ✓</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3 w-3" />
+                        <span>{displayId}</span>
+                      </>
+                    )}
+                  </button>
+                )}
               </>
-            ) : (
-              <>
-                <Copy className="h-3 w-3" />
-                <span>{displayId}</span>
-              </>
-            )}
-          </button>
+            )
+          })()}
         </div>
       )}
       <div className="flex flex-wrap items-center gap-2 pt-0.5">

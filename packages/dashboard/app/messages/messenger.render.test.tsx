@@ -3772,7 +3772,7 @@ describe("Assistant DM top section & WorkspaceDrawer personal schedule", () => {
 })
 
 describe("Workspace approval badge, popup button, icon-only controls, compact logo, and root redirect", () => {
-  it("shows independent messenger-approval-badge-btn (docs flash free) only when pendingDecisionsCount > 0", () => {
+  it("shows always-visible 1-click ShieldCheck approval buttons (amber when pending, neutral at zero)", () => {
     const htmlWithPending = renderToStaticMarkup(
       <I18nProvider initialLocale="ko">
         <MessengerView
@@ -3786,8 +3786,12 @@ describe("Workspace approval badge, popup button, icon-only controls, compact lo
     )
     assert.match(htmlWithPending, /data-testid="workspace-drawer-toggle"/)
     assert.match(htmlWithPending, /data-testid="messenger-approval-badge-btn"/)
-    assert.match(htmlWithPending, /data-testid="messenger-approval-badge-btn"[^>]*>3<\/button>/)
     assert.match(htmlWithPending, /data-testid="mobile-sidebar-approval-badge-btn"/)
+    const pendingBtn = htmlWithPending.match(/<button[^>]*data-testid="messenger-approval-badge-btn"[^>]*>[\s\S]*?<\/button>/)?.[0] ?? ""
+    assert.match(pendingBtn, /border-amber-600\/70/, "pending button must be amber highlighted")
+    assert.match(pendingBtn, /<svg/, "ShieldCheck icon must render")
+    assert.match(pendingBtn, />3</, "pending count must render")
+    assert.match(pendingBtn, /h-7/, "button must be full-height like the WorkspaceDrawer toggle")
     const toggle = htmlWithPending.match(/<button[^>]*data-testid="workspace-drawer-toggle"[^>]*>[\s\S]*?<\/button>/)?.[0] ?? ""
     assert.doesNotMatch(toggle, /workspace-toggle-approval-badge/, "workspace toggle must not carry the approval badge")
     const sidebarBtn = htmlWithPending.match(/<button[^>]*data-testid="mobile-sidebar-workspace-btn"[^>]*>[\s\S]*?<\/button>/)?.[0] ?? ""
@@ -3805,16 +3809,20 @@ describe("Workspace approval badge, popup button, icon-only controls, compact lo
       </I18nProvider>,
     )
     assert.match(htmlWithZero, /data-testid="workspace-drawer-toggle"/)
-    assert.doesNotMatch(
+    assert.match(
       htmlWithZero,
       /data-testid="messenger-approval-badge-btn"/,
-      "messenger-approval-badge-btn must not render when pendingDecisionsCount is 0",
+      "messenger-approval-badge-btn must ALWAYS render, even when pendingDecisionsCount is 0",
     )
-    assert.doesNotMatch(
+    assert.match(
       htmlWithZero,
       /data-testid="mobile-sidebar-approval-badge-btn"/,
-      "mobile-sidebar-approval-badge-btn must not render when pendingDecisionsCount is 0",
+      "mobile-sidebar-approval-badge-btn must ALWAYS render, even when pendingDecisionsCount is 0",
     )
+    const zeroBtn = htmlWithZero.match(/<button[^>]*data-testid="messenger-approval-badge-btn"[^>]*>[\s\S]*?<\/button>/)?.[0] ?? ""
+    assert.match(zeroBtn, /<svg/, "ShieldCheck icon must render at zero")
+    assert.match(zeroBtn, /border-neutral-800/, "zero button must be neutral")
+    assert.doesNotMatch(zeroBtn, />0</, "zero count must not render count clutter")
   })
 
   it("renders workspace-approval-popup-btn in open WorkspaceDrawer header with icon-only tabs and wires DecisionsDrawer popup", async () => {

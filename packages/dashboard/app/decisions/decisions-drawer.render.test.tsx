@@ -284,12 +284,14 @@ describe("단일 앰버 결재/확인 배지 + 오른쪽 퀵 서랍", () => {
     assert.equal(extractDecisionApprovalCode(unifiedSnapshot.pending[1]!), "PLAN-AAAAAA STEP-BBBBBB")
     const html = renderToStaticMarkup(<DecisionsDrawer open={true} onClose={() => {}} initialSnapshot={unifiedSnapshot} />)
     assert.ok(html.includes('data-testid="decision-copy-code-approval:m-single-1"'))
-    assert.ok(html.includes(">MAIL-B8FBD3</code>"), "single-code <code> must render MAIL-B8FBD3, not DEV-PR190")
-    assert.ok(!html.includes(">DEV-PR190</code>"), "incidental title/summary token must not shadow decisionId")
+    assert.ok(html.includes(">MAIL-B8FBD3</span>"), "single-code amber pill must render MAIL-B8FBD3, not DEV-PR190")
+    assert.ok(!html.includes('data-testid="decision-copy-id-approval:m-single-1"'), "same code/displayId must render exactly 1 pill, no secondary ID pill")
+    assert.ok(!html.includes(">DEV-PR190</span>"), "incidental title/summary token must not shadow decisionId")
     assert.ok(!html.includes("MAIL-B8FBD3/"))
     assert.ok(html.includes('data-testid="decision-copy-code-approval:m-pair-1"'))
-    assert.ok(html.includes(">PLAN-AAAAAA STEP-BBBBBB</code>"), "pair <code> must render full PLAN/STEP pair, not truncated PLAN-AAAAAA")
-    assert.ok(!html.includes(">PLAN-AAAAAA</code>"), "pair <code> must not be truncated to PLAN-AAAAAA")
+    assert.ok(!html.includes('data-testid="decision-copy-id-approval:m-pair-1"'), "pair with same code/displayId must render exactly 1 pill")
+    assert.ok(html.includes(">PLAN-AAAAAA STEP-BBBBBB</span>"), "pair pill must render full PLAN/STEP pair, not truncated PLAN-AAAAAA")
+    assert.ok(!html.includes("<code"), "redundant non-clickable <code> tag must be gone")
   })
 
   it("every approval card header shows a prominent unclipped MM/DD HH:mm request timestamp", () => {
@@ -374,6 +376,63 @@ describe("단일 앰버 결재/확인 배지 + 오른쪽 퀵 서랍", () => {
     assert.ok(html.includes('data-testid="decision-copy-code-approval:resubmit"'), "active code copy button must render")
     const copyButtons = html.match(/data-testid="decision-copy-code-/g) ?? []
     assert.equal(copyButtons.length, 1, "exactly one approval copy button must render")
-    assert.ok(html.includes("<span>MAIL-839102</span>"), "active section-4 code must render in copy button")
+    assert.ok(html.includes(">MAIL-839102</span>"), "active section-4 code must render in copy button")
+  })
+
+  it("single amber copy pill when approvalCode === displayId; secondary ID pill ONLY when they differ", () => {
+    const same: DecisionsSnapshot = {
+      pending: [
+        {
+          id: "channel-approval:MAIL-AAAAAA",
+          decisionId: "MAIL-AAAAAA",
+          kind: "approval",
+          status: "pending",
+          title: "같은 코드",
+          detail: "4. 승인 코드: MAIL-AAAAAA",
+          source: "messenger:업무-요청",
+          path: null,
+          url: null,
+          actor: "boss",
+          method: "approval-code",
+          createdAt: "2026-12-07T00:00:00.000Z",
+          updatedAt: "2026-12-07T00:00:00.000Z",
+        },
+      ],
+      history: [],
+      counts: { total: 1, approvals: 1, workWaits: 0, publish: 0 },
+      warnings: [],
+    }
+    const sameHtml = renderToStaticMarkup(<DecisionsDrawer open={true} onClose={() => {}} initialSnapshot={same} />)
+    assert.ok(sameHtml.includes('data-testid="decision-copy-code-channel-approval:MAIL-AAAAAA"'), "primary amber pill must render")
+    assert.ok(!sameHtml.includes('data-testid="decision-copy-id-channel-approval:MAIL-AAAAAA"'), "secondary ID pill must NOT render when identical")
+    assert.ok(!sameHtml.includes("<code"), "no redundant <code> tag")
+    assert.ok(sameHtml.includes("border-amber-800/60"), "primary pill must be amber styled")
+    assert.ok(sameHtml.includes('<span className="font-mono">') || sameHtml.includes('class="font-mono"'), "primary pill code must be mono")
+
+    const different: DecisionsSnapshot = {
+      pending: [
+        {
+          id: "approval:diff-1",
+          decisionId: "resubmit-1211",
+          kind: "approval",
+          status: "pending",
+          title: "다른 코드",
+          detail: "4. 승인 코드:\nMAIL-839102",
+          source: "messenger:업무-요청",
+          path: null,
+          url: null,
+          actor: "boss",
+          method: "approval-code",
+          createdAt: "2026-12-07T00:00:00.000Z",
+          updatedAt: "2026-12-07T00:00:00.000Z",
+        },
+      ],
+      history: [],
+      counts: { total: 1, approvals: 1, workWaits: 0, publish: 0 },
+      warnings: [],
+    }
+    const diffHtml = renderToStaticMarkup(<DecisionsDrawer open={true} onClose={() => {}} initialSnapshot={different} />)
+    assert.ok(diffHtml.includes('data-testid="decision-copy-code-approval:diff-1"'), "primary code pill must render when different")
+    assert.ok(diffHtml.includes('data-testid="decision-copy-id-approval:diff-1"'), "secondary ID pill must render ONLY when different")
   })
 })

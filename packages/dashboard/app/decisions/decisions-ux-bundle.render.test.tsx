@@ -100,20 +100,31 @@ describe("UX bundle section 5: displayDecisionId plus one-tap copy", () => {
     )
   })
 
-  it("card shows the ID copy button and keeps the legacy code copy without same-code duplication", () => {
+  it("card shows a single amber copy pill when approvalCode === displayId (no duplicate ID pill, no <code>)", () => {
     const html = renderToStaticMarkup(
       <I18nProvider initialLocale="ko">
         <DecisionsDrawer open={true} onClose={() => {}} initialSnapshot={snapshotOf([approvalItem()])} />
       </I18nProvider>,
     )
-    assert.ok(html.includes('data-testid="decision-copy-id-approval:m1"'), "ID copy button must render")
+    assert.ok(html.includes('data-testid="decision-copy-code-approval:m1"'), "primary amber code pill must render")
     assert.ok(html.includes("PLAN-AAAAAA STEP-BBBBBB"), "display id text must render")
-    assert.ok(html.includes('data-testid="decision-copy-code-approval:m1"'), "legacy code copy stays")
-    const codeEls = html.match(/<code[^>]*>PLAN-AAAAAA STEP-BBBBBB<\/code>/g) ?? []
-    assert.equal(codeEls.length, 1, "same code must not render on two lines")
+    assert.ok(!html.includes('data-testid="decision-copy-id-approval:m1"'), "secondary ID pill must NOT render when identical")
+    assert.ok(!html.includes("<code"), "redundant <code> tag must be gone")
+    assert.ok(html.includes("border-amber-800/60"), "primary pill must be amber styled")
   })
 
-  it("sheet shows the full-copy-id button", () => {
+  it("card renders secondary ID pill ONLY when displayId !== approvalCode", () => {
+    const diff = approvalItem({ id: "approval:diff-1", decisionId: "resubmit-1211", detail: "4. 승인 코드:\nMAIL-839102", fullDetail: "4. 승인 코드:\nMAIL-839102" })
+    const html = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <DecisionsDrawer open={true} onClose={() => {}} initialSnapshot={snapshotOf([diff])} />
+      </I18nProvider>,
+    )
+    assert.ok(html.includes('data-testid="decision-copy-code-approval:diff-1"'), "primary code pill must render")
+    assert.ok(html.includes('data-testid="decision-copy-id-approval:diff-1"'), "secondary ID pill renders ONLY when different")
+  })
+
+  it("sheet shows a single amber copy pill when identical, secondary ID pill only when different", () => {
     const html = renderToStaticMarkup(
       <I18nProvider initialLocale="ko">
         <DecisionFullDetailSheet
@@ -125,8 +136,22 @@ describe("UX bundle section 5: displayDecisionId plus one-tap copy", () => {
         />
       </I18nProvider>,
     )
-    assert.ok(html.includes('data-testid="decision-full-copy-id-approval:m1"'), "sheet ID copy must render")
-    assert.ok(html.includes('data-testid="decision-full-copy-code-approval:m1"'), "legacy sheet code copy stays")
+    assert.ok(html.includes('data-testid="decision-full-copy-code-approval:m1"'), "sheet primary amber pill must render")
+    assert.ok(!html.includes('data-testid="decision-full-copy-id-approval:m1"'), "sheet secondary ID pill must NOT render when identical")
+    const diffItem = approvalItem({ id: "approval:diff-1", decisionId: "resubmit-1211" })
+    const diffHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <DecisionFullDetailSheet
+          item={diffItem}
+          approvalCode="MAIL-839102"
+          busy={false}
+          onClose={() => {}}
+          onResolve={() => {}}
+        />
+      </I18nProvider>,
+    )
+    assert.ok(diffHtml.includes('data-testid="decision-full-copy-code-approval:diff-1"'), "sheet primary code pill must render when different")
+    assert.ok(diffHtml.includes('data-testid="decision-full-copy-id-approval:diff-1"'), "sheet secondary ID pill renders ONLY when different")
   })
 
   it("client posts comments and withdraws through the new endpoints", async () => {

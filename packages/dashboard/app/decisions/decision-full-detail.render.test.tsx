@@ -76,6 +76,8 @@ describe("승인 전문 시트 (DecisionFullDetailSheet)", () => {
     assert.ok(html.includes('data-testid="decision-full-approve-channel-approval:MAIL-217BBD"'))
     assert.ok(html.includes('data-testid="decision-full-reject-channel-approval:MAIL-217BBD"'))
     assert.ok(html.includes('data-testid="decision-full-copy-code-channel-approval:MAIL-217BBD"'))
+    assert.ok(!html.includes('data-testid="decision-full-copy-id-channel-approval:MAIL-217BBD"'), "identical code/displayId must render exactly 1 pill")
+    assert.ok(!html.includes("<code"), "no redundant <code> tag in sheet")
     assert.ok(html.includes("MAIL-217BBD"))
     assert.ok(html.includes('data-testid="decision-full-close-channel-approval:MAIL-217BBD"'))
     assert.ok(html.includes("요청 전문"))

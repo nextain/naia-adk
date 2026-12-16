@@ -381,4 +381,53 @@ describe("DecisionsPage & DecisionsDrawer invalidated status, approval docLink, 
     )
     assert.ok(html.includes('data-testid="decisions-drawer"'))
   })
+
+  it("renders a single amber copy pill when approvalCode === displayId, ID pill only when different", async () => {
+    const prevFetch = globalThis.fetch
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => sampleSnapshot,
+    })) as unknown as typeof fetch
+    try {
+      const h = createInteractiveHarness()
+      const render = () =>
+        h.renderTree(
+          <SearchParamsContext.Provider value={new URLSearchParams()}>
+            <I18nProvider initialLocale="en">
+              <DecisionsPage />
+            </I18nProvider>
+          </SearchParamsContext.Provider>,
+        )
+      let tree = render()
+      await h.flushEffects()
+      tree = render()
+      const pendingRow = findNode(tree, (n) => n.props?.["data-testid"] === "decision-row-approval:m-pending")
+      assert.ok(pendingRow, "pending approval row rendered")
+      const primary = findNode(pendingRow, (n) => n.props?.["data-testid"] === "decision-copy-code-approval:m-pending")
+      assert.ok(primary, "primary amber code pill must render when approvalCode === displayId")
+      assert.ok(String(primary.props.className ?? "").includes("border-amber-800/60"), "primary pill must be amber styled")
+      assert.equal(
+        findNode(pendingRow, (n) => n.props?.["data-testid"] === "decision-copy-id-approval:m-pending"),
+        null,
+        "secondary ID pill must NOT render when identical",
+      )
+      const historyTab = findNode(tree, (n) => n.props?.["data-testid"] === "decisions-main-tab-history")
+      assert.ok(historyTab)
+      historyTab.props.onClick()
+      tree = render()
+      const invRow = findNode(tree, (n) => n.props?.["data-testid"] === "decision-row-approval:m-inv")
+      assert.ok(invRow, "invalidated history row rendered")
+      const invPrimary = findNode(invRow, (n) => n.props?.["data-testid"] === "decision-copy-code-approval:m-inv")
+      assert.ok(invPrimary, "history approval renders a single primary pill (code from decisionId)")
+      assert.ok(String(invPrimary.props.className ?? "").includes("border-amber-800/60"), "history primary pill must be amber styled")
+      assert.equal(
+        findNode(invRow, (n) => n.props?.["data-testid"] === "decision-copy-id-approval:m-inv"),
+        null,
+        "no secondary ID pill when approvalCode === displayId",
+      )
+    } finally {
+      globalThis.fetch = prevFetch
+    }
+  })
 })

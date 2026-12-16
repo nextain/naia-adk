@@ -78,6 +78,7 @@ function DecisionsRow({
   const [commentOpen, setCommentOpen] = useState(false)
   const [withdrawing, setWithdrawing] = useState(false)
   const [withdrawError, setWithdrawError] = useState<string | null>(null)
+  const [copied, setCopied] = useState(false)
   const [idCopied, setIdCopied] = useState(false)
   const href = decisionHref(item)
   const docLink = item.kind === "approval" || item.kind === "work" ? decisionDocHref(item) : null
@@ -90,6 +91,14 @@ function DecisionsRow({
       ? formatDecisionTimestamp(item.updatedAt)
       : null
   const isPendingApproval = item.kind === "approval" && item.status === "pending"
+  const handleCopyCode = async () => {
+    if (!approvalCode) return
+    const ok = await copyTextToClipboard(approvalCode)
+    if (ok) {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    }
+  }
   const handleCopyId = async () => {
     const ok = await copyTextToClipboard(displayId)
     if (ok) {
@@ -133,26 +142,58 @@ function DecisionsRow({
             {updatedLabel ? ` · ${updatedLabel}` : ""}
           </time>
         )}
-        <button
-          type="button"
-          data-testid={`decision-copy-id-${item.id}`}
-          title={t("dec.copyId")}
-          aria-label={`${t("dec.copyId")}: ${displayId}`}
-          onClick={() => void handleCopyId()}
-          className="inline-flex shrink-0 items-center gap-1 rounded border border-neutral-700 bg-neutral-800 px-1.5 py-0.5 text-[0.6875rem] font-medium text-neutral-200 hover:bg-neutral-700 hover:text-white"
-        >
-          {idCopied ? (
+        {(() => {
+          const primaryCode = approvalCode ?? displayId
+          const showSecondaryId = Boolean(
+            approvalCode && displayId && displayId.trim() !== approvalCode.trim(),
+          )
+          return (
             <>
-              <Check className="h-3 w-3 text-emerald-400" />
-              <span>{t("common.copied")} ✓</span>
+              <button
+                type="button"
+                data-testid={approvalCode ? `decision-copy-code-${item.id}` : `decision-copy-id-${item.id}`}
+                title={approvalCode ? approvalCode : `${t("dec.copyId")}: ${displayId}`}
+                aria-label={approvalCode ? `${t("dec.copyId")}: ${approvalCode}` : `${t("dec.copyId")}: ${displayId}`}
+                onClick={() => void (approvalCode ? handleCopyCode() : handleCopyId())}
+                className="inline-flex shrink-0 items-center gap-1 rounded border border-amber-800/60 bg-amber-950/40 px-1.5 py-0.5 text-[0.6875rem] font-medium text-amber-200 hover:bg-amber-900/50"
+              >
+                {(approvalCode ? copied : idCopied) ? (
+                  <>
+                    <Check className="h-3 w-3 text-emerald-400" />
+                    <span>{t("common.copied")} ✓</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" />
+                    <span className="font-mono">{primaryCode}</span>
+                  </>
+                )}
+              </button>
+              {showSecondaryId && (
+                <button
+                  type="button"
+                  data-testid={`decision-copy-id-${item.id}`}
+                  title={t("dec.copyId")}
+                  aria-label={`${t("dec.copyId")}: ${displayId}`}
+                  onClick={() => void handleCopyId()}
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-neutral-700 bg-neutral-800 px-1.5 py-0.5 text-[0.6875rem] font-medium text-neutral-200 hover:bg-neutral-700 hover:text-white"
+                >
+                  {idCopied ? (
+                    <>
+                      <Check className="h-3 w-3 text-emerald-400" />
+                      <span>{t("common.copied")} ✓</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3" />
+                      <span>{displayId}</span>
+                    </>
+                  )}
+                </button>
+              )}
             </>
-          ) : (
-            <>
-              <Copy className="h-3 w-3" />
-              <span>{displayId}</span>
-            </>
-          )}
-        </button>
+          )
+        })()}
       </div>
       {item.detail && <p className="text-xs text-neutral-400 break-words whitespace-pre-wrap">{item.detail}</p>}
       {item.kind === "approval" && (
