@@ -1,4 +1,4 @@
-import test, { describe } from "node:test"
+import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import os from "node:os"
@@ -157,7 +157,7 @@ describe("ax-preview CLI publish/list/delete round-trip", () => {
     try {
       const env = { ...process.env, AX_AGENT_TOKEN: "test-token", AX_API_BASE: `http://127.0.0.1:${port}` }
       assert.throws(() =>
-        execFileSync("node", [CLI, "publish", "Bad_Slug", __filename], { encoding: "utf8", env, stdio: "pipe" }),
+        execFileSync("node", [CLI, "publish", "Bad_Slug", CLI], { encoding: "utf8", env, stdio: "pipe" }),
       )
     } finally {
       await new Promise((r) => server.close(r))
