@@ -41,7 +41,24 @@ export const VERDICT_PASS = 'PASS';
 export const VERDICT_FAIL = 'FAIL';
 
 export const MAX_DESIGN_ROUNDS_DEFAULT = 3;
-export const ORIGIN_DOC_MAX_BYTES = 20480;
+export const ORIGIN_DOC_MAX_BYTES = 6144;
+
+/** Default `ORIGIN.md` brief cap (bytes); override via `NAIA_ORIGIN_BRIEF_MAX_BYTES`. */
+export function originBriefMaxBytes(env = process.env) {
+  const n = Number(env?.NAIA_ORIGIN_BRIEF_MAX_BYTES);
+  return Number.isFinite(n) && n > 0 ? Math.trunc(n) : ORIGIN_DOC_MAX_BYTES;
+}
+
+/** Max inline `ORIGIN.md` bytes in a review prompt; override via `NAIA_REVIEW_ORIGIN_MAX_BYTES`. */
+export function reviewOriginMaxBytes(env = process.env) {
+  const n = Number(env?.NAIA_REVIEW_ORIGIN_MAX_BYTES);
+  return Number.isFinite(n) && n > 0 ? Math.trunc(n) : ORIGIN_DOC_MAX_BYTES;
+}
+
+/** Whether review prompts inline `ORIGIN-FULL.md` (`NAIA_REVIEW_INLINE_ORIGIN_FULL=1` only). */
+export function reviewInlineOriginFull(env = process.env) {
+  return String(env?.NAIA_REVIEW_INLINE_ORIGIN_FULL ?? '') === '1';
+}
 export const RECEIPT_KEY_PREFIX = 'rcpt-';
 export const RECEIPT_KEY_HEX_LEN = 24;
 export const ATOMIC_TEMP_MAX_BYTES = 80;
@@ -1372,13 +1389,18 @@ export function buildReviewPrompt({
   };
 
   if (workDir) {
-    const originMd = readCapped(path.join(workDir, 'ORIGIN.md'));
+    const originMd = readCapped(path.join(workDir, 'ORIGIN.md'), reviewOriginMaxBytes());
     if (originMd !== null) {
       lines.push('', '## ORIGIN.md', '', originMd.trimEnd());
     }
-    const originFullMd = readCapped(path.join(workDir, 'ORIGIN-FULL.md'));
-    if (originFullMd !== null) {
-      lines.push('', '## ORIGIN-FULL.md', '', originFullMd.trimEnd());
+    const originFullPath = path.join(workDir, 'ORIGIN-FULL.md');
+    if (reviewInlineOriginFull()) {
+      const originFullMd = readCapped(originFullPath);
+      if (originFullMd !== null) {
+        lines.push('', '## ORIGIN-FULL.md', '', originFullMd.trimEnd());
+      }
+    } else if (fs.existsSync(originFullPath)) {
+      lines.push('', `Full channel history on disk: ${originFullPath}`);
     }
     if (mode === 'standard') {
       const resultMd = readCapped(path.join(workDir, 'RESULT.md'));

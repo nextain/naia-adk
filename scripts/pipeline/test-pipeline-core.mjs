@@ -824,17 +824,47 @@ test('blind review mode withholds RESULT.md while standard mode includes it (uni
   fs.writeFileSync(path.join(workDir, 'RESULT.md'), `result: done\n\n${builderSentinel}\n`);
 
   // 2. Unit check on buildReviewPrompt: blind withholds RESULT.md; standard includes it.
+  // Quota diet: ORIGIN-FULL.md is NOT inlined by default (on-disk reference only).
   const blindPrompt = buildReviewPrompt({ workDir, slug: 's1', gen: 1, round: 1, attempt: 1, reviewMode: 'blind' });
   assert.match(blindPrompt, /Review mode: BLIND \(builder RESULT\.md intentionally withheld; judge solely from ORIGIN, diff, and raw test evidence\)/);
   assert.match(blindPrompt, /ORIGIN_SPEC_SENTINEL/);
-  assert.match(blindPrompt, /ORIGIN_FULL_SENTINEL/);
   assert.match(blindPrompt, /RAW_TEST_LOG_SENTINEL/);
   assert.equal(blindPrompt.includes(builderSentinel), false, 'blind mode MUST withhold RESULT.md content');
+  assert.equal(blindPrompt.includes('ORIGIN_FULL_SENTINEL'), false, 'default prompt MUST NOT inline ORIGIN-FULL.md');
+  assert.match(blindPrompt, /Full channel history on disk: .*ORIGIN-FULL\.md/);
 
   const stdPrompt = buildReviewPrompt({ workDir, slug: 's1', gen: 1, round: 1, attempt: 1, reviewMode: 'standard' });
   assert.match(stdPrompt, /Review mode: STANDARD/);
   assert.match(stdPrompt, /ORIGIN_SPEC_SENTINEL/);
   assert.equal(stdPrompt.includes(builderSentinel), true, 'standard mode MUST include RESULT.md content');
+  assert.equal(stdPrompt.includes('ORIGIN_FULL_SENTINEL'), false, 'default prompt MUST NOT inline ORIGIN-FULL.md');
+  assert.match(stdPrompt, /Full channel history on disk: .*ORIGIN-FULL\.md/);
+
+  // 2b. Opt-in NAIA_REVIEW_INLINE_ORIGIN_FULL=1 restores full inline context.
+  process.env.NAIA_REVIEW_INLINE_ORIGIN_FULL = '1';
+  try {
+    const inlineBlind = buildReviewPrompt({ workDir, slug: 's1', gen: 1, round: 1, attempt: 1, reviewMode: 'blind' });
+    assert.match(inlineBlind, /ORIGIN_FULL_SENTINEL/);
+    assert.equal(inlineBlind.includes('Full channel history on disk:'), false);
+    const inlineStd = buildReviewPrompt({ workDir, slug: 's1', gen: 1, round: 1, attempt: 1, reviewMode: 'standard' });
+    assert.match(inlineStd, /ORIGIN_FULL_SENTINEL/);
+  } finally {
+    delete process.env.NAIA_REVIEW_INLINE_ORIGIN_FULL;
+  }
+
+  // 2c. Inline ORIGIN.md is capped at 6144 bytes by default (env override respected).
+  const bigOriginDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pipe-bigorigin-'));
+  fs.writeFileSync(path.join(bigOriginDir, 'ORIGIN.md'), `SENTINEL_HEAD\n${'z'.repeat(9000)}\nSENTINEL_TAIL\n`);
+  const cappedPrompt = buildReviewPrompt({ workDir: bigOriginDir, slug: 's1', gen: 1, round: 1, attempt: 1, reviewMode: 'standard' });
+  assert.match(cappedPrompt, /SENTINEL_HEAD/);
+  assert.equal(cappedPrompt.includes('SENTINEL_TAIL'), false, 'ORIGIN.md beyond 6144 bytes MUST be cut');
+  process.env.NAIA_REVIEW_ORIGIN_MAX_BYTES = '20000';
+  try {
+    const widePrompt = buildReviewPrompt({ workDir: bigOriginDir, slug: 's1', gen: 1, round: 1, attempt: 1, reviewMode: 'standard' });
+    assert.match(widePrompt, /SENTINEL_TAIL/);
+  } finally {
+    delete process.env.NAIA_REVIEW_ORIGIN_MAX_BYTES;
+  }
 
   // 3. End-to-end review-spawn.sh: inherits review_mode=blind from meta.json AND supports --blind CLI flag.
   const fakeReviewer = path.join(root, 'fake-reviewer.sh');

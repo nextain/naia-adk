@@ -7,8 +7,10 @@
  *  - saturated thread pagination (`GET /channels/:id/threads/:rootId/messages`,
  *    `limit <= 100`, `before=<oldest_id>` until page returns `< limit`)
  *  - bounded channel backfill (`GET /channels/:id/messages`, ULID cursors
- *    `limit=50&before=<target.id>` and `limit=30&since=<target.id>`)
- *  - long bodies (>20KB preserved in ORIGIN-FULL.md, capped in ORIGIN.md)
+ *    `limit=<older>&before=<target.id>` and `limit=<newer>&since=<target.id>`,
+ *    defaults `older: 10, newer: 10` via `NAIA_ORIGIN_OLDER_LIMIT` /
+ *    `NAIA_ORIGIN_NEWER_LIMIT`)
+ *  - long bodies (>6KB preserved in ORIGIN-FULL.md, capped in ORIGIN.md)
  *  - DM channels (`dm:*`) and `internal` evidence files
  *  - `origin_sha256` fingerprinting
  *
@@ -26,12 +28,24 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { computeOriginSha256, fingerprintInternal, sanitizeData, ORIGIN_DOC_MAX_BYTES } from './pipeline-core.mjs';
+import { computeOriginSha256, fingerprintInternal, sanitizeData, ORIGIN_DOC_MAX_BYTES, originBriefMaxBytes } from './pipeline-core.mjs';
 
 export const MAX_ANCESTOR_HOPS = 20;
 export const THREAD_PAGE_LIMIT = 100;
 export const MAX_API_LIST_LIMIT = 100;
 export const RESUME_ATTEMPTS_MAX = 5;
+export const DEFAULT_CHANNEL_OLDER_LIMIT = 10;
+export const DEFAULT_CHANNEL_NEWER_LIMIT = 10;
+
+/** Bounded channel-backfill window; overrides via `NAIA_ORIGIN_OLDER_LIMIT` / `NAIA_ORIGIN_NEWER_LIMIT`. */
+export function channelBackfillLimits(env = process.env) {
+  const olderRaw = Number(env?.NAIA_ORIGIN_OLDER_LIMIT);
+  const newerRaw = Number(env?.NAIA_ORIGIN_NEWER_LIMIT);
+  return {
+    older: Number.isFinite(olderRaw) && olderRaw > 0 ? Math.min(Math.trunc(olderRaw), MAX_API_LIST_LIMIT) : DEFAULT_CHANNEL_OLDER_LIMIT,
+    newer: Number.isFinite(newerRaw) && newerRaw > 0 ? Math.min(Math.trunc(newerRaw), MAX_API_LIST_LIMIT) : DEFAULT_CHANNEL_NEWER_LIMIT,
+  };
+}
 
 function clampLimit(limit, fallback = THREAD_PAGE_LIMIT) {
   const n = Number(limit);
@@ -129,7 +143,9 @@ export async function paginateThread(
 /**
  * Unified collection: ancestors first, then every implicated thread drained
  * to its cutoff; when no thread root exists, run bounded channel backfill
- * using ULID cursors (`limit=50&before=<target.id>` and `limit=30&since=<target.id>`).
+ * using ULID cursors (`limit=<older>&before=<target.id>` and
+ * `limit=<newer>&since=<target.id>`, defaults `10`/`10` via
+ * `NAIA_ORIGIN_OLDER_LIMIT` / `NAIA_ORIGIN_NEWER_LIMIT`).
  * Throws `ORIGIN_INCOMPLETE_HISTORY` when resume state is not exhausted
  * within the attempt budget.
  */
@@ -167,8 +183,9 @@ export async function collectOriginContext(
     const channelId = target?.channel_id ?? target?.channelId ?? null;
     const targetId = msgIdOf(target);
     if (channelId != null && targetId) {
-      const older = await listChannelMessages({ channelId, limit: 50, before: targetId });
-      const newer = await listChannelMessages({ channelId, limit: 30, since: targetId });
+      const { older: olderLimit, newer: newerLimit } = channelBackfillLimits();
+      const older = await listChannelMessages({ channelId, limit: olderLimit, before: targetId });
+      const newer = await listChannelMessages({ channelId, limit: newerLimit, since: targetId });
       for (const m of [...(older?.messages ?? []), ...(newer?.messages ?? [])]) {
         const id = msgIdOf(m);
         if (id && !byId.has(id)) byId.set(id, m);
@@ -212,7 +229,7 @@ export function renderOriginFull(messages) {
   return lines.join('\n');
 }
 
-/** Summarize ORIGIN-FULL down to the <= 20,480-byte ORIGIN.md brief. */
+/** Summarize ORIGIN-FULL down to the <= 6,144-byte ORIGIN.md brief (quota diet). */
 export function renderOriginBrief(fullDoc, { maxBytes = ORIGIN_DOC_MAX_BYTES } = {}) {
   const buf = Buffer.from(fullDoc, 'utf8');
   if (buf.length <= maxBytes) return fullDoc;
@@ -305,7 +322,7 @@ export function writeOriginArtifacts({
   fs.mkdirSync(outDir, { recursive: true });
   const fullDoc = renderOriginFull(messages);
   const sanitizedFull = sanitizeData(fullDoc, extraSecrets);
-  const sanitizedBrief = sanitizeData(renderOriginBrief(fullDoc), extraSecrets);
+  const sanitizedBrief = sanitizeData(renderOriginBrief(fullDoc, { maxBytes: originBriefMaxBytes() }), extraSecrets);
   const internalFp = kind === 'internal' && internalBasis ? fingerprintInternal(internalBasis) : null;
   const originSha256 = internalFp ? internalFp.origin_sha256 : computeOriginSha256(sanitizedFull);
   fs.writeFileSync(path.join(outDir, 'ORIGIN-FULL.md'), sanitizedFull);

@@ -8,6 +8,12 @@
 # Only a non-429 `exit 0` `w` proceeds to r1/r2 review rounds (via review-spawn.sh
 # and pipeline-core.mjs); the final verdict is written atomically to
 # `$W/.review-chain.done` and any failure propagates non-zero exit.
+#
+# With `NAIA_ECONOMY_MODE=1`, a clean small r1 PASS skips r2: when
+# `NAIA_REVIEW_UPGRADED != 1`, stage is impl|fix, UI unchanged, r1 has
+# 0 blockers, and the git diff is `<= NAIA_ECONOMY_MAX_LINES` (default 250),
+# the canonical schema-2 shared PASS receipt is published from r1 and
+# `$W/.review-chain.done` records `r2_skipped: true, economy_mode: true`.
 set -euo pipefail
 SCRIPT_FILE="$(realpath -e "${BASH_SOURCE[0]}")"
 SCRIPT_DIR="$(dirname "$SCRIPT_FILE")"
@@ -240,6 +246,77 @@ if [[ "$R1_VERDICT" != "PASS" ]]; then
   write_review_fail_marker "r1" "review_verdict_fail" "$R1_DIR"
   echo "result: failed stage=r1 verdict=$R1_VERDICT"
   exit 1
+fi
+
+# Economy mode (NAIA_ECONOMY_MODE=1): skip r2 on a clean, small r1 PASS.
+# ALL conditions must hold; anything missing or uncertain falls through to
+# the normal r2 below (fail-closed).
+if [[ "${NAIA_ECONOMY_MODE:-0}" == "1" ]]; then
+  ECONOMY_MAX_LINES="${NAIA_ECONOMY_MAX_LINES:-250}"
+  ECONOMY_ELIGIBLE=0
+  if [[ "${NAIA_REVIEW_UPGRADED:-0}" != "1" ]] \
+    && [[ "$STAGE" == "impl" || "$STAGE" == "fix" ]] \
+    && [[ "$UI_CHANGED" != "true" && "$UI_CHANGED" != "1" ]]; then
+    ECONOMY_BLOCKERS="unknown"
+    if [[ -f "$R1_DIR/.r1-findings.json" ]]; then
+      ECONOMY_BLOCKERS="$(R1F="$R1_DIR/.r1-findings.json" node -e '
+        const fs = require("fs");
+        try {
+          const j = JSON.parse(fs.readFileSync(process.env.R1F, "utf8"));
+          const b = Array.isArray(j.blockers) ? j.blockers : (Array.isArray(j.r1_blockers) ? j.r1_blockers : null);
+          process.stdout.write(b === null ? "unknown" : String(b.length));
+        } catch { process.stdout.write("unknown"); }
+      ' 2>/dev/null || echo "unknown")"
+    fi
+    if [[ "$ECONOMY_BLOCKERS" == "0" ]] \
+      && [[ -n "${REPO_DIR:-}" && -n "${BASE_REF:-}" && -d "$REPO_DIR/.git" ]] \
+      && [[ -n "${ROLE:-}" && -n "${CARD_ID:-}" && -n "${CARD_ATTEMPT_ID:-}" && -n "${LEDGER_DIR:-}" ]]; then
+      if ECON_DIFF="$(git -C "$REPO_DIR" diff --numstat "${BASE_REF}..HEAD" 2>/dev/null)"; then
+        ECONOMY_LINES="$(printf '%s' "$ECON_DIFF" | awk '{a+=$1; b+=$2} END {print (a+b)+0}')"
+        if [[ "$ECONOMY_LINES" =~ ^[0-9]+$ ]] && [[ "$ECONOMY_LINES" -le "$ECONOMY_MAX_LINES" ]]; then
+          ECONOMY_ELIGIBLE=1
+        fi
+      fi
+    fi
+  fi
+  if [[ "$ECONOMY_ELIGIBLE" == "1" ]]; then
+    ECON_ORIGIN_SHA="${NAIA_ORIGIN_SHA:-}"
+    if [[ -z "$ECON_ORIGIN_SHA" && -f "$W/.origin-verified.json" ]]; then
+      ECON_ORIGIN_SHA="$(ORIGIN_V="$W/.origin-verified.json" node -e 'const fs=require("fs");try{const o=JSON.parse(fs.readFileSync(process.env.ORIGIN_V,"utf8"));process.stdout.write(String(o.origin_sha256||""));}catch{}')"
+    fi
+    ECON_ORIGIN_SHA="${ECON_ORIGIN_SHA:-unknown}"
+    ECON_REVIEWED_SHA="${NAIA_REVIEWED_SHA:-$GEN}"
+    if node "$SCRIPT_DIR/pipeline-core.mjs" write-receipt \
+      --ledger-dir "$LEDGER_DIR" \
+      --role "$ROLE" \
+      --card-id "$CARD_ID" \
+      --attempt-id "$CARD_ATTEMPT_ID" \
+      --work-dir "$W" \
+      --reviewed-sha "$ECON_REVIEWED_SHA" \
+      --origin-sha256 "$ECON_ORIGIN_SHA" \
+      --scope-mode "${NAIA_SCOPE_MODE:-full}" \
+      --verdict PASS >/dev/null; then
+      ECON_TMP="$W/.review-chain.done.tmp.$$"
+      C_ATT="$ATTEMPT" C_R1="$R1_DIR" C_NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)" node -e '
+        const fs = require("fs");
+        const obj = {
+          schema: 2,
+          attempt_id: process.env.C_ATT,
+          r1_dir: process.env.C_R1,
+          r2_dir: null,
+          r2_skipped: true,
+          economy_mode: true,
+          verdict: "PASS",
+          done_at: process.env.C_NOW,
+        };
+        fs.writeFileSync(process.argv[1], JSON.stringify(obj, null, 2) + "\n");
+      ' "$ECON_TMP"
+      mv -f "$ECON_TMP" "$W/.review-chain.done"
+      echo "result: done verdict=PASS economy_r2_skipped=1"
+      exit 0
+    fi
+    # Receipt publish failed: fall through to normal r2 (fail-closed).
+  fi
 fi
 
 R2_EXTRA=()

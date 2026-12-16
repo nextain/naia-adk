@@ -13,6 +13,11 @@
 # dependencies (`check-deps` + `snapshot-freeze`) for `stage: impl`, registers
 # the canonical `/work` ledger card (failing closed on error), and publishes
 # `inbox-v2/wait-v2/<work_id>.json` atomically.
+#
+# With `NAIA_PREFLIGHT_GUARD=1`, impl|fix briefs are rejected BEFORE any work
+# state exists when the git `repo_dir` is dirty (`dirty_workspace_preflight`,
+# bypass via `NAIA_ALLOW_DIRTY_ENQUEUE=1`) or when `ui_changed=true` lacks
+# `browser_ut=true` with evidence (`browser_ut_preflight_missing`).
 set -euo pipefail
 SCRIPT_FILE="$(realpath -e "${BASH_SOURCE[0]}")"
 SCRIPT_DIR="$(dirname "$SCRIPT_FILE")"
@@ -152,12 +157,40 @@ DESIGN_DIR_HDR="$(read_field design_dir)"
 DEPENDS_ON="$(read_field depends_on)"
 BASIS_HDR="$(read_field basis)"
 CREATED_AT_HDR="$(read_field created_at_hdr)"
+REPO_DIR_HDR="$(read_field repo_dir)"
+BASE_REF_HDR="$(read_field base_ref)"
+UI_CHANGED_HDR="$(read_field ui_changed)"
+BROWSER_UT_HDR="$(read_field browser_ut)"
+BROWSER_UT_EVIDENCE_HDR="$(read_field browser_ut_evidence)"
 
 [[ -n "$ROLE" && -n "$CARD" ]] || reject "missing header: role and card_id are required"
 [[ "$ROLE" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || reject "invalid header: role must start with alphanumeric and contain only letters, digits, underscore, or hyphen"
 [[ "$CARD" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || reject "invalid header: card_id must start with alphanumeric and contain only letters, digits, underscore, or hyphen"
 if [[ -n "$ORIGIN_KIND_HDR" && "$ORIGIN_KIND_HDR" != "ax" && "$ORIGIN_KIND_HDR" != "discord" && "$ORIGIN_KIND_HDR" != "internal" ]]; then
   reject "invalid header: origin_kind must be ax|discord|internal"
+fi
+
+# Pre-flight fail-fast guards (opt-in via NAIA_PREFLIGHT_GUARD=1): reject
+# before any work state, ledger card, or worker spawn is created.
+if [[ "${NAIA_PREFLIGHT_GUARD:-0}" == "1" ]]; then
+  # 1. Dirty workspace: impl|fix with a valid git repo_dir must be clean
+  #    unless NAIA_ALLOW_DIRTY_ENQUEUE=1.
+  if [[ "$STAGE" == "impl" || "$STAGE" == "fix" ]]; then
+    if [[ -n "$REPO_DIR_HDR" && -d "$REPO_DIR_HDR/.git" ]]; then
+      PREFLIGHT_DIRTY="$(git -C "$REPO_DIR_HDR" status --porcelain 2>/dev/null || true)"
+      if [[ -n "$PREFLIGHT_DIRTY" && "${NAIA_ALLOW_DIRTY_ENQUEUE:-0}" != "1" ]]; then
+        PREFLIGHT_SAMPLE="$(printf '%s\n' "$PREFLIGHT_DIRTY" | head -n 5 | tr '\n' ' ' | sed -E 's/ +$//')"
+        reject "dirty_workspace_preflight (repo has uncommitted changes: $PREFLIGHT_SAMPLE)"
+      fi
+    fi
+  fi
+  # 2. UI browser-UT: ui_changed=true without browser_ut=true (and with no
+  #    browser_ut_evidence) would burn a full worker+review cycle to fail at r2.
+  if [[ "$UI_CHANGED_HDR" == "true" || "$UI_CHANGED_HDR" == "1" ]]; then
+    if [[ "$BROWSER_UT_HDR" != "true" && "$BROWSER_UT_HDR" != "1" && -z "$BROWSER_UT_EVIDENCE_HDR" ]]; then
+      reject "browser_ut_preflight_missing (ui_changed=true requires browser_ut=true with evidence before enqueue)"
+    fi
+  fi
 fi
 
 NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"

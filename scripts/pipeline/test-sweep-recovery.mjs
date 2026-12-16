@@ -192,6 +192,72 @@ test('new-task.sh --inbox scans inbox and processes valid/rejected briefs withou
   assert.ok(!fs.readFileSync(path.join(dir, 'inbox', 'rejected', 'bad.md'), 'utf8').includes('rawLeak777'));
 });
 
+test('new-task.sh NAIA_PREFLIGHT_GUARD=1 rejects dirty workspace and missing browser_ut before worker spawn', () => {
+  const dir = tmp();
+  const ledgerDir = path.join(dir, 'ledger');
+  const repo = path.join(dir, 'repo');
+  fs.mkdirSync(repo, { recursive: true });
+  execFileSync('git', ['init'], { cwd: repo });
+  execFileSync('git', ['config', 'user.email', 't@t.t'], { cwd: repo });
+  execFileSync('git', ['config', 'user.name', 't'], { cwd: repo });
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'clean\n');
+  execFileSync('git', ['add', '.'], { cwd: repo });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: repo });
+  const mkBrief = (name, extra = []) => {
+    const p = path.join(dir, name);
+    fs.writeFileSync(p, [
+      'format: v2',
+      'stage: impl',
+      'origin: internal',
+      'role: editor',
+      `card_id: ${name.replace(/\.md$/, '')}`,
+      'design: origin-9',
+      `repo_dir: ${repo}`,
+      ...extra,
+      '',
+      'body',
+    ].join('\n'));
+    return p;
+  };
+  const wDirs = () => fs.readdirSync(dir).filter((f) => f.startsWith('w-'));
+  const waitCount = () => fs.existsSync(path.join(dir, 'inbox-v2', 'wait-v2'))
+    ? fs.readdirSync(path.join(dir, 'inbox-v2', 'wait-v2')).length : 0;
+
+  // Guard off: dirty workspace is still accepted (existing behavior preserved).
+  fs.mkdirSync(path.join(repo, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(repo, '.claude', 'settings.json'), '{}\n');
+  const offOut = sh('new-task.sh', ['--brief', mkBrief('pre-off.md'), '--work-root', dir, '--ledger-dir', ledgerDir, '--dry-run'], {});
+  assert.match(offOut, /NOT_SUBMITTED/);
+
+  // Guard on + dirty: rejected before any work state exists.
+  const beforeW = wDirs();
+  const beforeWait = waitCount();
+  const dirty = shFails('new-task.sh', ['--brief', mkBrief('pre-dirty.md'), '--work-root', dir, '--ledger-dir', ledgerDir, '--dry-run'], { NAIA_PREFLIGHT_GUARD: '1' });
+  assert.equal(dirty.failed, true);
+  assert.match(dirty.output, /dirty_workspace_preflight/);
+  assert.match(dirty.output, /\.claude/);
+  assert.deepEqual(wDirs().filter((f) => !beforeW.includes(f)), [], 'no work dir may be created for a preflight rejection');
+  assert.equal(waitCount(), beforeWait, 'no wait-v2 envelope may be published for a preflight rejection');
+
+  // Guard on + dirty + NAIA_ALLOW_DIRTY_ENQUEUE=1: bypass accepted.
+  const allowOut = sh('new-task.sh', ['--brief', mkBrief('pre-allow.md'), '--work-root', dir, '--ledger-dir', ledgerDir, '--dry-run'], { NAIA_PREFLIGHT_GUARD: '1', NAIA_ALLOW_DIRTY_ENQUEUE: '1' });
+  assert.match(allowOut, /NOT_SUBMITTED/);
+
+  // Guard on + clean repo: accepted.
+  fs.rmSync(path.join(repo, '.claude'), { recursive: true, force: true });
+  const cleanOut = sh('new-task.sh', ['--brief', mkBrief('pre-clean.md'), '--work-root', dir, '--ledger-dir', ledgerDir, '--dry-run'], { NAIA_PREFLIGHT_GUARD: '1' });
+  assert.match(cleanOut, /NOT_SUBMITTED/);
+
+  // Guard on + ui_changed=true without browser_ut: rejected before worker spawn.
+  const ui = shFails('new-task.sh', ['--brief', mkBrief('pre-ui.md', ['ui_changed: true']), '--work-root', dir, '--ledger-dir', ledgerDir, '--dry-run'], { NAIA_PREFLIGHT_GUARD: '1' });
+  assert.equal(ui.failed, true);
+  assert.match(ui.output, /browser_ut_preflight_missing/);
+
+  // Guard on + ui_changed=true with browser_ut=true and evidence: accepted.
+  const uiOk = sh('new-task.sh', ['--brief', mkBrief('pre-uiok.md', ['ui_changed: true', 'browser_ut: true', 'browser_ut_evidence: /tmp/e.json']), '--work-root', dir, '--ledger-dir', ledgerDir, '--dry-run'], { NAIA_PREFLIGHT_GUARD: '1' });
+  assert.match(uiOk, /NOT_SUBMITTED/);
+});
+
 test('new-task JSON serialization preserves escaped titles and rejects traversal roles', () => {
   const dir = tmp();
   const ledgerDir = path.join(dir, 'ledger');
@@ -902,6 +968,95 @@ test('chain-next pre-checks 429, writes .q-waiting.json, publishes shared receip
   const failed = shFails('chain-next.sh', [W2], { NAIA_REVIEW_CMD: mkReviewer('FAIL') });
   assert.equal(failed.failed, true);
   assert.match(failed.output, /stage=r1/);
+});
+
+test('chain-next NAIA_ECONOMY_MODE=1 skips r2 on clean small r1 PASS with a valid schema-2 shared receipt', () => {
+  const dir = tmp();
+  const ledgerDir = path.join(dir, 'ledger');
+  const initRepo = (name, extraLines) => {
+    const repo = path.join(dir, name);
+    fs.mkdirSync(repo, { recursive: true });
+    execFileSync('git', ['init'], { cwd: repo });
+    execFileSync('git', ['config', 'user.email', 't@t.t'], { cwd: repo });
+    execFileSync('git', ['config', 'user.name', 't'], { cwd: repo });
+    fs.writeFileSync(path.join(repo, 'base.txt'), 'base\n');
+    execFileSync('git', ['add', '.'], { cwd: repo });
+    execFileSync('git', ['commit', '-m', 'base'], { cwd: repo });
+    const baseRef = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+    fs.writeFileSync(path.join(repo, 'change.txt'), `${extraLines}\n`);
+    execFileSync('git', ['add', '.'], { cwd: repo });
+    execFileSync('git', ['commit', '-m', 'change'], { cwd: repo });
+    return { repo, baseRef };
+  };
+  const reviewer = path.join(dir, 'reviewer.sh');
+  fs.writeFileSync(reviewer, '#!/usr/bin/env bash\necho "verdict: PASS"\necho "- [IMPL_NOTE] small note"\n');
+  fs.chmodSync(reviewer, 0o755);
+  const mkWork = (slug, card, metaExtra = {}) => {
+    const W = path.join(dir, slug);
+    fs.mkdirSync(path.join(W, '.launch'), { recursive: true });
+    fs.writeFileSync(path.join(W, '.launch', 'meta.json'), JSON.stringify({
+      schema: 2, role: 'editor', card_id: card, attempt_id: 'w1', stage: 'impl', ...metaExtra,
+    }));
+    fs.writeFileSync(path.join(W, 'out.log'), 'ok\n');
+    fs.writeFileSync(path.join(W, '.done'), 'exit 0 attempt=w1\n');
+    return W;
+  };
+  const baseEnv = {
+    NAIA_REVIEW_CMD: reviewer,
+    NAIA_WORK_LEDGER_DIR: ledgerDir,
+    NAIA_REVIEWED_SHA: 'a'.repeat(40),
+    NAIA_ORIGIN_SHA: 'b'.repeat(64),
+    NAIA_ECONOMY_MODE: '1',
+  };
+
+  // Positive: small diff (3 insertions) + 0 blockers -> r2 skipped.
+  const small = initRepo('repo-small', 'l1\nl2\nl3');
+  const W = mkWork('w-eco-1', 'card-eco-1', { ledger_dir: ledgerDir, repo_dir: small.repo, base_ref: small.baseRef });
+  const out = sh('chain-next.sh', [W], baseEnv);
+  assert.match(out, /result: done verdict=PASS economy_r2_skipped=1/);
+  assert.equal(fs.existsSync(path.join(dir, 'rv-w-eco-1-g1-r2-a1')), false, 'r2 must not run in economy mode');
+  assert.ok(fs.existsSync(path.join(dir, 'rv-w-eco-1-g1-r1-a1', '.r1-findings.json')), 'r1 findings must exist');
+  const chain = JSON.parse(fs.readFileSync(path.join(W, '.review-chain.done'), 'utf8'));
+  assert.equal(chain.schema, 2);
+  assert.equal(chain.verdict, 'PASS');
+  assert.equal(chain.r1_dir, path.join(dir, 'rv-w-eco-1-g1-r1-a1'));
+  assert.equal(chain.r2_dir, null);
+  assert.equal(chain.r2_skipped, true);
+  assert.equal(chain.economy_mode, true);
+  const sharedPath = path.join(ledgerDir, 'receipts', 'editor', receiptKey('editor', 'card-eco-1', 'w1'));
+  assert.ok(fs.existsSync(sharedPath), 'canonical shared PASS receipt must be published from r1');
+  const shared = JSON.parse(fs.readFileSync(sharedPath, 'utf8'));
+  assert.equal(shared.schema, 2);
+  assert.equal(shared.verdict, 'PASS');
+  assert.equal(shared.reviewed_sha, 'a'.repeat(40));
+  assert.equal(shared.origin_sha256, 'b'.repeat(64));
+
+  // Negative 1: diff > 250 lines still runs full r2.
+  const big = initRepo('repo-big', Array.from({ length: 300 }, (_, i) => `line-${i}`).join('\n'));
+  const WBig = mkWork('w-eco-big', 'card-eco-big', { ledger_dir: ledgerDir, repo_dir: big.repo, base_ref: big.baseRef });
+  const outBig = sh('chain-next.sh', [WBig], baseEnv);
+  assert.match(outBig, /result: done verdict=PASS/);
+  assert.equal(outBig.includes('economy_r2_skipped'), false, 'large diff must not skip r2');
+  assert.ok(fs.existsSync(path.join(dir, 'rv-w-eco-big-g1-r2-a1')), 'r2 must run when diff exceeds the economy cap');
+
+  // Negative 2: NAIA_REVIEW_UPGRADED=1 still runs full r2.
+  const WUp = mkWork('w-eco-up', 'card-eco-up', { ledger_dir: ledgerDir, repo_dir: small.repo, base_ref: small.baseRef });
+  const outUp = sh('chain-next.sh', [WUp], { ...baseEnv, NAIA_REVIEW_UPGRADED: '1' });
+  assert.match(outUp, /result: done verdict=PASS/);
+  assert.equal(outUp.includes('economy_r2_skipped'), false, 'upgraded review must not skip r2');
+  assert.ok(fs.existsSync(path.join(dir, 'rv-w-eco-up-g1-r2-a1')), 'r2 must run when review was upgraded');
+
+  // Negative 3: ui_changed=true still runs full r2 (browser-UT gate stays on the r1+r2 path).
+  const evPath = path.join(dir, 'ut-evidence.json');
+  fs.writeFileSync(evPath, JSON.stringify({ statusCodes: [200], execLog: 'clicked through tabs', screenshots: ['s1.png'] }));
+  const WUi = mkWork('w-eco-ui', 'card-eco-ui', {
+    ledger_dir: ledgerDir, repo_dir: small.repo, base_ref: small.baseRef,
+    ui_changed: true, browser_ut: true, browser_ut_evidence: evPath,
+  });
+  const outUi = sh('chain-next.sh', [WUi], baseEnv);
+  assert.match(outUi, /result: done verdict=PASS/);
+  assert.equal(outUi.includes('economy_r2_skipped'), false, 'UI changes must not skip r2');
+  assert.ok(fs.existsSync(path.join(dir, 'rv-w-eco-ui-g1-r2-a1')), 'r2 must run for UI changes');
 });
 
 test('chain-next reviewer command parsing does not expand workspace globs', () => {

@@ -22,6 +22,7 @@ import {
   fetchTargetMessage,
   writeOriginArtifacts,
   createHttpTransport,
+  channelBackfillLimits,
   MAX_ANCESTOR_HOPS,
   THREAD_PAGE_LIMIT,
 } from './fetch-origin-context.mjs';
@@ -129,20 +130,55 @@ test('non-thread message reaches channel backfill with ULID cursors even when li
   const { byId, complete } = await collectOriginContext(target, store);
   assert.equal(complete, true);
   assert.equal(store.channelCalls.length, 2);
-  assert.deepEqual(store.channelCalls[0], { channelId: 'ch-42', limit: 50, before: target.id });
-  assert.deepEqual(store.channelCalls[1], { channelId: 'ch-42', limit: 30, since: target.id });
+  assert.deepEqual(store.channelCalls[0], { channelId: 'ch-42', limit: 10, before: target.id });
+  assert.deepEqual(store.channelCalls[1], { channelId: 'ch-42', limit: 10, since: target.id });
   assert.ok(byId.has('01M9OLDER00000000000000000'));
   assert.ok(byId.has('01M9NEWER00000000000000000'));
 });
 
-test('bodies over 20KB survive in FULL but are capped in the brief', () => {
+test('channel backfill window honors NAIA_ORIGIN_OLDER_LIMIT / NAIA_ORIGIN_NEWER_LIMIT', async () => {
+  const target = { id: '01M9TARGET0000000000000000', channel_id: 'ch-42', body: 'standalone' };
+  process.env.NAIA_ORIGIN_OLDER_LIMIT = '5';
+  process.env.NAIA_ORIGIN_NEWER_LIMIT = '7';
+  try {
+    const store = makeStore([target], { channelBefore: [], channelSince: [] });
+    await collectOriginContext(target, store);
+    assert.deepEqual(store.channelCalls[0], { channelId: 'ch-42', limit: 5, before: target.id });
+    assert.deepEqual(store.channelCalls[1], { channelId: 'ch-42', limit: 7, since: target.id });
+    assert.deepEqual(channelBackfillLimits(), { older: 5, newer: 7 });
+  } finally {
+    delete process.env.NAIA_ORIGIN_OLDER_LIMIT;
+    delete process.env.NAIA_ORIGIN_NEWER_LIMIT;
+  }
+  assert.deepEqual(channelBackfillLimits(), { older: 10, newer: 10 });
+});
+
+test('bodies over 6KB survive in FULL but are capped in the brief', () => {
   const big = 'x'.repeat(30 * 1024);
   const full = renderOriginFull([{ id: 'big-1', channel_id: 'dm:7', body: big }]);
-  assert.ok(Buffer.byteLength(full, 'utf8') > 20 * 1024);
+  assert.ok(Buffer.byteLength(full, 'utf8') > 6 * 1024);
   const brief = renderOriginBrief(full);
-  assert.ok(Buffer.byteLength(brief, 'utf8') <= 20 * 1024);
+  assert.ok(Buffer.byteLength(brief, 'utf8') <= 6144);
   assert.match(brief, /truncated/);
   assert.match(full, /dm:7/);
+});
+
+test('ORIGIN.md brief cap honors NAIA_ORIGIN_BRIEF_MAX_BYTES', () => {
+  const big = 'y'.repeat(10 * 1024);
+  const full = renderOriginFull([{ id: 'big-2', channel_id: 'dm:8', body: big }]);
+  process.env.NAIA_ORIGIN_BRIEF_MAX_BYTES = '1024';
+  try {
+    const dir = tmp();
+    const { verified } = writeOriginArtifacts({ outDir: dir, kind: 'ax', messages: [{ id: 'big-2', channel_id: 'dm:8', body: big }] });
+    assert.ok(verified.brief_bytes <= 1024);
+    assert.match(fs.readFileSync(path.join(dir, 'ORIGIN.md'), 'utf8'), /truncated/);
+    assert.ok(!fs.readFileSync(path.join(dir, 'ORIGIN-FULL.md'), 'utf8').includes('[truncated: full context in ORIGIN-FULL.md]'));
+  } finally {
+    delete process.env.NAIA_ORIGIN_BRIEF_MAX_BYTES;
+  }
+  const dir2 = tmp();
+  const res2 = writeOriginArtifacts({ outDir: dir2, kind: 'ax', messages: [{ id: 'big-2', channel_id: 'dm:8', body: big }] });
+  assert.ok(res2.verified.brief_bytes <= 6144);
 });
 
 test('internal origins record hashes only; disk artifacts carry zero secrets', () => {

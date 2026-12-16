@@ -61,11 +61,11 @@ describe("worker panel pure helpers", () => {
   it("summarizes collapsed line with dashes for missing values", () => {
     assert.equal(
       summarizeWorkerPanel({ workerCount: 7, maxSubagents: 24, cpuPct: 60, ramPct: 35.9, maxDiskPct: 87.6, maxSubPct: 20, locale: "ko" }),
-      "일꾼 7/24 · CPU 60% · RAM 36% · 디스크 88% · 구독 20%",
+      "일꾼 7/24 · CPU 60% · RAM 36% · 디스크 88% · 구독 사용 20%",
     )
     assert.equal(
       summarizeWorkerPanel({ workerCount: 0, maxSubagents: null, cpuPct: null, ramPct: null, maxDiskPct: null, maxSubPct: null, locale: "en" }),
-      "Workers 0 · CPU – · RAM – · Disk – · Plan –",
+      "Workers 0 · CPU – · RAM – · Disk – · Plan used –",
     )
   })
 

@@ -192,9 +192,9 @@ export function summarizeWorkerPanel(input: WorkerPanelSummaryInput): string {
   const locale = input.locale ?? "ko"
   const workers = `${input.workerCount}${input.maxSubagents ? `/${input.maxSubagents}` : ""}`
   if (locale === "en") {
-    return `Workers ${workers} · CPU ${formatPct(input.cpuPct)} · RAM ${formatPct(input.ramPct)} · Disk ${formatPct(input.maxDiskPct)} · Plan ${formatPct(input.maxSubPct)}`
+    return `Workers ${workers} · CPU ${formatPct(input.cpuPct)} · RAM ${formatPct(input.ramPct)} · Disk ${formatPct(input.maxDiskPct)} · Plan used ${formatPct(input.maxSubPct)}`
   }
-  return `일꾼 ${workers} · CPU ${formatPct(input.cpuPct)} · RAM ${formatPct(input.ramPct)} · 디스크 ${formatPct(input.maxDiskPct)} · 구독 ${formatPct(input.maxSubPct)}`
+  return `일꾼 ${workers} · CPU ${formatPct(input.cpuPct)} · RAM ${formatPct(input.ramPct)} · 디스크 ${formatPct(input.maxDiskPct)} · 구독 사용 ${formatPct(input.maxSubPct)}`
 }
 
 export interface WorkspaceSubscriptionEntry {
