@@ -256,3 +256,103 @@ test("15. 2회차 지적 1 재현: 명령 앞 전역 옵션 우회 12종 + 미�
 		assert.equal(hits.length, 0, `읽기/비운영 명령(${cmd})은 오탐 없이 빈 배열이어야 함 (실제: ${JSON.stringify(hits)})`);
 	}
 });
+
+test("16. Slice 1a (W-058/W-059): classifyAzAll 명령 위치(tokens[0]) 한정 및 잠금 gates/ 불변성 유지", (t) => {
+	const { root, stateDir, transcriptPath } = makeWorkspace(t);
+
+	// (T1) W-058 chmod: 인자 경로에 .../bin/az 가 있어도 명령 위치가 chmod 이므로 빈 배열
+	assert.deepEqual(
+		classifyProdMutations(
+			"chmod +x /tmp/work/W-058/gates/test/bin/az /tmp/work/W-058/gates/test/bin/docker /tmp/work/W-058/gates/test/run-tests.sh && ls -l /tmp/work/W-058/gates/test/bin/",
+			root
+		),
+		[],
+		"T1: chmod 인자의 .../bin/az 는 az 실행이 아니므로 오탐 없어야 함"
+	);
+
+	// (T2) chmod 플래그 결합: .../bin/az 뒤 -v 옵션도 az 실행으로 오인하지 않음
+	assert.deepEqual(
+		classifyProdMutations("chmod +x /tmp/work/gates/p1/test/bin/az -v", root),
+		[],
+		"T2: chmod +x .../bin/az -v 는 오탐 없어야 함"
+	);
+
+	// (T3) 래퍼 우회 점검: sudo env FOO=1 /usr/bin/az ... 는 래퍼 벗김 후 tokens[0] 이 /usr/bin/az 이므로 차단
+	const t3Cmd = "sudo env FOO=1 /usr/bin/az vm run-command create -g rg-prod --vm-name prod-vm --command-id RunShellScript --scripts 'echo hi'";
+	const t3Hits = classifyProdMutations(t3Cmd, root);
+	assert.ok(
+		t3Hits.some((h) => h.service === "azure:vm:prod-vm"),
+		`T3: sudo env 래퍼 뒤 /usr/bin/az 운영 변경은 차단 대상으로 분류되어야 함 (실제: ${JSON.stringify(t3Hits)})`
+	);
+	const t3Hook = runDeployGuardHook(t3Cmd, { cwd: root, root, stateDir, transcriptPath });
+	assert.ok(t3Hook && t3Hook.decision === "block", `T3: deploy-guard 훅에서 차단되어야 함 (실제: ${JSON.stringify(t3Hook)})`);
+
+	// (T9) W-059 sha256sum: 인자 경로에 .../bin/az 가 있어도 명령 위치가 sha256sum 이므로 빈 배열
+	assert.deepEqual(
+		classifyProdMutations(
+			"sha256sum /tmp/work/W-059/gates/test/bin/az /tmp/work/W-059/gates/test/run-tests.sh /tmp/work/W-059/gates/test/bin/docker",
+			root
+		),
+		[],
+		"T9: sha256sum 인자의 .../bin/az 는 az 실행이 아니므로 오탐 없어야 함"
+	);
+
+	// (T7) gates/ 불변성 유지: 실제 활성 plan-review.lock 과 plan-review-write-guard.js 훅을 호출해
+	// chmod +x .agents/progress/p1/gates/test/bin/az 및 chmod +x .agents/progress/p1/gates/deploy-plan.json 차단을 검증
+	const os = require("node:os");
+	const { spawn, spawnSync } = require("node:child_process");
+	const planReviewWriteGuardHook = path.join(REPO_ROOT, ".claude/hooks/plan-review-write-guard.js");
+	const lockTmp = fs.mkdtempSync(path.join(os.tmpdir(), "w058-plan-review-lock-"));
+	let holder = null;
+	try {
+		const lockRepo = path.join(lockTmp, "repo");
+		const planRel = ".agents/progress/p1/gates/deploy-plan.json";
+		fs.mkdirSync(path.join(lockRepo, ".git"), { recursive: true });
+		fs.mkdirSync(path.join(lockRepo, ".agents/progress/p1/gates/test/bin"), { recursive: true });
+		fs.writeFileSync(path.join(lockRepo, planRel), '{"schema":"deploy-plan/v1"}\n');
+		fs.writeFileSync(path.join(lockRepo, ".agents/progress/p1/gates/test/bin/az"), "#!/usr/bin/env bash\nexit 0\n");
+
+		holder = spawn(process.execPath, ["-e", "setInterval(() => {}, 60000)"], { stdio: "ignore" });
+		holder.unref();
+		const acq = deployPlan.acquirePlanReviewLock({
+			repoRoot: lockRepo,
+			plan: planRel,
+			pid: holder.pid,
+			ttlMs: 30 * 60 * 1000,
+			now: Date.now(),
+		});
+		assert.equal(acq.ok, true, `T7: 활성 plan-review.lock 생성 실패: ${JSON.stringify(acq)}`);
+		const expectedLockMsg = `계획 리뷰 중(${planRel}, ${acq.lock.startedAt}) — 끝난 뒤 다시`;
+
+		const runPlanReviewGuard = (command) => {
+			const res = spawnSync(process.execPath, [planReviewWriteGuardHook], {
+				cwd: lockRepo,
+				input: JSON.stringify({ tool_name: "Bash", cwd: lockRepo, tool_input: { command } }),
+				encoding: "utf8",
+				env: {
+					PATH: process.env.PATH,
+					HOME: lockTmp,
+					CLAUDE_PROJECT_DIR: lockRepo,
+				},
+				timeout: 10000,
+			});
+			assert.equal(res.status, 0, `T7: plan-review-write-guard 비정상 종료(${res.status}): ${res.stderr}`);
+			const out = (res.stdout || "").trim();
+			assert.ok(out, `T7: 활성 잠금 하에서 쓰기 명령(${command})이 빈 출력으로 통과하면 안 됨`);
+			return JSON.parse(out);
+		};
+
+		const chmodBinDecision = runPlanReviewGuard("chmod +x .agents/progress/p1/gates/test/bin/az");
+		assert.equal(chmodBinDecision.decision, "block", `T7: chmod +x gates/test/bin/az 는 활성 잠금에서 차단되어야 함 (실제: ${JSON.stringify(chmodBinDecision)})`);
+		assert.ok(chmodBinDecision.reason.includes(expectedLockMsg), `T7: 예상 잠금 사유 불일치: ${chmodBinDecision.reason}`);
+
+		const chmodPlanDecision = runPlanReviewGuard("chmod +x .agents/progress/p1/gates/deploy-plan.json");
+		assert.equal(chmodPlanDecision.decision, "block", `T7: chmod +x gates/deploy-plan.json 은 활성 잠금에서 차단되어야 함 (실제: ${JSON.stringify(chmodPlanDecision)})`);
+		assert.ok(chmodPlanDecision.reason.includes(expectedLockMsg), `T7: 예상 잠금 사유 불일치: ${chmodPlanDecision.reason}`);
+	} finally {
+		if (holder) {
+			try { holder.kill("SIGKILL"); } catch {}
+		}
+		fs.rmSync(lockTmp, { recursive: true, force: true });
+	}
+});

@@ -1709,8 +1709,8 @@ function isProdQueryWrapperInvocation(tokens, assigns, dir, gateRoot) {
 }
 
 function classifyAzAll(tokens) {
-	const azIndex = tokens.findIndex((t) => /(?:^|\/)az$/.test(t));
-	if (azIndex < 0) return [];
+	if (!/(?:^|\/)az$/.test(tokens[0] || "")) return [];
+	const azIndex = 0;
 	const group = tokens[azIndex + 1];
 	if (!group) return [];
 	const verbs = [];
